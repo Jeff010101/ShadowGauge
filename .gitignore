@@ -1,0 +1,11 @@
+# Local API credentials
+.env
+.env.*
+!.env.example
+
+# Private task snapshots, execution traces and reports
+/.shadowgauge/
+/runs/
+/reports/
+*.sqlite
+*.sqlite-*
