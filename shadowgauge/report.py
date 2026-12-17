@@ -44,6 +44,7 @@ def token(worker):
 
 def section(rows, mode):
     judged, n, counts, applied = measure(rows)
+    edits = sum(bool(r.get("decision")) and r["kind"] != "answer" for r in rows)
     speed = paired_latency(rows)
     median = speed["median_delta_ms"]
     if median is None:
@@ -62,8 +63,8 @@ def section(rows, mode):
         card("候选独胜率", pct(counts["b"], n), f"{counts['b']} / {n} 份双路有效评审")
         + card(
             "候选实际采纳率",
-            pct(applied["b"], judged),
-            f"{applied['b']} / {judged} 份已决策 · 文件匹配",
+            pct(applied["b"], edits),
+            f"{applied['b']} / {edits} 份已决策的编辑 · 文件匹配",
         )
         + card("候选返回可用率", pct(good, completed), f"{good} / {completed} 次已记录调用")
         + card(
@@ -111,9 +112,8 @@ def section(rows, mode):
             if (r["kind"], r.get("baseline", "—"), r["service"]) == (kind, base, model)
         ]
         j, both, ctr, used = measure(group)
-        breakdown.append(
-            [kind, base, model, len(group), both, ctr["a"], ctr["b"], used["b"], pct(used["b"], j)]
-        )
+        adoption = ["—", "—"] if kind == "answer" else [used["b"], pct(used["b"], j)]
+        breakdown.append([kind, base, model, len(group), both, ctr["a"], ctr["b"], *adoption])
     detail = table(
         [
             "类别",
@@ -135,7 +135,7 @@ def section(rows, mode):
     <p>{latency}</p>
     <p>缺少输入一致性证据、收到额外要求或单边失败的配对仍保留实际采纳记录。平局可指定实际采用的一份。综合方案不给任一方单独记采纳。</p></section>
     <section><h3>按任务与候选策略拆分</h3>{detail}
-    <p>其中 {sum(r.get("file_count", 1) > 1 for r in rows)} 对涉及多个文件。整组只计一次，全部文件匹配且至少一个文件有改动才记采纳。</p></section>"""
+    <p>其中 {sum(r["kind"] != "answer" and r.get("file_count", 1) > 1 for r in rows)} 对涉及多个文件的编辑。整组只计一次，全部文件匹配且至少一个文件有改动才记采纳。只读任务（answer）记录评审和选择，不计入文件采纳率。</p></section>"""
 
 
 CSS = """
@@ -269,7 +269,7 @@ def generate(store, days=30):
     <p class="hint">近 {days} 天启动 {len(rows)} 对　·　{note}</p>
     {content}<section><details open><summary>逐项记录　{len(rows)}</summary>{table(head, lines)}</details></section>
     <section><details><summary>口径与限制</summary>
-    <p>独胜率仅统计有共享输入摘要、两端有效且主模型确认要求完整的评审。原生子代理还需声明仅使用共享要求。旧记录和无法确认的记录不计入胜率。声明无法证明客户端没有注入额外上下文。实际采纳率以所有已决策任务为分母，仅在编辑后的文件与选中版本完全匹配时计入，统一 CRLF 和 LF。回读只证明当时的文件内容，无法证明长期保留或用户满意度。</p>
+    <p>独胜率仅统计有共享输入摘要、两端有效且主模型确认要求完整的评审。原生子代理还需声明仅使用共享要求。旧记录和无法确认的记录不计入胜率。声明无法证明客户端没有注入额外上下文。实际采纳率以所有已决策的编辑任务为分母，仅在编辑后的文件与选中版本完全匹配时计入，统一 CRLF 和 LF。回读只证明当时的文件内容，无法证明长期保留或用户满意度。</p>
     <p>原生模式下 A 从启动配对计到提交，包含客户端往返。B 从请求发送计到响应解析。两端执行环境不同。API 对照模式下两端共用请求逻辑。耗时分位数仅统计可用结果。评审耗时从首次取回候选到作出选择。</p>
     <p>原生子智能体的完整 Token 账单在 MCP 中不可见。未知用量与费用保留为空，无法由此推算节省金额。评审数据可能受主模型偏好和任务分布影响。提示关联率依赖机会 ID 回传。</p></details></section>
     <footer>本地生成 · 不含代码、原始任务或密钥<span>ShadowGauge 0.3</span></footer></main></html>"""

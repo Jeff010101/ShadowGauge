@@ -4,7 +4,7 @@ import json
 import sqlite3
 import sys
 
-from .core import KINDS
+from .core import ALL_KINDS, KINDS
 
 TOOLS = {
     "prepare": (
@@ -94,7 +94,7 @@ def exposed(engine):
     return [name for name in TOOLS if name not in hidden]
 
 
-def schema(name):
+def schema(name, all_tasks=False):
     desc, fields = TOOLS[name]
     optional = {"take", "opportunity", "path", "paths", "content", "files"}
     if name == "worker":
@@ -105,6 +105,14 @@ def schema(name):
     }
     if "paths" in props:
         props["paths"].update(type="array", items={"type": "string"}, minItems=1, uniqueItems=True)
+        if all_tasks:
+            props["kind"]["enum"] = list(ALL_KINDS)
+            desc += " Use edit for other text changes, including new files. Use answer for questions or advice, omitting both path fields unless supplying existing read-only context."
+    if all_tasks and "content" in props:
+        desc += " For mode=answer, submit only the answer in content. Null source content means a new file."
+        props["content"]["description"] = (
+            "Complete answer for mode=answer or complete replacement for brief.path."
+        )
     if "files" in props:
         props["files"].update(
             type="array",
@@ -143,7 +151,7 @@ def handle(engine, msg):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [schema(n) for n in exposed(engine)]}
+        return {"tools": [schema(n, engine.cfg.get("all_tasks")) for n in exposed(engine)]}
     if method != "tools/call":
         raise LookupError
     name = params["name"]
@@ -156,7 +164,7 @@ def handle(engine, msg):
         or any(not isinstance(v, list if k in ("paths", "files") else str) for k, v in args.items())
     ):
         raise ValueError
-    spec = schema(key)["inputSchema"]
+    spec = schema(key, engine.cfg.get("all_tasks"))["inputSchema"]
     if not (set(spec["required"]) <= args.keys() <= spec["properties"].keys()) or any(
         "enum" in spec["properties"][key_name] and value not in spec["properties"][key_name]["enum"]
         for key_name, value in args.items()

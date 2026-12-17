@@ -15,7 +15,7 @@ python ShadowGauge.pyz demo
 
 打开终端最后打印的 `report.html`，逐条数据在同目录的 `pairs.csv`。演示使用本机回环服务和固定响应，无需 API 密钥。接入真实服务前，请先阅读[安装和数据范围](POC.md)。
 
-在 VS Code Copilot 中试用 ExampleAPI 时，可直接使用 [ExampleAPI 安装选项](POC.md#在-vs-code-copilot-中接入-exampleapi)。首次使用可能需要 VS Code 确认 MCP 工具权限，配对触发与工具授权是两个独立的步骤。
+第一次在自己的项目中使用 VS Code Copilot 和 ExampleAPI，请看[个人使用指南](docs/user-guide.md)。使用 `--all-tasks` 可以让主模型尝试评测每个独立子任务，包括文档、配置、小改动和只读问答。使用 `--allow` 可以限定允许发送的源码路径。
 
 ## 一次配对如何工作
 

@@ -38,11 +38,16 @@ def parser():
         cmd.add_argument("client", choices=CLIENTS)
         cmd.add_argument("workspace", type=Path)
         if name == "install":
-            cmd.add_argument(
+            scope = cmd.add_mutually_exclusive_group(required=True)
+            scope.add_argument(
                 "--allow",
                 action="append",
-                required=True,
                 help="Relative source path or fnmatch pattern. Repeatable.",
+            )
+            scope.add_argument(
+                "--all-tasks",
+                action="store_true",
+                help="Request pairing for every unit, including answers and workspace-wide UTF-8 text edits. Sends the task and selected file contents.",
             )
             provider = cmd.add_mutually_exclusive_group(required=True)
             provider.add_argument("--url", help="Full HTTPS Chat Completions URL")
@@ -81,7 +86,12 @@ def parser():
             cmd.add_argument("--baseline-model")
             cmd.add_argument("--baseline-key-env", default="SHADOWGAUGE_A_KEY")
             cmd.add_argument("--baseline-price", nargs=2, type=float, metavar=("IN", "OUT"))
-            cmd.add_argument("--limit", type=int, default=12, help="Pair starts per UTC day")
+            cmd.add_argument(
+                "--limit",
+                type=int,
+                default=12,
+                help="Pair starts per UTC day (default 12, 0 disables this cap)",
+            )
             cmd.add_argument("--timeout", type=int, default=30)
             cmd.add_argument(
                 "--max-task-bytes",
@@ -143,7 +153,8 @@ def main():
         cfg = {
             "client": args.client,
             "root": str(workspace),
-            "allow": args.allow,
+            "allow": ["*"] if args.all_tasks else args.allow,
+            "all_tasks": args.all_tasks,
             "limit": args.limit,
             "max_task_bytes": args.max_task_bytes,
             "max_source_bytes": args.max_source_bytes,
@@ -184,6 +195,11 @@ def main():
                 cfg["a"]["price"] = args.baseline_price
         hook = args.client in ("codex", "vscode") if args.nudge is None else args.nudge
         paths = install(folder, entry, cfg, hook, args.dry_run)
+        if args.all_tasks:
+            print(
+                "All tasks: questions and small edits included. Eligible text across the workspace may be shared."
+            )
+        print("Daily pair limit (UTC):", args.limit or "unlimited")
         if args.dry_run:
             print("Preview only")
         elif args.client == "cursor" and not args.cursor_cli:
