@@ -9,3 +9,7 @@
 /reports/
 *.sqlite
 *.sqlite-*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.pyz
