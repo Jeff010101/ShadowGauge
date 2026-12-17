@@ -81,7 +81,7 @@ def parser():
                 "--max-source-bytes",
                 type=int,
                 default=0,
-                help="Optional source budget, 0 for no local cap",
+                help="Optional total source budget across all files in a pair, 0 for no local cap",
             )
             cmd.add_argument(
                 "--max-output-tokens", type=int, default=0, help="0 uses the provider default"

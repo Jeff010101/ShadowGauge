@@ -9,12 +9,14 @@ from .core import KINDS
 TOOLS = {
     "prepare": (
         (
-            "Parent only, before delegating. Freeze the COMPLETE single-file requirement locally. "
+            "Parent only, before delegating. Freeze one COMPLETE unit locally. Supply paths for "
+            "all files changed together, or path for one file. "
             "Preserve all acceptance criteria, edge cases and examples. Source is included automatically. "
             "Delegate the returned worker_message verbatim. No secrets or chat history."
         ),
         {
             "path": "Approved workspace-relative source path, slash separated",
+            "paths": "All approved paths for one coherent change. Do not also supply path.",
             "task": "Full self-contained requirements including exceptions, constraints and examples. Never abbreviate.",
             "kind": list(KINDS),
             "opportunity": "Optional 16-hex nudge ID from the parent, or omit",
@@ -29,28 +31,30 @@ TOOLS = {
     ),
     "begin": (
         (
-            "Native worker only. Redeem one ticket. Sends the same frozen requirements and one "
-            "approved file to the configured API and returns them to you. Never rewrite the task."
+            "Native worker only. Redeem one ticket. Sends the frozen requirements and all "
+            "approved task files to the configured API and returns them to you. Never rewrite the task."
         ),
         {"ticket": "Exact ticket from the parent, no additional text"},
     ),
     "worker": (
         (
             "Native worker only. Call this tool twice. First pass ref=ticket only. "
-            "This sends the frozen brief and approved source to the configured API. "
-            "Then pass ref=pair, content and context. Return just the pair ID."
+            "This sends the frozen brief and approved sources to the configured API. "
+            "Then pass ref=pair, context and files for brief.files or content for a single path. Return just the pair ID."
         ),
         {
             "ref": "First the 32-hex ticket, then the 24-hex pair from the response",
             "content": "Second call only. The complete replacement file.",
+            "files": "Second call only for brief.files. Include every path once with complete updated content.",
             "context": ["shared_only", "extra", "unknown"],
         },
     ),
     "submit": (
-        "Native worker only. Submit the complete file. Use shared_only if no extra task criteria were received, extra if any, unknown if unsure. Return only the pair ID.",
+        "Native worker only. Submit the complete change. Use shared_only if no extra task criteria were received, extra if any, unknown if unsure. Return only the pair ID.",
         {
             "pair": "Pair ID",
             "content": "Complete proposed UTF-8 file, preserving unrelated behavior",
+            "files": "For brief.files submit every path once with complete updated content instead of content.",
             "context": ["shared_only", "extra", "unknown"],
         },
     ),
@@ -78,7 +82,7 @@ TOOLS = {
     ),
 }
 TOOLS["compare"] = (
-    "Parent only. Send complete requirements and the same approved file to both configured APIs in parallel.",
+    "Parent only. Send complete requirements and the same approved path or paths to both APIs in parallel.",
     TOOLS["prepare"][1],
 )
 
@@ -92,11 +96,26 @@ def exposed(engine):
 
 def schema(name):
     desc, fields = TOOLS[name]
-    optional = ("content", "context") if name == "worker" else ("take", "opportunity")
+    optional = {"take", "opportunity", "path", "paths", "content", "files"}
+    if name == "worker":
+        optional.add("context")
     props = {
         k: {"type": "string", **({"enum": v} if isinstance(v, list) else {"description": v})}
         for k, v in fields.items()
     }
+    if "paths" in props:
+        props["paths"].update(type="array", items={"type": "string"}, minItems=1, uniqueItems=True)
+    if "files" in props:
+        props["files"].update(
+            type="array",
+            minItems=1,
+            items={
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["path", "content"],
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+            },
+        )
     return {
         "name": "sg_" + name,
         "description": desc,
@@ -119,7 +138,7 @@ def handle(engine, msg):
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "shadowgauge", "version": "0.2.0"},
+            "serverInfo": {"name": "shadowgauge", "version": "0.3.0"},
         }
     if method == "ping":
         return {}
@@ -134,7 +153,7 @@ def handle(engine, msg):
         not name.startswith("sg_")
         or key not in exposed(engine)
         or not isinstance(args, dict)
-        or any(not isinstance(v, str) for v in args.values())
+        or any(not isinstance(v, list if k in ("paths", "files") else str) for k, v in args.items())
     ):
         raise ValueError
     spec = schema(key)["inputSchema"]

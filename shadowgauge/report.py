@@ -144,7 +144,8 @@ def section(rows, mode):
     <section><h3>匿名评审分布 <small>{n} 对可比 · {judged - n} 对已决策但未计入胜率</small></h3>
     <div class="bar">{bar}</div><div class="legend">{legend}</div>{arm_table}
     <p>缺少输入一致性证据、收到额外要求或单边失败的配对仍保留实际采纳记录。平局可指定实际采用的一份。综合方案不给任一方单独记采纳。</p></section>
-    <section><h3>按任务与候选策略拆分</h3>{detail}</section>"""
+    <section><h3>按任务与候选策略拆分</h3>{detail}
+    <p>其中 {sum(r.get("file_count", 1) > 1 for r in rows)} 对涉及多个文件。整组只计一次，全部文件匹配且至少一个文件有改动才记采纳。</p></section>"""
 
 
 CSS = """
@@ -217,6 +218,7 @@ def generate(store, days=30):
         "共享输入 SHA256",
         "子代理上下文",
         "主模型核对",
+        "文件数",
     ]
     lines = []
     for r in rows:
@@ -255,6 +257,7 @@ def generate(store, days=30):
                 r.get("brief_sha256", "—"),
                 a.get("context", "—"),
                 r.get("alignment", "—"),
+                r.get("file_count", 1),
             ]
         )
     with (store.folder / "pairs.csv").open("w", encoding="utf-8-sig", newline="") as f:
@@ -279,7 +282,7 @@ def generate(store, days=30):
     <p>独胜率仅统计有共享输入摘要、两端有效且主模型确认要求完整的评审。原生子代理还需声明仅使用共享要求。旧记录和无法确认的记录不计入胜率。声明无法证明客户端没有注入额外上下文。实际采纳率以所有已决策任务为分母，仅在编辑后的文件与选中版本完全匹配时计入，统一 CRLF 和 LF。回读只证明当时的文件内容，无法证明长期保留或用户满意度。</p>
     <p>原生模式下 A 从启动配对计到提交，包含客户端往返。B 从请求发送计到响应解析。两端执行环境不同。API 对照模式下两端共用请求逻辑。耗时分位数仅统计可用结果。评审耗时从首次取回候选到作出选择。</p>
     <p>原生子智能体的完整 Token 账单在 MCP 中不可见。未知用量与费用保留为空，无法由此推算节省金额。评审数据可能受主模型偏好和任务分布影响。提示关联率依赖机会 ID 回传。</p></details></section>
-    <footer>本地生成 · 不含代码、原始任务或密钥<span>ShadowGauge 0.2</span></footer></main></html>"""
+    <footer>本地生成 · 不含代码、原始任务或密钥<span>ShadowGauge 0.3</span></footer></main></html>"""
     target = store.folder / "report.html"
     target.write_text(page, encoding="utf-8")
     return target

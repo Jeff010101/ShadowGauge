@@ -171,8 +171,9 @@ class Fixture(BaseHTTPRequestHandler):
             text = {"native-api": LOW, "low": LOW, "high": HIGH, "ok": BOTH, "alt": ALSO}.get(
                 which, BOTH
             )
+            response = getattr(script, "responses", {}).get(which, {"content": text})
             data = {
-                "choices": [{"message": {"content": json.dumps({"content": text})}}],
+                "choices": [{"message": {"content": json.dumps(response)}}],
                 "model": "demo-" + which,
                 "usage": {"prompt_tokens": 96, "completion_tokens": len(text.split())},
             }
