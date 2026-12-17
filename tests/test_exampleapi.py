@@ -64,7 +64,9 @@ class ExampleAPICredentialTests(unittest.TestCase):
             for path in directory.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(self.secret.encode(), path.read_bytes())
-        with patch.dict(os.environ, {"SHADOWGAUGE_B_KEY": "different"}):
+        # Clearing and restoring the process environment loses empty values on
+        # Windows, including Git's inherited configuration for later tests.
+        with patch.object(os, "environ", {**os.environ, "SHADOWGAUGE_B_KEY": "different"}):
             self.assertEqual(api_key(cfg["b"]), self.secret)
             self.file.write_text("rotated-value")
             self.assertEqual(api_key(cfg["b"]), "rotated-value")

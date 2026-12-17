@@ -88,6 +88,12 @@ TOOLS["compare"] = (
 
 
 def exposed(engine):
+    if engine.cfg.get("pilot"):
+        return (
+            ["work", "verify"]
+            if engine.cfg["strategy"] == "execute" and engine.cfg["pilot"] in ("compare", "hybrid")
+            else []
+        )
     hidden = (
         {"prepare", "begin", "submit", "recover", "worker"} if "a" in engine.cfg else {"compare"}
     )
@@ -95,12 +101,57 @@ def exposed(engine):
 
 
 def schema(name, all_tasks=False):
+    if name in ("work", "verify"):
+        from .pilot import KINDS as WORK
+
+        paths = {
+            "type": "array",
+            "uniqueItems": True,
+            "maxItems": 32,
+            "items": {"type": "string"},
+        }
+        props = {
+            "ticket": {
+                "type": "string",
+                "description": "Only the ticket issued to this Hybrid session",
+            },
+            "paths": paths,
+        }
+        if name == "work":
+            props.update(
+                task={
+                    "type": "string",
+                    "description": "One implementation, test, debugging or review brief with acceptance criteria. No secrets or raw logs.",
+                },
+                kind={"type": "string", "enum": list(WORK)},
+                targets={
+                    **paths,
+                    "description": "Editable subset of paths. Include new file paths in both lists. Omit for read-only.",
+                },
+            )
+            desc = "Hybrid only. Delegate one uncovered unit to the candidate API. Sends task and full allowed files. Returns untrusted suggestions. Does not execute commands or edit files."
+        else:
+            props["ref"] = {"type": "string"}
+            desc = "Hybrid only. Locally check all changed paths against a worker ref after applying exact edits. No network."
+        return {
+            "name": "sg_" + name,
+            "description": desc,
+            "inputSchema": {
+                "type": "object",
+                "properties": props,
+                "required": [key for key in props if key != "targets"],
+                "additionalProperties": False,
+            },
+        }
     desc, fields = TOOLS[name]
     optional = {"take", "opportunity", "path", "paths", "content", "files"}
     if name == "worker":
         optional.add("context")
     props = {
-        k: {"type": "string", **({"enum": v} if isinstance(v, list) else {"description": v})}
+        k: {
+            "type": "string",
+            **({"enum": v} if isinstance(v, list) else {"description": v}),
+        }
         for k, v in fields.items()
     }
     if "paths" in props:
@@ -121,7 +172,10 @@ def schema(name, all_tasks=False):
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["path", "content"],
-                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
             },
         )
     return {
@@ -161,7 +215,10 @@ def handle(engine, msg):
         not name.startswith("sg_")
         or key not in exposed(engine)
         or not isinstance(args, dict)
-        or any(not isinstance(v, list if k in ("paths", "files") else str) for k, v in args.items())
+        or any(
+            not isinstance(v, list if k in ("paths", "files", "targets") else str)
+            for k, v in args.items()
+        )
     ):
         raise ValueError
     spec = schema(key, engine.cfg.get("all_tasks"))["inputSchema"]
@@ -181,7 +238,14 @@ def handle(engine, msg):
     try:
         body = getattr(engine, key)(**args)
         return {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False)}]}
-    except (ValueError, OSError, TypeError, sqlite3.Error, RuntimeError, KeyError) as exc:
+    except (
+        ValueError,
+        OSError,
+        TypeError,
+        sqlite3.Error,
+        RuntimeError,
+        KeyError,
+    ) as exc:
         detail = (
             str(exc)
             if type(exc) is ValueError
@@ -202,7 +266,12 @@ def serve(engine):
             rid = msg["id"]
             payload = {"result": handle(engine, msg)}
         except (LookupError, ValueError, TypeError, AttributeError):
-            payload = {"error": {"code": -32602, "message": "Unsupported request or parameters"}}
+            payload = {
+                "error": {
+                    "code": -32602,
+                    "message": "Unsupported request or parameters",
+                }
+            }
         sys.stdout.buffer.write(
             (json.dumps({"jsonrpc": "2.0", "id": rid, **payload}) + "\n").encode()
         )

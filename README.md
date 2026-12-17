@@ -1,8 +1,10 @@
 # ShadowGauge
 
-**在日常开发中，用同一个子任务比较原生子代理和候选 API。** 主模型负责理解需求、拆分任务和匿名评审。开发者照常描述需求，ShadowGauge 在本地记录两路结果、耗时、用量和最终采用的实现。
+**在真实开发中，衡量哪些工作值得交给另一个模型或 API。** 主模型由开发者选择，负责理解需求、设计和验收。ShadowGauge 提供两种试验方式，分别比较子任务的实现方案和完整开发任务的检索流程。
 
-*Paired evaluation of coding subagents and LLM API services on everyday development tasks.*
+*Evaluate coding subagents and LLM API services on everyday development tasks.*
+
+**VS Code Copilot 的日常评测**请从[个人试用指南](docs/user-guide.md)开始。Pilot 可在同一项目的新会话间随机比较 Native 与 Hybrid。ExampleAPI 可以做检索、评审、代码实现、测试编写或故障诊断。主模型负责实际写入和执行命令。[产品路线图](docs/roadmap.md) 记录开发顺序和验收缺口。
 
 ## 三步看一次结果
 
@@ -17,7 +19,9 @@ python ShadowGauge.pyz demo
 
 第一次在自己的项目中使用 VS Code Copilot 和 ExampleAPI，请看[个人使用指南](docs/user-guide.md)。使用 `--all-tasks` 可以让主模型尝试评测每个独立子任务，包括文档、配置、小改动和只读问答。使用 `--allow` 可以限定允许发送的源码路径。
 
-## 一次配对如何工作
+想比较 Copilot 自己检索和 ExampleAPI 先做检索的效果，请看 [M2 上下文卸载试验](docs/context-offload.md)。该模式需要单独启用。
+
+## M1 的一次配对如何工作
 
 ```text
 普通开发需求
@@ -50,7 +54,7 @@ python ShadowGauge.pyz demo
 
 安装或更新 Cursor 项目配置后，请确认 `shadowgauge` 服务已连接，再新建 Agent 对话。此次测试中，旧对话沿用了早期文件范围，直接完成开发，未产生配对。
 
-当前版本是 [M1 · Personal Evaluation](docs/personal-evaluation.md) 的原型。自动委派取决于客户端、模型和工具权限。候选 API 可能带来等待与额外费用，主模型选中的实现会影响交付。跨项目触发率、长期保留率和日常开发开销仍待测量。
+目前 [M1 子任务配对](docs/personal-evaluation.md) 依赖主模型主动委派。[M2 检索试验](docs/context-offload.md) 用于隔离副本同题复测。Pilot 用于日常分组试用。每个工作树只能启用其中一种配置。候选请求会增加等待和用量，实际收益取决于任务、主模型和路由。
 
 ## 继续使用
 

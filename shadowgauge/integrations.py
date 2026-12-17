@@ -134,11 +134,21 @@ def parent_rules(cfg):
     )
 
 
-def session_start(folder, event):
-    """A local reminder only. Never inject or store the incoming prompt."""
-    if event.get("agentId") or event.get("agent_id") or event.get("parentAgentId"):
+def session_start(folder, event, followup=False):
+    """Validate host boundaries before dispatching a profile-specific hook."""
+    if any(
+        event.get(k)
+        for k in (
+            "agentId",
+            "agent_id",
+            "parentAgentId",
+            "parent_agent_id",
+            "agentType",
+            "agent_type",
+        )
+    ):
         return {}
-    if event.get("source") not in ("new", "startup", "resume"):
+    if not followup and event.get("source") not in ("new", "startup", "resume"):
         return {}
     cfg = load(folder)
     if (
@@ -152,6 +162,16 @@ def session_start(folder, event):
         (Path(folder) / "session-started").touch()
     except OSError:
         pass
+    if cfg.get("pilot"):
+        from .pilot import hook
+
+        return hook(Path(folder), cfg, event, followup)
+    if followup:
+        return {}
+    if cfg.get("context_first"):
+        from .context import prefetch
+
+        return prefetch(cfg, Path(folder), event)
     return {"additionalContext": START + "\n" + parent_rules(cfg)}
 
 
@@ -181,7 +201,9 @@ def classify(prompt, all_tasks=False):
     if OPT_OUT.search(prompt) or (not all_tasks and SKIP.search(prompt)):
         return "opt_out"
     if re.search(
-        r"密钥|密码|令牌|凭据|\b(?:secrets?|passwords?|credentials?)\b", prompt, re.IGNORECASE
+        r"密钥|密码|令牌|凭据|\b(?:secrets?|passwords?|credentials?)\b",
+        prompt,
+        re.IGNORECASE,
     ):
         return "sensitive"
     if all_tasks and prompt.strip():
@@ -257,6 +279,18 @@ def managed(root, path):
     return dest
 
 
+def vscode_hook(base, folder, timeout, action="session-start"):
+    args = base + [action, str(folder)]
+    if os.name == "nt":
+        command = "& " + " ".join("'" + a.replace("'", "''") + "'" for a in args)
+        shell = "powershell"
+    else:
+        command = shlex.join(args)
+        shell = "bash"
+    spec = {"type": "command", shell: command, "timeoutSec": timeout}
+    return dump({"version": 1, "hooks": {"sessionStart": [spec]}})
+
+
 def render(cfg, folder, entry, old, hook):
     client = cfg["client"]
     if cfg.get("cursor_cli") and client != "cursor":
@@ -266,6 +300,54 @@ def render(cfg, folder, entry, old, hook):
         if entry.suffix == ".pyz"
         else [sys.executable, "-E", str(entry)]
     )
+    if cfg.get("context_first"):
+        if (
+            client != "vscode"
+            or not hook
+            or cfg.get("all_tasks")
+            or "a" in cfg
+            or "worker_model" in cfg
+        ):
+            raise ValueError(
+                "Use --context-first with vscode, --allow and a single provider. Keep the session hook enabled and omit --worker-model."
+            )
+        return {
+            ".github/hooks/shadowgauge.json": vscode_hook(base, folder, cfg["b"]["timeout"] + 10)
+        }
+    if cfg.get("pilot"):
+        if (
+            client != "vscode"
+            or not hook
+            or "a" in cfg
+            or "worker_model" in cfg
+            or cfg["pilot"] not in ("observe", "native", "compare", "hybrid")
+            or cfg.get("strategy") not in ("research", "inline", "execute")
+            or not 1 <= cfg.get("budget", 0) <= 25
+            or not 1 <= cfg.get("wait", 0) <= 90
+        ):
+            raise ValueError(
+                "Pilot requires VS Code, one provider, session hooks, 1-25 calls and 1-90 seconds."
+            )
+        spec = json.loads(vscode_hook(base, folder, cfg["wait"] + 2))
+        files = {}
+        if cfg["strategy"] == "execute" and cfg["pilot"] in ("compare", "hybrid"):
+            spec["hooks"]["userPromptSubmitted"] = json.loads(
+                vscode_hook(base, folder, 3, "pilot-prompt")
+            )["hooks"]["sessionStart"]
+            path = ".vscode/mcp.json"
+            obj = json.loads(old(path) or "{}")
+            if "shadowgauge" in obj.setdefault("servers", {}):
+                raise ValueError(
+                    "Existing ShadowGauge MCP server. Remove the previous profile first."
+                )
+            obj["servers"]["shadowgauge"] = {
+                "type": "stdio",
+                "command": base[0],
+                "args": base[1:] + ["serve", str(folder)],
+            }
+            files[path] = dump(obj)
+        files[".github/hooks/shadowgauge.json"] = dump(spec)
+        return files
     cmd = base + ["serve", str(folder)]
     server = {"command": cmd[0], "args": cmd[1:]}
     body = parent_rules(cfg) + "\n"
@@ -364,21 +446,7 @@ def render(cfg, folder, entry, old, hook):
             )
         instructions(".github/copilot-instructions.md")
         if hook:
-            args = base + ["session-start", str(folder)]
-            if os.name == "nt":
-                command = "& " + " ".join("'" + a.replace("'", "''") + "'" for a in args)
-                shell = "powershell"
-            else:
-                command = shlex.join(args)
-                shell = "bash"
-            files[".github/hooks/shadowgauge.json"] = dump(
-                {
-                    "version": 1,
-                    "hooks": {
-                        "sessionStart": [{"type": "command", shell: command, "timeoutSec": 4}]
-                    },
-                }
-            )
+            files[".github/hooks/shadowgauge.json"] = vscode_hook(base, folder, 4)
         files[".github/agents/shadowgauge.agent.md"] = (
             "---\nname: shadowgauge\ndescription: Independent paired implementation worker\n"
             "user-invocable: false\n"
@@ -421,6 +489,16 @@ def render(cfg, folder, entry, old, hook):
 
 
 def install(folder, entry, cfg, hook=False, preview=False):
+    if cfg.get("pilot"):
+        if cfg.get("context_first"):
+            raise ValueError("Select --pilot or --context-first, never both.")
+        cfg = dict(
+            cfg,
+            since=time.time(),
+            budget=cfg.get("budget", 4),
+            wait=cfg.get("wait", 12),
+            strategy=cfg.get("strategy", "inline"),
+        )
     check_service(cfg["b"])
     if "a" in cfg:
         check_service(cfg["a"])
@@ -474,7 +552,14 @@ def install(folder, entry, cfg, hook=False, preview=False):
     for path, spec in manifest.items():
         if spec["backup"]:
             (backup / spec["backup"]).write_bytes(originals[path])
-    state = {**cfg, "version": 2, "hook": hook, "manifest": manifest, "backup": backup.name}
+    state = {
+        **cfg,
+        "version": 2,
+        "hook": hook,
+        "manifest": manifest,
+        "backup": backup.name,
+        "entry": str(Path(entry).resolve()),
+    }
     settings = folder / "settings.json"
     settings.write_text(dump(state), encoding="utf-8")
     written = []
@@ -512,6 +597,11 @@ def uninstall(folder, workspace):
             raise ValueError(f"{path} changed after installation. No files restored.")
         saved = spec["backup"]
         backups[dest] = (folder / cfg["backup"] / saved).read_bytes() if saved else None
+    if cfg.get("pilot"):
+        from .pilot_store import ledger
+
+        with ledger(folder) as db:
+            db.execute("UPDATE sessions SET capability=NULL")
     for dest, data in backups.items():
         if data is None:
             dest.unlink()

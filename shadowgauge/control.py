@@ -1,0 +1,204 @@
+"""Project-level controls. Refuse to replace a modified installation."""
+
+import json
+import time
+from pathlib import Path
+
+from . import pilot_store as store
+from .integrations import dump, install, load, managed, render, sha, uninstall
+from .provider import api_key
+
+
+def check(folder, cfg):
+    root = Path(cfg["root"])
+    for path, item in cfg["manifest"].items():
+        dest = managed(root, path)
+        if not dest.exists() or sha(dest.read_bytes()) != item["hash"]:
+            raise ValueError(f"Managed file changed: {path}. No files replaced.")
+        if item["backup"]:
+            (folder / cfg["backup"] / item["backup"]).read_bytes()
+
+
+def migrate(folder, entry, cfg, hook, preview=False):
+    root = Path(cfg["root"])
+    old = load(folder)
+    if old["root"] != str(root) or old["client"] != "vscode":
+        raise ValueError("Profile mismatch.")
+    check(folder, old)
+    if not cfg.get("pilot") or cfg.get("context_first"):
+        raise ValueError("Migration requires a single Pilot mode.")
+
+    def original(path):
+        item = old["manifest"].get(path)
+        if item:
+            return (
+                (folder / old["backup"] / item["backup"]).read_text("utf-8-sig")
+                if item["backup"]
+                else ""
+            )
+        dest = managed(root, path)
+        return dest.read_text("utf-8-sig") if dest.exists() else ""
+
+    paths = render(cfg, folder, entry, original, hook)
+    for path in paths:
+        if (
+            path not in old["manifest"]
+            and managed(root, path).exists()
+            and path != ".vscode/mcp.json"
+        ):
+            raise ValueError("Already in use: " + path)
+    if preview:
+        return list(paths)
+    if (
+        cfg.get("pilot")
+        and old.get("pilot")
+        and all(old.get(k) == v for k, v in cfg.items())
+        and old.get("entry") == str(entry.resolve())
+        and old.get("hook") == hook
+    ):
+        return list(paths)
+    # Keep an exact rollback copy outside the repository's tracked files.
+    archive = folder / old["backup"]
+    for i, path in enumerate(old["manifest"]):
+        (archive / f"active-{i}").write_bytes(managed(root, path).read_bytes())
+    old["previous_paused"] = (folder / "paused").exists()
+    (archive / "previous.json").write_text(dump(old), "utf-8")
+    uninstall(folder, root)
+    try:
+        return install(folder, entry, {**cfg, "previous": old["backup"]}, hook)
+    except Exception:
+        _restore(folder, root, old)
+        raise
+
+
+def _restore(folder, root, old):
+    archive = folder / old["backup"]
+    payload = {}
+    for i, (path, spec) in enumerate(old["manifest"].items()):
+        dest = managed(root, path)
+        expect = (archive / spec["backup"]).read_bytes() if spec["backup"] else None
+        body = (archive / f"active-{i}").read_bytes()
+        if sha(body) != spec["hash"] or (dest.read_bytes() if dest.exists() else None) != expect:
+            raise ValueError("Refusing to overwrite changed file " + path)
+        payload[dest] = body
+    for path, body in payload.items():
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(body)
+    if old.pop("previous_paused", False):
+        (folder / "paused").touch()
+    else:
+        (folder / "paused").unlink(missing_ok=True)
+    (folder / "settings.json").write_text(dump(old), "utf-8")
+
+
+def restore(folder, root, cfg):
+    if not cfg.get("previous"):
+        raise ValueError("No previous profile.")
+    archive = folder / cfg["previous"]
+    old = json.loads((archive / "previous.json").read_text("utf-8"))
+    if old["root"] != str(root) or old["backup"] != archive.name:
+        raise ValueError("Profile mismatch.")
+    check(folder, cfg)
+    for i, (path, spec) in enumerate(old["manifest"].items()):
+        dest = managed(root, path)
+        expect = (archive / spec["backup"]).read_bytes() if spec["backup"] else None
+        if path not in cfg["manifest"] and (dest.read_bytes() if dest.exists() else None) != expect:
+            raise ValueError("Refusing to replace " + path)
+        if sha((archive / f"active-{i}").read_bytes()) != spec["hash"]:
+            raise ValueError("Damaged restore copy.")
+    uninstall(folder, root)
+    _restore(folder, root, old)
+
+
+def manage(folder, root, args):
+    from .indexer import select
+    from .pilot import blocked
+
+    if not (folder / "settings.json").exists():
+        if args.action == "status":
+            print("Not installed for this worktree.")
+            return
+        raise ValueError("Missing installation.")
+    cfg = load(folder)
+    if cfg["root"] != str(root):
+        raise ValueError("Workspace mismatch.")
+    action = args.action
+    if not cfg.get("pilot"):
+        if action == "status":
+            check(folder, cfg)
+            print(
+                "Installed",
+                "M2 context-first" if cfg.get("context_first") else "M1 paired",
+                "scope",
+                cfg["allow"],
+            )
+            return
+        raise ValueError("This command requires --pilot. Use --replace to migrate.")
+    paused = folder / "paused"
+    if action == "pause":
+        paused.touch()
+        with store.ledger(folder) as db:
+            db.execute("UPDATE sessions SET capability=NULL")
+        print("Paused. Existing tickets revoked. In-flight requests may finish.")
+    elif action == "resume":
+        check(folder, cfg)
+        paused.unlink(missing_ok=True)
+        print("Resumed for new sessions.")
+    elif action == "restore":
+        restore(folder, root, cfg)
+        print("Previous profile restored. Reload the workspace.")
+    elif action == "preview":
+        reason = blocked(cfg, args.task)
+        stats = {}
+        files = {} if reason else select(cfg, args.task, folder, stats=stats)
+        print(
+            dump(
+                {
+                    "offline": True,
+                    "blocked": reason or None,
+                    "index": stats,
+                    "selected_utf8_bytes": {p: len(t.encode()) for p, t in files.items()},
+                }
+            )
+        )
+    elif action == "feedback":
+        store.feedback(folder, args.session, args.result, args.source)
+        print("Updated local quality feedback.")
+    else:
+        seen = store.sync(folder, cfg)
+        days = getattr(args, "days", 30)
+        if days < 1:
+            raise ValueError("Use a positive reporting period.")
+        rows = store.rows(folder, time.time() - days * 86400)
+        if action == "report":
+            from .pilot_report import make_report
+
+            print(make_report(rows, folder))
+            return
+        check(folder, cfg)
+        marker = folder / "session-started"
+        with store.ledger(folder) as db:
+            used = db.execute(
+                "SELECT count(*) FROM calls WHERE started>=?", (store.utc_day(),)
+            ).fetchone()[0]
+        print(
+            dump(
+                {
+                    "mode": cfg["pilot"],
+                    "strategy": cfg["strategy"],
+                    "policy": store.policy(cfg),
+                    "paused": paused.exists(),
+                    "scope": cfg["allow"],
+                    "entry": cfg.get("entry"),
+                    "key_available": bool(api_key(cfg["b"]))
+                    if cfg["pilot"] in ("compare", "hybrid")
+                    else None,
+                    "used_today": used,
+                    "daily_limit": cfg["limit"] or "unlimited",
+                    "session_limit": cfg["budget"],
+                    "discovered": seen,
+                    "hook_seen": marker.is_file() and marker.stat().st_mtime >= cfg["since"],
+                    "latest": rows[:1],
+                }
+            )
+        )
