@@ -5,7 +5,8 @@ import datetime as dt
 import html
 import math
 import time
-from collections import Counter
+
+from .metrics import exclusion, measure, paired_latency
 
 
 def pct(n, d):
@@ -19,28 +20,6 @@ def ms(values, q):
 
 def esc(value):
     return html.escape(str(value))
-
-
-def exclusion(row):
-    if not row.get("decision"):
-        return "pending"
-    if not all(row.get(k, {}).get("status") == "ok" for k in ("a", "b")):
-        return "missing_candidate"
-    if row.get("score_eligible") is not True:
-        return row.get("exclude_reason") or "legacy_unverified"
-    if not row.get("brief_sha256") or row.get("alignment") != "matched":
-        return "unverified"
-    if row["mode"] == "native" and row["a"].get("context") != "shared_only":
-        return "extra_or_unknown_context"
-    return ""
-
-
-def measure(rows):
-    decided = [r for r in rows if r.get("decision")]
-    valid = [r for r in decided if not exclusion(r)]
-    counts = Counter(r["decision"] for r in valid)
-    applied = Counter(r["selected"] for r in rows if r["stage"] == "verified")
-    return len(decided), len(valid), counts, applied
 
 
 def card(title, value, sub):
@@ -65,6 +44,16 @@ def token(worker):
 
 def section(rows, mode):
     judged, n, counts, applied = measure(rows)
+    speed = paired_latency(rows)
+    median = speed["median_delta_ms"]
+    if median is None:
+        latency = "暂无耗时完整的可比样本。"
+    else:
+        latency = (
+            f"在 {speed['count']} 对耗时完整的可比样本中，A 更快 {speed['a_faster']} 次，"
+            f"B 更快 {speed['b_faster']} 次，耗时相同 {speed['ties']} 次。"
+            f"逐对耗时差（B − A）的中位数为 {median:+,} ms。负值表示 B 更快。"
+        )
     a = "原生子智能体" if mode == "native" else "基线 API"
     extra = [max(0, r["elapsed_ms"] - r["a"]["ms"]) for r in rows if "a" in r]
     good = sum(r.get("b", {}).get("status") == "ok" for r in rows)
@@ -143,6 +132,7 @@ def section(rows, mode):
     <div class="cards">{tiles}</div>
     <section><h3>匿名评审分布 <small>{n} 对可比 · {judged - n} 对已决策但未计入胜率</small></h3>
     <div class="bar">{bar}</div><div class="legend">{legend}</div>{arm_table}
+    <p>{latency}</p>
     <p>缺少输入一致性证据、收到额外要求或单边失败的配对仍保留实际采纳记录。平局可指定实际采用的一份。综合方案不给任一方单独记采纳。</p></section>
     <section><h3>按任务与候选策略拆分</h3>{detail}
     <p>其中 {sum(r.get("file_count", 1) > 1 for r in rows)} 对涉及多个文件。整组只计一次，全部文件匹配且至少一个文件有改动才记采纳。</p></section>"""

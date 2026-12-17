@@ -15,6 +15,8 @@ python ShadowGauge.pyz demo
 
 打开终端最后打印的 `report.html`，逐条数据在同目录的 `pairs.csv`。演示使用本机回环服务和固定响应，无需 API 密钥。接入真实服务前，请先阅读[安装和数据范围](POC.md)。
 
+在 VS Code Copilot 中试用 ExampleAPI 时，可直接使用 [ExampleAPI 安装选项](POC.md#在-vs-code-copilot-中接入-exampleapi)。首次使用可能需要 VS Code 确认 MCP 工具权限，配对触发与工具授权是两个独立的步骤。
+
 ## 一次配对如何工作
 
 ```text
@@ -37,11 +39,11 @@ python ShadowGauge.pyz demo
 
 ## 客户端进展
 
-截至 2026 年 12 月 17 日，以下结果来自隔离样例。真实模型测试验证了调用流程，样本量尚不足以判断服务优劣。
+截至 2026 年 12 月 17 日，VS Code Copilot 已在 ShadowGauge 项目本身试用，其他客户端使用隔离样例。真实模型测试验证了调用流程，样本量尚不足以判断服务优劣。
 
 | 入口 | 观察到的结果 |
 |---|---|
-| VS Code Copilot | 普通开发请求触发原生子代理与 ExampleAPI，主模型完成盲评和写入核对。 |
+| VS Code Copilot | 普通的统计功能需求自动触发实现和测试两个文件的整组评审。首次允许 MCP 工具后，原生子代理和 ExampleAPI 均返回方案。主模型选中原生方案，两个文件回读均匹配。 |
 | Codex CLI | 真实主模型委派原生子代理，与 ExampleAPI 双路执行，选择和回读均完成。 |
 | Cursor CLI | 使用 `--cursor-cli` 配置原生 Task，指定独立执行模型后完成三文件配对、盲评和整组回读。 |
 | Cursor 桌面端 | 新建 Agent 对话后，普通运费需求自动触发三文件配对。原生子代理与 ExampleAPI 均返回候选，主模型选定原生方案，三个文件全部回读匹配。 |

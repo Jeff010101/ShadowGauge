@@ -6,7 +6,11 @@ import math
 import os
 import re
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
+
+EXAMPLEAPI_URL = "https://api.example.invalid/v1/chat/completions"
+EXAMPLEAPI_MODEL = "exampleapi/code"
 
 # Bounded response parsing for untrusted services. No partial proposal is accepted.
 MAX_OUTPUT = 1024 * 1024
@@ -49,7 +53,10 @@ def check_service(s):
     endpoint(s["url"])
     if type(s.get("max_tokens", 0)) is not int or s.get("max_tokens", 0) < 0:
         raise ValueError("Output token budget must be a nonnegative integer.")
-    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s["key_env"]):
+    if s.get("key_source") == "exampleapi":
+        if s["url"] != EXAMPLEAPI_URL or "key_env" in s:
+            raise ValueError("The ExampleAPI credential is restricted to the ExampleAPI endpoint.")
+    elif "key_source" in s or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s.get("key_env", "")):
         raise ValueError("Use an environment variable name, never a key value.")
     if not s["model"].strip() or not 1 <= s["timeout"] <= 90:
         raise ValueError("Set a model and timeout of 1–90 seconds.")
@@ -57,6 +64,29 @@ def check_service(s):
         len(s["price"]) != 2 or any(not math.isfinite(n) or not 0 <= n <= 1e6 for n in s["price"])
     ):
         raise ValueError("Prices must be finite nonnegative input and output rates.")
+
+
+def api_key(s):
+    """Resolve only the explicitly selected credential, without persisting it."""
+    check_service(s)
+    if s.get("key_source") != "exampleapi":
+        return os.getenv(s["key_env"])
+    try:
+        path = Path.home()
+        for part in (".config", "exampleapi", "key"):
+            path = path / part
+            if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+                return None
+        if not path.is_file() or path.stat().st_nlink != 1:
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            return None
+        value = raw.decode("utf-8-sig").strip()
+        return value if re.fullmatch(r"[!-~]+", value) else None
+    except (OSError, UnicodeError, RuntimeError):
+        return None
 
 
 def proposal(text):
@@ -87,9 +117,8 @@ def proposed_files(files, paths):
 
 
 def request(s, brief):
-    check_service(s)
+    token = api_key(s)
     u = endpoint(s["url"])
-    token = os.getenv(s["key_env"])
     if not token:
         return {"status": "missing_key"}
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}

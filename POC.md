@@ -22,7 +22,19 @@ python ShadowGauge.pyz demo --codex
 
 两次演示都使用模拟响应，不能据此判断真实模型的委派频率或服务质量。数据默认保存在程序旁的 `.shadowgauge` 目录。若 Windows 仍占用文件，脚本会提示保留的缓存路径。若在系统临时目录运行时 `apply_patch` 报访问被拒绝，改用当前用户和 Codex 沙箱可访问的开发目录，例如 `python ShadowGauge.pyz --data C:\work\sg-data demo --codex`。自定义 `--data` 要放在子命令前，安装、报告和卸载时使用同一目录。
 
-## 安装到一个试验项目
+## 在 VS Code Copilot 中接入 ExampleAPI
+
+在目标仓库根目录执行以下预览命令。请使用已获准发送到 ExampleAPI 的文件路径，并根据本机可用模型调整 `--worker-model`。如果省略该参数，原生子代理使用宿主默认设置。
+
+```powershell
+python ShadowGauge.pyz install vscode . --exampleapi --allow "shadowgauge/metrics.py" --allow "tests/test_metrics.py" --worker-model "GPT-6.1 Sol" --timeout 90 --dry-run
+```
+
+确认范围后去掉 `--dry-run`。安装时检查当前用户的 `~/.config/exampleapi/key`，实际请求时重新读取，支持密钥轮换。文件应仅包含一行令牌。安装器和 MCP 服务不会把令牌写入工作区、环境变量或报告。`--exampleapi` 固定使用 ExampleAPI 的 HTTPS 地址，默认请求 `exampleapi/code`，可通过 `--model` 指定其他可用路由。它不能和 `--url` 或 `--key-env` 同用。
+
+在 VS Code 的 Chat 窗口选择本机运行的 **Copilot** 会话，新建 Agent 对话，照常描述需求。若使用手动权限，客户端可能分别确认准备、提交、评审和核对工具。检查服务名与发送范围后，可只允许当前会话。首次 `sg_worker` 领取会向 ExampleAPI 发送这次任务和所选文件的完整源码。没有可用密钥时跳过配对。查看最近 30 天的结果可运行 `python ShadowGauge.pyz report vscode . --days 30`。
+
+## 使用其他 Chat Completions 服务
 
 保留发行包位置，安装器会写入它与当前 Python 的绝对路径。先用明确授权的小文件，避免含内部代码、密钥或敏感需求的项目。示例域名不可用，替换成服务方确认的完整 Chat Completions 地址与请求模型名。服务需要支持 Bearer 认证、非流式请求和 JSON 文本回答。密钥从启动客户端的进程环境读取，默认变量名为 `SHADOWGAUGE_B_KEY`。命令行参数仅传变量名。
 

@@ -15,7 +15,7 @@ import time
 from concurrent import futures
 from pathlib import Path
 
-from .provider import check_service, proposal, proposed_files, timed_request
+from .provider import api_key, check_service, proposal, proposed_files, timed_request
 
 KINDS = ("fix", "feature", "test", "refactor")
 LABELS = ("X", "Y")
@@ -421,7 +421,7 @@ class Engine:
         base = self._validate(path, task, kind, opportunity)
         if base_hash is not None and digest(base) != base_hash:
             raise ValueError("Source changed since preparation. Skip pairing.")
-        if not os.getenv(self.cfg["b"]["key_env"]):
+        if not api_key(self.cfg["b"]):
             raise ValueError("Missing candidate API key. Continue normally.")
         brief = shared_brief(path, task, base)
         rid = secrets.token_hex(12)
@@ -586,7 +586,7 @@ class Engine:
         """Controlled variant. Both arms use the same request adapter."""
         path = scope(path, paths)
         service_a = self.cfg["a"]
-        if not os.getenv(service_a["key_env"]):
+        if not api_key(service_a):
             raise ValueError("Missing baseline key.")
         run, brief = self._prepare(path, task, kind, opportunity, "api")
         start = time.monotonic()

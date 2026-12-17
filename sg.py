@@ -17,6 +17,7 @@ from shadowgauge.integrations import (
     uninstall,
 )
 from shadowgauge.protocol import serve
+from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
 
 
 def parser():
@@ -43,8 +44,16 @@ def parser():
                 required=True,
                 help="Relative source path or fnmatch pattern. Repeatable.",
             )
-            cmd.add_argument("--url", required=True, help="Full HTTPS Chat Completions URL")
-            cmd.add_argument("--model", required=True)
+            provider = cmd.add_mutually_exclusive_group(required=True)
+            provider.add_argument("--url", help="Full HTTPS Chat Completions URL")
+            provider.add_argument(
+                "--exampleapi",
+                action="store_true",
+                help="Use ExampleAPI and its local ~/.config/exampleapi/key credential.",
+            )
+            cmd.add_argument(
+                "--model", help="Request model, defaults to exampleapi/code for --exampleapi"
+            )
             cmd.add_argument(
                 "--worker-model",
                 help="Native subagent model ID or display name. Omit to use client defaults. Does not change the parent.",
@@ -54,7 +63,10 @@ def parser():
                 action="store_true",
                 help="Use Cursor CLI Task and allow the required ShadowGauge MCP calls, including API requests, in the project's .cursor/cli.json.",
             )
-            cmd.add_argument("--key-env", default="SHADOWGAUGE_B_KEY")
+            cmd.add_argument(
+                "--key-env",
+                help="Candidate key environment variable for --url (default SHADOWGAUGE_B_KEY)",
+            )
             cmd.add_argument(
                 "--price",
                 nargs=2,
@@ -124,6 +136,10 @@ def main():
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
     if args.action == "install":
+        if args.exampleapi and args.key_env is not None:
+            raise ValueError("Use --key-env with --url. ExampleAPI uses its own local credential.")
+        if not args.exampleapi and not args.model:
+            raise ValueError("Specify --model with --url.")
         cfg = {
             "client": args.client,
             "root": str(workspace),
@@ -133,13 +149,21 @@ def main():
             "max_source_bytes": args.max_source_bytes,
             "verbose": args.verbose,
             "b": {
-                "url": args.url,
-                "model": args.model,
-                "key_env": args.key_env,
+                "url": EXAMPLEAPI_URL if args.exampleapi else args.url,
+                "model": args.model if args.model is not None else EXAMPLEAPI_MODEL,
+                **(
+                    {"key_source": "exampleapi"}
+                    if args.exampleapi
+                    else {"key_env": args.key_env or "SHADOWGAUGE_B_KEY"}
+                ),
                 "max_tokens": args.max_output_tokens,
                 "timeout": args.timeout,
             },
         }
+        if args.exampleapi and not args.dry_run and not api_key(cfg["b"]):
+            raise ValueError(
+                "ExampleAPI credential unavailable. Check ~/.config/exampleapi/key. No files changed."
+            )
         if args.worker_model is not None:
             cfg["worker_model"] = args.worker_model
         if args.cursor_cli:
@@ -176,10 +200,10 @@ def main():
         for arm in ("a", "b"):
             if arm in cfg:
                 print(
-                    "Allowed file + task sent to",
+                    "Approved files and task sent to",
                     cfg[arm]["url"],
                     "when delegated. Key source:",
-                    cfg[arm]["key_env"],
+                    cfg[arm].get("key_env", "~/.config/exampleapi/key"),
                 )
         if args.cursor_cli:
             print(

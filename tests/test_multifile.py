@@ -116,7 +116,10 @@ class GroupFlow(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["selected"], "b")
         self.assertEqual(measure(rows)[3]["b"], 1)
-        generate(self.e.store)
+        report = generate(self.e.store).read_text(encoding="utf-8")
+        delta = rows[0]["b"]["ms"] - rows[0]["a"]["ms"]
+        self.assertIn("1 对耗时完整的可比样本", report)
+        self.assertIn(f"中位数为 {delta:+,} ms", report)
         with (self.db / "pairs.csv").open(encoding="utf-8-sig") as f:
             [row] = csv.DictReader(f)
         self.assertEqual(row["文件数"], "3")

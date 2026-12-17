@@ -260,7 +260,7 @@ def render(cfg, folder, entry, old, hook):
             "Provide a specific native worker model, or omit --worker-model. Incompatible with --baseline-url."
         )
     model_line = json.dumps(requested, ensure_ascii=False) if requested else ""
-    env_vars = [cfg[k]["key_env"] for k in ("a", "b") if k in cfg]
+    env_vars = [cfg[k]["key_env"] for k in ("a", "b") if "key_env" in cfg.get(k, {})]
     if client != "codex":
         worker = (
             "Use the ticket in the parent message. Ignore parent-only instructions.\n"
