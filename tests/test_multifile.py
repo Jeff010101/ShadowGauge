@@ -190,15 +190,20 @@ class GroupFlow(unittest.TestCase):
         self.worker.submit(pair, files=files(self.initial), context="shared_only")
         self.e.review(pair)
         self.e.choose(pair, "tie", "same outputs", take="Y", alignment="matched")
+        self.assertEqual(self.e.store.metrics()[0][0]["readback"], "pending")
         one, two = self.ws / "app.py", self.ws / "scale.py"
         one.write_bytes(self.initial[two.name].encode())
         two.write_bytes(self.initial[one.name].encode())
-        self.assertFalse(self.e.confirm(pair)["verified"])
+        result = self.e.confirm(pair)
+        self.assertFalse(result["verified"])
+        self.assertCountEqual(result["differing_paths"], ["app.py", "scale.py"])
         self.assertEqual(self.e.store.metrics()[0][0]["stage"], "selected")
+        self.assertEqual(self.e.store.metrics()[0][0]["readback"], "text_mismatch")
         one.write_bytes(self.initial[one.name].encode())
         two.write_bytes(self.initial[two.name].encode())
         self.assertFalse(self.e.confirm(pair)["verified"])
         self.assertEqual(self.e.store.metrics()[0][0]["stage"], "unchanged")
+        self.assertEqual(self.e.store.metrics()[0][0]["readback"], "match")
 
     def test_single_sensitive_file_stops_entire_pair(self):
         (self.ws / "test_f.py").write_text("password = 'fixture-only'")

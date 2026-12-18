@@ -82,6 +82,119 @@ class ContinuousPairingTest(unittest.TestCase):
             self.assertEqual(session_start(self.folder, nested, True), {})
             self.assertEqual(session_start(self.folder, nested, tool=True), {})
 
+    def test_copilot_background_defer_is_local_idempotent_and_not_a_quota(self):
+        key = self.start("parallel")
+        self.start("other")
+        args = {"mode": "background", "agent_type": "general-purpose", "prompt": "private sample"}
+        launched = self.event(
+            "parallel",
+            toolName="task",
+            toolArgs=json.dumps(args),
+            toolResult={"resultType": "success"},
+        )
+        view = self.event("parallel", toolName="view")
+        self.assertTrue(session_start(self.folder, view, tool=True))
+        with ThreadPoolExecutor(3) as pool:
+            replies = list(
+                pool.map(lambda _: session_start(self.folder, launched, tool=True), range(3))
+            )
+        messages = [r["additionalContext"] for r in replies if r]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("defer", messages[0])
+        self.assertNotIn("private sample", messages[0])
+        self.assertNotIn("sg_prepare", messages[0])
+        self.assertFalse(session_start(self.folder, dict(view, toolName="edit"), tool=True))
+        self.assertTrue(session_start(self.folder, dict(view, sessionId="other"), tool=True))
+        self.assertIn("ticket", self.engine.prepare(kind="answer", task=TASK, opportunity=key))
+        self.prompt("parallel", "A fresh independent question")
+        self.assertTrue(session_start(self.folder, view, tool=True))
+
+    def test_background_nudge_skips_sync_nested_worker_and_opted_out_requests(self):
+        self.start("main")
+        task = self.event(
+            "main",
+            toolName="task",
+            toolResult={},
+            toolArgs={"mode": "background", "agent_type": "general-purpose"},
+        )
+        for change in (
+            {"agentId": "child"},
+            {"toolArgs": {"mode": "sync", "agent_type": "general-purpose"}},
+            {"toolArgs": {"mode": "background", "agent_type": "shadowgauge"}},
+            {"toolArgs": None},
+        ):
+            self.assertFalse(session_start(self.folder, {**task, **change}, tool=True))
+        self.assertTrue(session_start(self.folder, self.event("main", toolName="view"), tool=True))
+        self.prompt("main", "No ExampleAPI")
+        self.assertFalse(session_start(self.folder, task, tool=True))
+
+    def test_vscode_defers_only_new_evaluations_during_ordinary_background_tasks(self):
+        key = self.start("main")
+        home = self.folder.parent
+        path = home / ".copilot/session-state/main/events.jsonl"
+        path.parent.mkdir(parents=True)
+        prepare = self.event("main", toolName="shadowgauge-sg_prepare")
+
+        def append(kind, agent=None, **data):
+            with path.open("a", encoding="utf8") as f:
+                print(
+                    json.dumps(
+                        {
+                            "type": kind,
+                            "timestamp": "2026-01-01T00:00:00Z",
+                            "data": data,
+                            "agentId": agent,
+                        }
+                    ),
+                    file=f,
+                )
+
+        def result(**change):
+            return session_start(self.folder, {**prepare, **change}, tool=True)
+
+        with patch.object(Path, "home", return_value=home):
+            self.assertEqual(result(), {})
+            append("session.start", sessionId="main", context={"cwd": str(self.root)})
+            append(
+                "subagent.started", "worker", executionMode="background", agentName="shadowgauge"
+            )
+            append("subagent.started", "sync", executionMode="sync", agentName="general-purpose")
+            self.assertEqual(result(), {})
+            append("subagent.started", "a", executionMode="background", agentName="general-purpose")
+            append("subagent.started", "b", executionMode="background", agentName="general-purpose")
+            self.assertEqual(result()["permissionDecision"], "deny")
+            for change in (
+                {"toolName": "shadowgauge-sg_worker"},
+                {"sessionId": "other"},
+                {"toolName": "task"},
+                {"agentId": "child"},
+                {"toolResult": {}},
+            ):
+                self.assertEqual(result(**change), {})
+            append("subagent.completed", "a")
+            self.assertEqual(result()["permissionDecision"], "deny")
+            append("subagent.cancelled", "b")
+            self.assertEqual(result(), {})
+            append("subagent.started", "c", executionMode="background", agentName="general-purpose")
+            append("abort")
+            self.assertEqual(result(), {})
+            path.write_text(path.read_text("utf8").replace("main", "other"), "utf8")
+            append("subagent.started", "d", executionMode="background", agentName="general-purpose")
+            self.assertEqual(result(), {})
+        self.assertIn("ticket", self.engine.prepare(kind="answer", task=TASK, opportunity=key))
+
+    def test_missing_opportunity_never_requires_a_user_decision(self):
+        instructions = (self.root / ".github/copilot-instructions.md").read_text("utf8")
+        self.assertIn("Never ask for a code", instructions)
+        self.assertIn("If approval is uncertain, defer", instructions)
+        self.prompt("s", "Do not use a shell, network, external files or install packages.")
+        self.assertFalse(
+            session_start(self.folder, self.event("s", source="new", initialPrompt="review"))
+        )
+        self.assertFalse(session_start(self.folder, self.event("s", toolName="view"), tool=True))
+        self.assertEqual([n[1] for n in self.engine.store.metrics()[1]], ["opt_out"])
+        self.assertEqual(self.engine.store.metrics()[0], [])
+
     def test_opt_out_blocks_prepare(self):
         key = self.start("s1")
         self.assertEqual(self.prompt("s1", "Do not use shadowgauge pairing for this"), {})
@@ -176,7 +289,12 @@ class ContinuousPairingTest(unittest.TestCase):
         self.assertEqual(
             set(hooks), {"sessionStart", "preToolUse", "postToolUse", "userPromptSubmitted"}
         )
-        self.assertEqual(hooks["preToolUse"][0]["matcher"], "^task$")
+        matcher = hooks["preToolUse"][0]["matcher"]
+        self.assertRegex("task", matcher)
+        self.assertRegex("shadowgauge-sg_prepare", matcher)
+        self.assertNotRegex("other-sg_prepare", matcher)
+        self.assertNotRegex("shadowgauge-sg_worker", matcher)
+        self.assertRegex("task", hooks["postToolUse"][0]["matcher"])
         self.assertFalse(any("pilot" in str(h) for h in hooks.values()))
         self.assertIsNone(paired_summary([], [])["request_coverage"])
 
@@ -346,6 +464,7 @@ class ContinuousPairingTest(unittest.TestCase):
         self.engine.inspect(pair)
         self.engine.choose(pair, "X", "correct", alignment="matched")
         self.assertFalse(self.engine.confirm(pair)["verified"])
+        self.assertEqual(self.engine.store.metrics()[0][0]["readback"], "artifact_mismatch")
         shutil.copyfile(spaces["Y"] / "result.json", self.root / "result.json")
         self.assertFalse(self.engine.confirm(pair)["verified"])
 

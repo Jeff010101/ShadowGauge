@@ -6,14 +6,11 @@ import os
 import re
 import secrets
 import shlex
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-import tomllib
-
-CLIENTS = ("codex", "vscode", "cursor")
+CLIENTS = ("codex", "vscode", "cursor", "claude")
 WORKER = """You are the ShadowGauge native proposal worker. Ignore parent-only workflow instructions.
 Never delegate, edit, run commands or vote.
 The parent sends a ticket ID and possibly the fixed tool procedure, never a second task.
@@ -25,14 +22,16 @@ every path and complete updated content. For brief.path use content. For mode=an
 answer in content without edits. A null file content denotes a new file. Use context=shared_only only
 when you received no private task criteria, examples, code or hints. If there was extra context
 use context=extra even if you ignored it. Otherwise use unknown. Return only the pair ID.
-On any tool error stop and return unavailable. Never shorten or reconstruct the task."""
+If permission is denied, stop and report denied. For other tool errors return unavailable.
+Never shorten or reconstruct the task."""
 PREPARE = """Call the shadowgauge MCP tool sg_prepare with
 {inputs}, optional opportunity ID and the COMPLETE task in the original
 language. Include every relevant constraint, edge case, exception, test and example in task.
 Never include chat history, secrets or source (automatically attached).
 Delegate to {agent} in a fresh context without history. Pass the returned
 worker_message verbatim as its entire task. Do not add requirements or hints. Never call sg_worker,
-sg_begin or sg_submit yourself. If tool discovery fails or no pair ID returns, call sg_recover with the
+sg_begin or sg_submit yourself. On a denial or opt-out, stop pairing without recovery.
+Otherwise, if tool discovery fails or no pair ID returns, call sg_recover with the
 original ticket ONCE. Review a recovered pair directly. Only if it returns a replacement ticket,
 delegate its worker_message verbatim once to a fresh {retry_agent}.
 Never retry refusals, permission denials or opt-outs. Never prepare the same unit twice."""
@@ -80,6 +79,19 @@ differ, check the current .github/copilot-instructions.md before starting. Do no
 scope beyond what the project and user allow. Skip pairing if unresolved."""
 
 
+COPILOT_ELIGIBILITY = (
+    "Pair only with an opportunity code supplied by this session's hook. "
+    "If missing, opted out, denied or unavailable, do the work normally without pairing. "
+    "Never ask for a code or for permission to skip pairing. Never search for a code or invent one."
+)
+COPILOT_BACKGROUND = (
+    "Keep ordinary background agents parallel. While their results are outstanding, "
+    "defer new ShadowGauge calls that could require confirmation until you have collected their results. "
+    "If approval is uncertain, defer. Continue independent work normally without waiting for evaluation. "
+    "Pair the next untouched unit when ready. Never repeat finished work."
+)
+
+
 def parent_rules(cfg):
     broad = cfg.get("all_tasks") or cfg.get("paired")
     inputs = (
@@ -102,12 +114,20 @@ def parent_rules(cfg):
         )
         if cfg["client"] == "codex":
             dispatch += "\nUse spawn_agent with agent_type=shadowgauge and fork_turns=none. On recovery use fork_turns=none too."
+        elif cfg["client"] == "claude":
+            dispatch += "\nUse Agent with subagent_type=shadowgauge and prompt=worker_message. MCP tools have the prefix mcp__shadowgauge__."
         elif cfg["client"] == "cursor" and not cli:
             dispatch += (
                 "\nInvoke the shadowgauge project subagent via the Task tool in Agent mode. "
                 "It must call sg_worker but must never edit files or run commands."
             )
         if cli:
+            if cfg.get("paired"):
+                dispatch += (
+                    "\nFind deferred MCP tools with GetMcpTools using only pattern=sg_prepare "
+                    "(no server or namespace). Discover each other tool by its one literal name. "
+                    "Read the matching tool schema and use the exact returned name."
+                )
             dispatch += "\nUse the built-in general-purpose Task subagent with MCP access for the initial call and any retry."
             if pinned:
                 dispatch += (
@@ -144,6 +164,14 @@ def parent_rules(cfg):
             "These are not sandboxes. Call sg_inspect before sg_choose, compare actual outputs, then apply only selected deliverables and sg_confirm. "
             "If either worker needs unavailable visual context, skip pairing."
         )
+    if cfg.get("paired") and cfg["client"] == "vscode":
+        scope = (
+            COPILOT_ELIGIBILITY
+            + "\n"
+            + COPILOT_BACKGROUND
+            + "\nFor eligible work only, apply the following workflow.\n"
+            + scope
+        )
     return PARENT.format(
         scope=scope,
         answer_rule="For answer, use the decision as advice only. Never edit or call sg_confirm for it.\n"
@@ -156,6 +184,11 @@ def parent_rules(cfg):
 
 def session_start(folder, event, followup=False, *, tool=False):
     """Validate host boundaries before dispatching a profile-specific hook."""
+    cfg = load(folder)
+    if cfg.get("paired") and cfg["client"] != "vscode":
+        from .hosts import host_event
+
+        return host_event(Path(folder), cfg, event, followup, tool)
     if any(
         event.get(k)
         for k in (
@@ -174,7 +207,6 @@ def session_start(folder, event, followup=False, *, tool=False):
         "resume",
     ):
         return {}
-    cfg = load(folder)
     if (
         cfg["client"] != "vscode"
         or not event.get("cwd")
@@ -328,11 +360,13 @@ def render(cfg, folder, entry, old, hook):
 
     client = cfg["client"]
     if cfg.get("paired") and (
-        client != "vscode" or not hook or cfg.get("pilot") or cfg.get("context_first") or "a" in cfg
+        not hook or cfg.get("pilot") or cfg.get("context_first") or "a" in cfg
     ):
         raise ValueError(
-            "--paired requires VS Code, hooks and a native baseline. Omit Pilot and context-first."
+            "--paired requires hooks and a native baseline. Omit Pilot and context-first."
         )
+    if client == "claude" and not cfg.get("paired"):
+        raise ValueError("Claude Code requires --paired.")
     if cfg.get("cursor_cli") and client != "cursor":
         raise ValueError("--cursor-cli requires the cursor client.")
     base = (
@@ -447,7 +481,23 @@ def render(cfg, folder, entry, old, hook):
             raise ValueError("Existing ShadowGauge instructions detected.")
         files[path] = content + ("\n\n" if content else "") + body
 
+    if cfg.get("paired") and client != "vscode":
+        from .hosts import install_hooks
+
+        body = (
+            "## ShadowGauge · parent agent only\n"
+            "The local hook supplies a ShadowGauge opportunity code for this session. "
+            "Use only this code on the current eligible turn. Never guess a code. "
+            "If tools are deferred, look up one literal tool name at a time, starting with "
+            "sg_prepare. Never combine names, use a pipe or a regex. "
+            "No code, opt-out or unavailable tools: continue normally without pairing.\n"
+        ) + body.removeprefix("## ShadowGauge · parent agent only\n")
+        install_hooks(files, old, client, base, folder)
     if client == "codex":
+        import subprocess
+
+        import tomllib
+
         instructions("AGENTS.md")
         conf = ".codex/config.toml"
         original = old(conf)
@@ -458,7 +508,7 @@ def render(cfg, folder, entry, old, hook):
             + json.dumps(cmd[1:])
             + "\nenv_vars = "
             + json.dumps(env_vars)
-            + "\ntool_timeout_sec = 110\n"
+            + f"\ntool_timeout_sec = {max(110, cfg['b']['timeout'] + 20)}\n"
         )
         tomllib.loads(original + section)
         files[conf] = original + section
@@ -470,7 +520,7 @@ def render(cfg, folder, entry, old, hook):
             + json.dumps(worker)
             + "\n[features]\nshell_tool = false\n"
         )
-        if hook:
+        if hook and not cfg.get("paired"):
             args = base + ["nudge", str(folder)]
             command = subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
             if os.name == "nt" and any(c in command for c in "&%|<>^!$" + chr(96)):
@@ -481,6 +531,17 @@ def render(cfg, folder, entry, old, hook):
                 {"hooks": [{"type": "command", "command": command, "timeout": 4}]}
             )
             files[path] = dump(hooks)
+    elif client == "claude":
+        merge(".mcp.json", "mcpServers", {"type": "stdio", **server})
+        files[".claude/rules/shadowgauge.md"] = body
+        files[".claude/agents/shadowgauge.md"] = (
+            "---\nname: shadowgauge\ndescription: Independent paired proposal worker\n"
+            "tools: mcp__shadowgauge__sg_worker\n"
+            + (f"model: {model_line}\n" if model_line else "")
+            + "---\n"
+            + worker
+            + "\n"
+        )
     elif client == "vscode":
         merge(".vscode/mcp.json", "servers", {"type": "stdio", **server})
         if (
@@ -510,8 +571,9 @@ def render(cfg, folder, entry, old, hook):
 
             body = (
                 "## ShadowGauge · parent agent only\n"
-                "Follow the project's AGENTS.md when present. For every request including follow-ups, "
-                "follow the session's ShadowGauge instructions. Use sg_prepare for each new "
+                "Follow the project's AGENTS.md when present. "
+                f"{COPILOT_ELIGIBILITY}\n{COPILOT_BACKGROUND}\n"
+                "For eligible work, follow this session's instructions. Use sg_prepare for each new "
                 "independently reviewable deliverable before solving it. Delegate worker_message "
                 "verbatim to one native worker following that ticket's next field. Review anonymously with sg_review "
                 "and sg_choose. Confirm only applied edits with sg_confirm. Respect opt-outs, "
@@ -539,9 +601,14 @@ def render(cfg, folder, entry, old, hook):
             ):
                 raise ValueError("Invalid Cursor CLI permissions. No files changed.")
             allow = settings["permissions"].setdefault("allow", [])
-            if not isinstance(allow, list):
-                raise ValueError("Cursor CLI permissions.allow must be an array.")
+            deny = settings["permissions"].setdefault("deny", [])
+            if not isinstance(allow, list) or not isinstance(deny, list):
+                raise ValueError("Cursor CLI permissions.allow and deny must be arrays.")
             tools = ["compare"] if "a" in cfg else ["prepare", "worker", "recover"]
+            if cfg.get("paired"):
+                tools.append("inspect")
+                if not requested:
+                    tools.append("dispatch")
             for name in [*tools, "review", "choose", "confirm"]:
                 rule = f"Mcp(shadowgauge:sg_{name})"
                 if rule not in allow:
@@ -563,7 +630,7 @@ def install(folder, entry, cfg, hook=False, preview=False):
     from .provider import check_service
 
     if cfg.get("paired"):
-        cfg = dict(cfg, since=time.time())
+        cfg = dict(cfg, since=cfg.get("since", time.time()))
     if cfg.get("pilot"):
         if cfg.get("context_first"):
             raise ValueError("Select --pilot or --context-first, never both.")
@@ -577,8 +644,13 @@ def install(folder, entry, cfg, hook=False, preview=False):
     check_service(cfg["b"])
     if "a" in cfg:
         check_service(cfg["a"])
-    if cfg["client"] not in CLIENTS or hook and cfg["client"] not in ("codex", "vscode"):
-        raise ValueError("Hooks require Codex or VS Code.")
+    if (
+        cfg["client"] not in CLIENTS
+        or hook
+        and not cfg.get("paired")
+        and cfg["client"] not in ("codex", "vscode")
+    ):
+        raise ValueError("Hooks require continuous pairing, Codex or VS Code.")
     if (
         any(
             type(cfg.get(k, 0)) is not int or cfg.get(k, 0) < 0
@@ -657,6 +729,45 @@ def install(folder, entry, cfg, hook=False, preview=False):
         settings.unlink()
         raise
     return written
+
+
+def install_worktree(base, entry, client, source, target, preview):
+    """Install one independent M1 profile, with no shared session or live ticket."""
+    from .control import check
+    from .observe import _linked_worktrees
+    from .provider import api_key
+
+    origin = profile(base, source, client)
+    cfg = load(origin)
+    if not cfg.get("paired") or cfg["client"] != client or Path(cfg["root"]) != source:
+        raise ValueError("Expected an M1 paired installation for this source and client.")
+    check(origin, cfg)
+    if target not in _linked_worktrees(source):
+        raise ValueError("Select a different Git worktree of the same repository.")
+    if (origin / "paused").exists():
+        raise ValueError("Source profile is paused. No worktree was enabled.")
+    if not preview and not api_key(cfg["b"]):
+        raise ValueError("Candidate API credential unavailable. No files changed.")
+    keys = (
+        "client",
+        "paired",
+        "b",
+        "allow",
+        "all_tasks",
+        "worker_model",
+        "limit",
+        "max_task_bytes",
+        "max_source_bytes",
+        "cursor_cli",
+        "verbose",
+    )
+    config = {key: cfg[key] for key in keys if key in cfg}
+    config["root"] = str(target)
+    paths = install(profile(base, target, client), entry, config, hook=True, preview=preview)
+    print("Preview only" if preview else "Installed independent M1 profile", target)
+    print("Scope", config["allow"], "Candidate", config["b"]["model"], "at", config["b"]["url"])
+    print("Eligible tasks and selected text from this worktree may be sent when delegated.")
+    print(*paths, sep="\n")
 
 
 def uninstall(folder, workspace):

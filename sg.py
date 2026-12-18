@@ -41,6 +41,14 @@ def parser():
     ):
         cmd = actions.add_parser(name, help="Internal MCP or prompt-hook entry point")
         cmd.add_argument("folder", type=Path)
+    linked = actions.add_parser(
+        "install-worktree",
+        help="Install an existing M1 setup in one explicitly selected linked Git worktree.",
+    )
+    linked.add_argument("client", choices=CLIENTS)
+    linked.add_argument("source", type=Path)
+    linked.add_argument("workspace", type=Path)
+    linked.add_argument("--dry-run", action="store_true")
     demo = actions.add_parser("demo", help="Offline fixtures, no API key")
     demo.add_argument(
         "--codex",
@@ -65,7 +73,7 @@ def parser():
             cmd.add_argument(
                 "--paired",
                 action="store_true",
-                help="Continuous native vs API pairing in VS Code Copilot, including follow-up requests.",
+                help="Continuous native vs API pairing, including follow-up requests.",
             )
             cmd.add_argument(
                 "--pilot",
@@ -103,7 +111,7 @@ def parser():
             cmd.add_argument(
                 "--replace",
                 action="store_true",
-                help="Switch a managed VS Code profile to --paired or --pilot and keep one-step restore",
+                help="Switch a managed profile to --paired or VS Code --pilot and keep one-step restore",
             )
             scope = cmd.add_mutually_exclusive_group()
             scope.add_argument(
@@ -192,7 +200,7 @@ def parser():
                 "--nudge",
                 action=argparse.BooleanOptionalAction,
                 default=None,
-                help="Codex prompt or VS Code session-start reminder, enabled by default on those clients.",
+                help="Host hooks. Required for --paired, enabled by default on Codex and VS Code.",
             )
             cmd.add_argument("--dry-run", action="store_true")
         elif name == "report":
@@ -209,7 +217,12 @@ def parser():
 
 
 def main():
-    args = parser().parse_args()
+    # The host starts a process on each matching tool. Skip constructing
+    # unrelated command parsers for the installer's fixed invocation.
+    if len(sys.argv) == 3 and sys.argv[1] == "pair-tool" and not sys.argv[2].startswith("-"):
+        args = argparse.Namespace(action="pair-tool", folder=Path(sys.argv[2]))
+    else:
+        args = parser().parse_args()
     if args.action == "context-report":
         from shadowgauge.context_report import compare
 
@@ -277,6 +290,12 @@ def main():
         return run(args.data.resolve(), entry, args.codex)
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
+    if args.action == "install-worktree":
+        from shadowgauge.integrations import install_worktree
+
+        return install_worktree(
+            args.data, entry, args.client, args.source.resolve(strict=True), workspace, args.dry_run
+        )
     if args.action == "install":
         from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
 
@@ -289,8 +308,8 @@ def main():
             args.allow = ["*"]
         if not (args.allow or args.all_tasks) or not (args.exampleapi or args.url):
             raise ValueError("Choose --allow or --all-tasks and --exampleapi or --url.")
-        if args.replace and (not (args.paired or args.pilot) or args.client != "vscode"):
-            raise ValueError("Migration requires VS Code with --paired or --pilot.")
+        if args.replace and not (args.paired or (args.pilot and args.client == "vscode")):
+            raise ValueError("Migration requires --paired or VS Code --pilot.")
         if args.exampleapi and args.key_env is not None:
             raise ValueError("Use --key-env with --url. ExampleAPI uses its own local credential.")
         if not args.exampleapi and not args.model:
@@ -361,7 +380,11 @@ def main():
             }
             if args.baseline_price:
                 cfg["a"]["price"] = args.baseline_price
-        hook = args.client in ("codex", "vscode") if args.nudge is None else args.nudge
+        hook = (
+            (args.paired or args.client in ("codex", "vscode"))
+            if args.nudge is None
+            else args.nudge
+        )
         if args.replace and (folder / "settings.json").exists():
             from shadowgauge.control import migrate
 
@@ -394,7 +417,7 @@ def main():
             return
         if args.paired:
             print(
-                "Continuous pairing. Start a fresh Copilot Agent chat. No session cap. Scope",
+                "Continuous pairing. Start a fresh agent session. No session cap. Scope",
                 cfg["allow"],
             )
         if args.all_tasks:

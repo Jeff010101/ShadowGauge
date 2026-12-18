@@ -1,13 +1,12 @@
-"""VS Code paired mode. Hooks are local and advisory; only the native worker starts a race."""
+"""Shared paired mode. Hooks are local. Only the native worker starts a race."""
 
-import hashlib
 import re
 import secrets
 import sqlite3
 import time
 from contextlib import closing
 
-from .integrations import classify, load, parent_rules
+from .integrations import COPILOT_BACKGROUND, classify, load, parent_rules, sha
 
 READS = (
     "view",
@@ -35,11 +34,11 @@ def hooks(base, folder):
         "hooks": {
             "sessionStart": [command("session-start")],
             "userPromptSubmitted": [command("pair-prompt")],
-            "preToolUse": [{**command("pair-tool"), "matcher": "^task$"}],
+            "preToolUse": [{**command("pair-tool"), "matcher": "^(task|shadowgauge-sg_prepare)$"}],
             "postToolUse": [
                 {
                     **command("pair-tool"),
-                    "matcher": "^(" + "|".join(READS + CHANGES) + ")$",
+                    "matcher": "^(" + "|".join(READS + CHANGES + ("task",)) + ")$",
                 }
             ],
         },
@@ -63,19 +62,34 @@ def revoke(folder):
             db.execute("DELETE FROM pair_sessions")
 
 
+def invalidate(folder, sid):
+    """Revoke one stale turn without touching concurrent conversations."""
+    from .core import Store, digest
+
+    if (folder / "metrics.sqlite").is_file():
+        with Store(folder).db() as db:
+            _init(db)
+            db.execute(
+                "UPDATE pair_sessions SET turn=NULL,initial=NULL,hints=0 WHERE session=?",
+                (digest(sid),),
+            )
+
+
 def _active(store, cfg):
     folder = store.folder
     if (folder / "paused").exists() or load(folder)["backup"] != cfg["backup"]:
         raise ValueError("Inactive ShadowGauge profile. Continue normally.")
 
 
-def current_turn(store, cfg, handle):
+def current_turn(store, cfg, handle, task=""):
     _active(store, cfg)
     with store.db() as db:
         _init(db)
         row = db.execute("SELECT turn FROM pair_sessions WHERE handle=?", (handle,)).fetchone()
         if not row or not row[0]:
             raise ValueError("No eligible request for this session. Continue normally.")
+        if cfg.get("cursor_cli") and _reason(task) != "eligible":
+            raise ValueError("Skipped or sensitive task. Continue normally.")
         db.execute("UPDATE pair_sessions SET initial=NULL WHERE handle=?", (handle,))
         return row[0]
 
@@ -85,6 +99,9 @@ def check_turn(store, cfg, tag):
     with store.db() as db:
         if not db.execute("SELECT 1 FROM pair_sessions WHERE turn=?", (tag,)).fetchone():
             raise ValueError("Request changed or pairing disabled. Continue normally.")
+        return bool(
+            db.execute("SELECT 1 FROM nudges WHERE id=? AND reason='eligible'", (tag,)).fetchone()
+        )
 
 
 def _reason(text):
@@ -116,12 +133,14 @@ def _reminder(handle, phase):
     )
 
 
-def _after_tool(folder, session, name):
+def _after_tool(folder, session, name, *, background=False):
     # Hot path: skip API imports, history cleanup and writer locks on repeated
     # reads. Concurrent tools can claim a reminder only once per request/phase.
-    if name not in READS + CHANGES:
+    if not background and name not in READS + CHANGES:
         return {}
-    phase = 1 if name in READS else 2
+    # A general background launch supersedes both optional nudges for this
+    # turn. The session handle and every ticket remain usable; no quota or veto.
+    phase = 3 if background else (1 if name in READS else 2)
     path = folder / "metrics.sqlite"
     if not path.exists():
         return {}
@@ -144,7 +163,7 @@ def _after_tool(folder, session, name):
         )
         if claimed.rowcount != 1:
             return {}
-    return {"additionalContext": _reminder(handle, phase)}
+    return {"additionalContext": COPILOT_BACKGROUND if background else _reminder(handle, phase)}
 
 
 def _before_task(folder, session, raw):
@@ -181,15 +200,34 @@ def on_event(folder, cfg, event, followup, tool):
     sid = event.get("sessionId") or event.get("session_id")
     if not isinstance(sid, str) or not sid or (folder / "paused").exists():
         return {}
-    session = hashlib.sha256(sid.encode()).hexdigest()
+    # Repeated read/edit hooks need only the session hash. Defer loading
+    # the provider and worker engine until a prompt or delegation arrives.
+    session = sha(sid.encode())
     if tool:
-        if (
-            event.get("toolName") == "task"
-            and "toolResult" not in event
-            and not cfg.get("worker_model")
-        ):
-            return _before_task(folder, session, event.get("toolArgs"))
-        return _after_tool(folder, session, event.get("toolName"))
+        name = event.get("toolName")
+        if name == "shadowgauge-sg_prepare" and cfg["client"] == "vscode":
+            from .observe import ordinary_background_active
+
+            if "toolResult" not in event and ordinary_background_active(cfg["root"], sid):
+                return {
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": (
+                        "Skip this optional evaluation while ordinary background agents are active. "
+                        "Finish this unit locally and collect their results. Do not retry or ask the user. "
+                        "Pair new units once those agents finish."
+                    ),
+                }
+            return {}
+        if name == "task" and cfg["client"] == "vscode":
+            from .tool_info import arguments
+
+            args = arguments(event.get("toolArgs"))
+            if "toolResult" not in event:
+                return {} if cfg.get("worker_model") else _before_task(folder, session, args)
+            if args.get("mode") == "background" and args.get("agent_type") != "shadowgauge":
+                return _after_tool(folder, session, name, background=True)
+            return {}
+        return _after_tool(folder, session, name)
 
     from .core import Store, digest
 
@@ -206,7 +244,7 @@ def on_event(folder, cfg, event, followup, tool):
             "SELECT handle,turn,initial,hints FROM pair_sessions WHERE session=?",
             (session,),
         ).fetchone()
-        if followup and (not row or not row[0]):
+        if followup and cfg["client"] == "vscode" and (not row or not row[0]):
             # Copilot can submit the first prompt BEFORE sessionStart. Keep
             # only the verdict. A prompt alone cannot enable a session.
             db.execute(
@@ -232,6 +270,15 @@ def on_event(folder, cfg, event, followup, tool):
             reason = "empty"
         if not followup:
             (folder / "session-started").touch()
+        # Cursor CLI -p sends sessionStart without beforeSubmitPrompt. Give that
+        # session a binding, but never manufacture a user request or undo a veto.
+        if (
+            cfg.get("cursor_cli")
+            and not followup
+            and reason == "empty"
+            and (not row or (turn and event.get("source") == "resume"))
+        ):
+            turn, initial, hints = secrets.token_hex(8), None, 0
         if reason != "empty":
             tag = secrets.token_hex(8)
             db.execute("INSERT INTO nudges VALUES(?,?,?,0)", (tag, time.time(), reason))
@@ -246,8 +293,18 @@ def on_event(folder, cfg, event, followup, tool):
             "INSERT OR REPLACE INTO pair_sessions VALUES(?,?,?,?,?)",
             (session, handle, turn, initial, hints),
         )
+        if cfg["client"] != "vscode" and followup:
+            if reason != "eligible":
+                return {}
+            (folder / "session-started").touch()
+            return {"additionalContext": _reminder(handle, 1)}
         if followup or reason not in ("eligible", "empty"):
             return {}
+    if cfg["client"] != "vscode":
+        return {
+            "additionalContext": _reminder(handle, 1)
+            + " Discover MCP tools by one literal name, e.g. sg_prepare. No combined searches or regex."
+        }
     return {
         "additionalContext": f"ShadowGauge parent opportunity={handle}. Keep this code for this chat including follow-ups.\n"
         + START
@@ -262,7 +319,7 @@ def manage_paired(folder, cfg, action):
     from .control import check
     from .core import Store
     from .metrics import judge_group, paired_summary, primary_comparison
-    from .observe import enrich_pairs, pending_tools
+    from .observe import enrich_pairs, session_activity
     from .provider import api_key
 
     paused = folder / "paused"
@@ -288,18 +345,21 @@ def manage_paired(folder, cfg, action):
     enrich_pairs(cfg["root"], runs)
     stats = paired_summary(runs, nudges, assignments=store.assignments(since), since=since)
     last = stats["last_request"]
-    if last and last["screening"] == "eligible":
+    if cfg["client"] == "vscode" and last and last["screening"] == "eligible":
         ts, _, _, tag = max(nudges, key=lambda n: n[0])
         with store.db() as db:
             _init(db)
             row = db.execute("SELECT session FROM pair_sessions WHERE turn=?", (tag,)).fetchone()
-        last["pending_tools"] = pending_tools(cfg["root"], row[0], ts) if row else None
+        activity = session_activity(cfg["root"], row[0], ts) if row else None
+        last.update(activity or {"pending_tools": None})
     latest = [
         {
             **{
                 k: r.get(k)
                 for k in (
                     "kind",
+                    "trigger",
+                    "readback",
                     "stage",
                     "decision",
                     "selected",
@@ -320,6 +380,9 @@ def manage_paired(folder, cfg, action):
             "task_agent": r.get("a", {}).get("task_agent"),
             "native_model": r.get("a", {}).get("model"),
             "native_selection": r.get("a", {}).get("selection_source"),
+            "native_status": r.get("a", {}).get("status"),
+            "candidate_status": r.get("b", {}).get("status"),
+            "candidate_connection_reason": r.get("b", {}).get("connection_reason"),
             "candidate_model": r.get("b", {}).get("model"),
             "candidate_output_budget": r.get("b", {}).get("output_budget"),
             "candidate_budget_source": r.get("b", {}).get("budget_source"),
@@ -331,6 +394,10 @@ def manage_paired(folder, cfg, action):
         json.dumps(
             {
                 "mode": "paired",
+                "client": cfg["client"],
+                "cursor_cli": bool(cfg.get("cursor_cli")),
+                "hook_seen": (folder / "session-started").exists()
+                and (folder / "session-started").stat().st_mtime >= since,
                 "paused": paused.exists(),
                 "key_available": bool(api_key(cfg["b"])),
                 "max_output_tokens": cfg["b"].get("max_tokens", 0),

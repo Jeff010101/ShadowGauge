@@ -31,10 +31,14 @@ def _label(value):
     return _SAFE.sub("", value)[:100] or None if isinstance(value, str) else None
 
 
-def _events(path):
+def _events(path, *, lifecycle_only=False):
     seen = set()
     with path.open(encoding="utf-8-sig", errors="replace") as stream:
         for line in stream:
+            if lifecycle_only and not any(
+                token in line for token in ('"subagent.', '"abort"', '"session.shutdown"')
+            ):
+                continue
             try:
                 event = json.loads(line)
                 typ, ts = event["type"], dt.datetime.fromisoformat(event["timestamp"])
@@ -457,8 +461,46 @@ def enrich_pairs(root, runs, state_dir=None):
         row["same_model"] = judge_match(row, "a")
 
 
+def ordinary_background_active(root, sid):
+    """Only defer a new evaluation on positive evidence from this local session."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+        return False
+    path = Path.home() / ".copilot" / "session-state" / sid / "events.jsonl"
+    try:
+        if not path.is_file() or path.resolve() != path:
+            return False
+        start = _first(path)
+        if not isinstance(start, dict) or start.get("sessionId") != sid:
+            return False
+        context = start.get("context")
+        if not isinstance(context, dict) or Path(context.get("cwd", "")) != Path(root):
+            return False
+        active = set()
+        for kind, _, data, agent in _events(path, lifecycle_only=True):
+            if kind == "subagent.started" and (
+                data.get("executionMode") != "background" or data.get("agentName") == "shadowgauge"
+            ):
+                continue
+            if kind in ("abort", "session.shutdown"):
+                if agent:
+                    active.discard(agent)
+                else:
+                    active.clear()
+            else:
+                track_subagent(active, kind, agent, data)
+        return bool(active)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return False
+
+
 def pending_tools(root, session_hash, since, state_dir=None):
-    """Report outstanding ShadowGauge prompts, never approve them. None means no evidence."""
+    """Report outstanding ShadowGauge prompts. None means no evidence."""
+    evidence = session_activity(root, session_hash, since, state_dir)
+    return evidence["pending_tools"] if evidence is not None else None
+
+
+def session_activity(root, session_hash, since, state_dir=None):
+    """Read host activity on status requests only. Never log errors, prompts or child IDs."""
     base = Path(state_dir) if state_dir else Path.home() / ".copilot" / "session-state"
     try:
         for path in base.glob("*/events.jsonl"):
@@ -470,21 +512,80 @@ def pending_tools(root, session_hash, since, state_dir=None):
             context = start.get("context")
             if not isinstance(context, dict) or Path(context.get("cwd", "")) != Path(root):
                 continue
-            waiting = {}
+            waiting, other = {}, {}
+            active, paired = set(), set()
+            lock_errors = nested_tasks = max_permission_ms = 0
+            last_parent = last_child = None
             for kind, ts, data, agent in _events(path):
                 if ts.timestamp() < since:
                     continue
+                if kind.startswith("subagent."):
+                    key = agent or data.get("toolCallId")
+                    track_subagent(active, kind, agent, data)
+                    if (
+                        kind == "subagent.started"
+                        and data.get("agentName") == "shadowgauge"
+                        and isinstance(key, str)
+                    ):
+                        paired.add(key)
+                    if kind == "subagent.completed":
+                        last_child = ts.timestamp()
+                elif kind == "tool.execution_start" and agent and data.get("toolName") == "task":
+                    nested_tasks += 1
+                elif not agent and kind == "session.error":
+                    message = data.get("message")
+                    if (
+                        isinstance(message, str)
+                        and "session lock unavailable" in message
+                        and "acquisition timed out" in message
+                    ):
+                        lock_errors += 1
+                elif not agent and kind == "assistant.message":
+                    last_parent = ts.timestamp()
                 if kind == "permission.requested":
                     request = data.get("permissionRequest")
-                    if not isinstance(request, dict) or request.get("serverName") != "shadowgauge":
+                    rid = data.get("requestId")
+                    if not isinstance(request, dict) or not isinstance(rid, str):
                         continue
                     tool = request.get("toolName")
-                    if isinstance(tool, str) and re.fullmatch("shadowgauge-sg_[a-z]+", tool):
-                        waiting[data["requestId"]] = (agent, tool.removeprefix("shadowgauge-"))
+                    if (
+                        request.get("serverName") == "shadowgauge"
+                        and isinstance(tool, str)
+                        and re.fullmatch("shadowgauge-sg_[a-z]+", tool)
+                    ):
+                        waiting[rid] = (agent, tool.removeprefix("shadowgauge-"), ts)
+                    else:
+                        # Never expose command text, resource names or arbitrary tool identifiers.
+                        category = request.get("kind")
+                        if category not in ("shell", "read", "write", "mcp", "url"):
+                            category = "other"
+                        other[rid] = (agent, category)
                 elif kind == "permission.completed":
-                    waiting.pop(data.get("requestId"), None)
+                    other.pop(data.get("requestId"), None)
+                    pending = waiting.pop(data.get("requestId"), None)
+                    if pending:
+                        elapsed = (ts - pending[2]).total_seconds()
+                        max_permission_ms = max(max_permission_ms, round(1000 * elapsed))
                 elif kind in ("session.shutdown", "abort"):
                     waiting = {k: v for k, v in waiting.items() if agent and v[0] != agent}
-            return sorted({tool for _, tool in waiting.values()})
+                    other = {k: v for k, v in other.items() if agent and v[0] != agent}
+                    if agent:
+                        active.discard(agent)
+                    else:
+                        active.clear()
+            return {
+                "pending_tools": sorted({tool for _, tool, _ in waiting.values()}),
+                "pending_other_permissions": sorted({category for _, category in other.values()}),
+                "pending_tool_since_ts": min(
+                    (v[2].timestamp() for v in waiting.values()), default=None
+                ),
+                "max_sg_permission_wait_ms": max_permission_ms,
+                "active_subagents": len(active),
+                "active_named_sg_workers": len(active & paired),
+                "nested_task_calls": nested_tasks,
+                "session_lock_timeouts": lock_errors,
+                "last_parent_message_ts": last_parent,
+                "last_subagent_completed_ts": last_child,
+            }
     except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
         return None

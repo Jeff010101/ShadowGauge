@@ -249,7 +249,7 @@ def judge_section(rows, summary):
         [[*key, *outcomes(choice_summary(group))] for key, group in sorted(buckets.items())],
     )
     return f"""<section><h3>主要对照 · 评审与两路执行型号均不同</h3>
-    <p>{headline} A 为 Copilot 原生子代理，B 为候选 API。只计入三方型号可核实的有效盲评。</p>
+    <p>{headline} A 为客户端原生子代理，B 为候选 API。只计入三方型号可核实的有效盲评。</p>
     {group_table}
     <p>各组选择率以本组全部有效盲评为分母。平局后选用计入选择，独胜另计。综合和均拒绝不归到任一路。写入只计文件回读匹配。</p>
     <details><summary>按任务、执行模型与评审模型查看</summary>{detail}</details>
@@ -376,6 +376,8 @@ def generate(store, days=30, *, since=0, paired_root=None):
         if nudges
         else "本次没有提示钩子记录，无法推算适合委派的任务总数。"
     )
+    if summary["session_only_pairs"]:
+        note += f" 其中 {summary['session_only_pairs']} 对仅有会话标识，计入配对结果，未计入请求覆盖率。"
     content = "".join(
         section([r for r in rows if r["mode"] == mode], mode)
         for mode in sorted({r["mode"] for r in rows})
@@ -449,6 +451,9 @@ def generate(store, days=30, *, since=0, paired_root=None):
         "主模型选型",
         "B 请求输出上限",
         "B 输出上限来源",
+        "客户端",
+        "触发来源",
+        "回读结果",
     ]
     lines = []
     for r in rows:
@@ -511,6 +516,9 @@ def generate(store, days=30, *, since=0, paired_root=None):
                 r.get("worker_choice") or "—",
                 b.get("output_budget") or "—",
                 b.get("budget_source") or "—",
+                "cursor-cli" if r.get("cursor_cli") else r.get("client", "—"),
+                r.get("trigger", "—"),
+                r.get("readback", "—"),
             ]
         )
     with (store.folder / "pairs.csv").open("w", encoding="utf-8-sig", newline="") as f:

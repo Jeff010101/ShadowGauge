@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import secrets
@@ -15,7 +16,7 @@ import tomllib
 from shadowgauge.core import Engine, Store, read_allowed, service_label
 from shadowgauge.demo import BASE, BOTH, BRIEF, KEY, LOW, TASK, config, fixture
 from shadowgauge.integrations import CLIENTS, classify, install, load, nudge, uninstall
-from shadowgauge.protocol import handle
+from shadowgauge.protocol import handle, serve
 from shadowgauge.provider import endpoint
 from shadowgauge.report import generate, measure, pct
 
@@ -53,6 +54,17 @@ class Flow(unittest.TestCase):
         rid = self.begin(**BRIEF)["pair"]
         self.e.submit(rid, LOW, "shared_only")
         return rid
+
+    def test_matching_take_is_redundant_but_conflicting_votes_fail(self):
+        rid = self.ready()
+        self.e.review(rid)
+        with self.assertRaises(ValueError):
+            self.e.choose(rid, "X", "conflict", take="Y", alignment="matched")
+        self.e.choose(rid, "Y", "one winner", take="Y", alignment="matched")
+        rows, _ = self.e.store.metrics()
+        self.assertIn(rows[0]["decision"], ("a", "b"))
+        self.assertEqual(rows[0]["decision"], rows[0]["selected"])
+        self.assertTrue(rows[0]["score_eligible"])
 
     def test_blind_parent_does_not_write(self):
         rid = self.ready()
@@ -236,8 +248,8 @@ class Flow(unittest.TestCase):
             dest.parent.mkdir(exist_ok=True)
             dest.write_bytes(raw)
         for client in CLIENTS:
-            self.cfg["client"] = client
-            paths = install(self.store, ENTRY, self.cfg, hook=client == "codex")
+            self.cfg.update(client=client, paired=client == "claude")
+            paths = install(self.store, ENTRY, self.cfg, hook=client in ("codex", "claude"))
             self.assertEqual(load(self.store)["client"], client)
             for path in paths:
                 text = (self.ws / path).read_text(encoding="utf-8")
@@ -263,16 +275,65 @@ class Flow(unittest.TestCase):
         self.assertRaises(ValueError, uninstall, self.store, self.ws)
         self.assertEqual(doc.read_text(), "manually changed")
 
+    def test_paired_mcp_slow_worker_does_not_block_ping_or_other_submissions(self):
+        slow, fast = [self.begin(**BRIEF)["pair"] for _ in range(2)]
+        self.e.cfg["paired"] = True
+        started, release = threading.Event(), threading.Event()
+        submit = self.e.submit
+
+        def gated(pair, *args, **kwargs):
+            if pair == slow:
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("Reader blocked")
+            return submit(pair, *args, **kwargs)
+
+        class Output(io.BytesIO):
+            def write(self, buf):
+                size = super().write(buf)
+                if json.loads(buf)["id"] == "fast":
+                    release.set()
+                return size
+
+        def request(rid, name, **args):
+            return json.dumps(
+                {
+                    "id": rid,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": {**args, "content": LOW, "context": "shared_only"},
+                    },
+                }
+            ).encode()
+
+        def requests():
+            yield request("slow", "sg_worker", ref=slow)
+            self.assertTrue(started.wait(5))
+            yield b'{"method":"notifications/initialized"}'
+            yield b'{"method":"ping","id":0}'
+            yield request("fast", "sg_submit", pair=fast)
+
+        out = Output()
+        with patch.object(self.e, "submit", gated):
+            serve(self.e, reader=requests(), writer=out)
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([r["id"] for r in replies], [0, "fast", "slow"])
+        self.assertEqual(replies[0]["result"], {})
+        for reply, pair in zip(replies[1:], (fast, slow)):
+            self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["pair"], pair)
+
     def test_mcp_subprocess_for_every_client(self):
         for client in CLIENTS:
-            self.cfg.update(client=client)
-            install(self.store, ENTRY, self.cfg)
+            self.cfg.update(client=client, paired=client == "claude")
+            install(self.store, ENTRY, self.cfg, hook=client == "claude")
             if client == "codex":
                 spec = tomllib.loads((self.ws / ".codex/config.toml").read_text())["mcp_servers"][
                     "shadowgauge"
                 ]
             else:
-                spec = json.loads((self.ws / f".{client}/mcp.json").read_text())[
+                filename = ".mcp.json" if client == "claude" else f".{client}/mcp.json"
+                spec = json.loads((self.ws / filename).read_text())[
                     "servers" if client == "vscode" else "mcpServers"
                 ]["shadowgauge"]
             requests = [
@@ -304,7 +365,8 @@ class Flow(unittest.TestCase):
                     "sg_review",
                     "sg_choose",
                     "sg_confirm",
-                },
+                }
+                | ({"sg_dispatch", "sg_inspect"} if client == "claude" else set()),
             )
             uninstall(self.store, self.ws)
 

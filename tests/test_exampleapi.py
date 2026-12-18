@@ -74,6 +74,12 @@ class ExampleAPICredentialTests(unittest.TestCase):
         uninstall(folder, self.ws)
         self.assertFalse((self.ws / ".vscode/mcp.json").exists())
 
+    def test_reset_classification_never_includes_error_text(self):
+        with patch("http.client.HTTPSConnection") as https:
+            https.return_value.request.side_effect = ConnectionResetError(self.secret)
+            result = request(self.service, {})
+        self.assertEqual(result, {"status": "connection_error", "connection_reason": "reset"})
+
     def test_no_cross_host_or_ambiguous_credential(self):
         for change in (
             {"url": "https://other.invalid/v1/chat/completions"},
@@ -175,6 +181,24 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 self.assertEqual(result["budget_source"], "catalog_unavailable")
                 self.assertIsNone(result["output_budget"])
                 self.assertEqual(result["content"], "ok")
+
+    def test_catalog_with_ephemeral_key_on_exact_endpoint(self):
+        service = dict(self.service, key_env="SG_TEMP_TEST", max_tokens="auto")
+        del service["key_source"]
+        reply = Mock(status=200)
+        reply.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"content": "ok"})}}]}
+        ).encode()
+        with (
+            patch.object(os, "environ", {**os.environ, "SG_TEMP_TEST": "temporary-fixture"}),
+            patch("shadowgauge.provider._exampleapi_output_limit", return_value=65536) as catalog,
+            patch("http.client.HTTPSConnection") as https,
+        ):
+            https.return_value.getresponse.return_value = reply
+            r = request(service, {})
+            catalog.assert_called_once_with(EXAMPLEAPI_MODEL, "temporary-fixture", 10)
+            self.assertEqual(r["output_budget"], 65536)
+            self.assertNotIn("temporary-fixture", json.dumps(r))
 
     def test_auto_requires_verified_exampleapi_endpoint(self):
         custom = dict(self.service, max_tokens="auto", url="https://other.invalid/chat/completions")

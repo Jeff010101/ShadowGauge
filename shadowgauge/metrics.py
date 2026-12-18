@@ -233,6 +233,7 @@ def paired_summary(runs, nudges, *, assignments=None, since=0):
             eligible.intersection(r.get("opportunity") for r in valid)
         ),
         "pairs_started": len(runs),
+        "session_only_pairs": sum(r.get("trigger") == "session_only" for r in runs),
         "by_arm": {arm: usage_summary(r.get(arm) for r in runs) for arm in ("a", "b")},
         "blind_decisions": sum(bool(r.get("decision")) for r in runs),
         "valid_pairs": len(valid),

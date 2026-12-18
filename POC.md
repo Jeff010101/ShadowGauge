@@ -52,13 +52,16 @@ python ShadowGauge.pyz install codex C:\work\trial --allow "tariff.py" --allow "
 |---|---|---|
 | `codex` | AGENTS.md、.codex/config.toml、.codex/agents/shadowgauge.toml、.codex/hooks.json | Codex CLI 已用真实模型完成原生委派、ExampleAPI 对照、盲评和回读。 |
 | `vscode` | .vscode/mcp.json、.github/agents/shadowgauge.agent.md、.github/copilot-instructions.md、.github/hooks/shadowgauge.json | 普通开发请求已触发 Copilot 原生子代理与 ExampleAPI 对照，完成评审与回读。 |
+| `claude` 加 `--paired` | .mcp.json、.claude/settings.json、.claude/rules/shadowgauge.md、.claude/agents/shadowgauge.md | 已在 Linux 上用真实模型完成原生委派、盲评和双文件回读。此次测试由本机代发 ExampleAPI 请求，远端直连仍需核对网络。 |
 | `cursor` | .cursor/mcp.json、.cursor/agents/shadowgauge.md、.cursor/rules/shadowgauge.mdc | 新 Agent 对话的普通开发需求已自动触发原生委派和 ExampleAPI 对照，三个文件作为一组通过评审与写入核对。 |
 | `cursor` 加 `--cursor-cli` | .cursor/mcp.json、.cursor/cli.json、.cursor/rules/shadowgauge.mdc | Cursor CLI 已用通用 Task 子代理和指定执行模型完成真实双路评审与回读。 |
+
+使用 M1 `--paired` 时，Cursor 两种入口还会合并 `.cursor/hooks.json`。各客户端的试用步骤和实测边界见[个人使用指南](docs/user-guide.md)。
 
 ### 模型与权限
 
 - 主模型由开发者在客户端选择。`--model` 指定 B 的服务模型或路由名。原生 A 默认沿用宿主设置，`--worker-model` 可指定客户端支持的具体模型名称。指定后，项目规则要求模型不可用时跳过配对。该设置只表示请求的模型，宿主实际执行的模型和 Token 用量未必可见。
-- `--cursor-cli` 仅用于 Cursor CLI。它通过通用 Task 传入执行模型，不创建桌面端的命名子代理。该选项会向项目的 `.cursor/cli.json` 追加工具许可，原生模式包括 `sg_prepare`、`sg_worker`、`sg_recover`、`sg_review`、`sg_choose`、`sg_confirm`。双 API 模式用 `sg_compare` 代替前三项。这包含发送文件和任务到候选服务的权限，原有许可和拒绝项保留。MCP 服务本身仍需按客户端要求启用。
+- `--cursor-cli` 仅用于 Cursor CLI。它通过通用 Task 传入执行模型，不创建桌面端的命名子代理。该选项会向项目的 `.cursor/cli.json` 追加工具许可，原生模式包括 `sg_prepare`、`sg_worker`、`sg_recover`、`sg_review`、`sg_choose`、`sg_confirm`。双 API 模式用 `sg_compare` 代替前三项。这包含发送文件和任务到候选服务的权限，原有许可和拒绝项保留。`--paired` 额外开放 `sg_inspect`，未固定型号时还包括 `sg_dispatch`。MCP 服务本身仍需按客户端要求启用。
 - Cursor 桌面端打开安装时指定的项目根目录，检查设置中的 MCP 服务列表。首次试验里主模型读到了项目规则，但服务尚未连接。启用该项目的 `shadowgauge` 后，连接日志出现 `conn=connected`，原生模式的工具列表包含 `sg_prepare` 和 `sg_worker`。服务配置更新后可能需要重新启用。已有对话可能沿用之前的文件范围。安装、升级或修改白名单后，请等工具就绪再新建 Agent 对话。0.3 生成的[项目子代理](https://cursor.com/docs/subagents)使用 `readonly: false`，避免 Ask 模式拦截会发起请求和提交候选的 `sg_worker`。子代理的任务说明仅允许领取和提交，文件编辑与验证交给主模型。该约束依赖模型遵循指令，客户端原有权限仍生效。服务已连接只能证明工具可用，是否产生配对和采纳要看实际记录。
 
 ### 卸载与报告
@@ -76,13 +79,13 @@ python ShadowGauge.pyz uninstall codex C:\work\trial
 - 使用 `--allow` 时，项目指令在每次有实质改动的需求里优先拆出第一个可独立验收的子任务，将耦合的实现、接口和测试放入同一组。最多并行委派两个文件范围不重叠的子任务。跳过纯问答、微小改动、敏感内容、用户明确禁止以及依赖未解决的工作。工具不可用时继续正常开发。委派由主模型决定，无法保证每次触发。
 - `--all-tasks` 要求主模型在编辑或回答前尝试配对每个独立子任务，包含微小改动、文档、配置、问答与评审。使用 `kind=edit` 可提交一般文本改动，新增文件在共享输入中记为 `content=null`。`kind=answer` 可省略路径，或用已有文件作为只读参考。两路接收同一份 `sources`，在 `content` 中提交回答。主模型选定回答后结束该配对，无需 `sg_confirm`。删除、重命名或运行命令可先比较建议，实际操作由宿主完成。
 - VS Code 的 Copilot 会话使用 [工作区钩子](https://code.visualstudio.com/docs/agent-customization/hooks) 的 [sessionStart 事件](https://docs.github.com/en/copilot/reference/hooks-reference)。新建或恢复会话时，钩子返回当前配置生成的父模型规则、文件范围与显示偏好。若怀疑客户端缓存旧指令，应核对当前项目指令，范围冲突时跳过。该钩子只写本地时间标记 `session-started`，不记录用户输入，不替换提示词。工作区信任、客户端支持和组织策略会影响执行。
-- Codex 的 UserPromptSubmit 钩子在本地判断用户需求是否适合委派，只记录分类、时间和编号。提示关联率取决于机会编号是否传回。VS Code 的会话启动不等于一次开发机会，因此不据此计算触发率。两个客户端都可在安装时用 `--no-nudge` 关闭钩子。Cursor 只使用项目规则。
+- Codex 的 UserPromptSubmit 钩子在本地判断用户需求是否适合委派，只记录分类、时间和编号。提示关联率取决于机会编号是否传回。VS Code 的会话启动不等于一次开发机会，因此不据此计算触发率。M1 `--paired` 需要钩子。Codex 和 Claude Code 使用 `UserPromptSubmit` 与 `PostToolUse`，[Cursor](https://cursor.com/docs/hooks) 使用 `sessionStart`、`beforeSubmitPrompt` 与 `postToolUse`。部分 CLI 只产生会话事件，此类配对单独标记。旧模式可使用 `--no-nudge`。
 
 ## 执行与评审
 
 1. 原生模式中，主模型调用 `sg_prepare(paths=[...], task=..., kind=...)`，给出所有与该子任务相关的边界、约束和例子。一次只提交一个子任务，`paths` 列出本次涉及的所有已授权文件。单个文件也可沿用 `path` 参数。工具把需求、相对路径与整组源码摘要暂存于本地。它不调用外部模型。每个编号限领取一次，有效期 15 分钟。
 2. 主模型在新上下文中委派原生子代理，原样转交 `sg_prepare` 返回的 `worker_message`，不附加私有要求。子代理领取编号时，工具重新核对源码，将同一份任务说明、路径和源码发给 B 并返回给 A，记录共享输入的 SHA-256。文件已变更、编号已用或过期则停止配对。
-3. Codex 命名子代理使用 `sg_begin(ticket)` 和 `sg_submit(pair, content, context)`。VS Code 与 Cursor 子代理在同一服务上调用两次 `sg_worker`，第一次只传 `ref=ticket`，第二次传 `ref=pair`、候选和 `context`。两种客户端协议都以收到的 `brief` 为准。对于 `brief.files`，用 `files` 数组提交整组补丁，每项包含原始 `path` 和完整替换文本 `content`，未改动的文件也要提交。对于 `brief.path`，沿用单个 `content`。`shared_only` 表示仅收到共享要求，收到额外要求标为 `extra`，不确定用 `unknown`。这些声明无法证明宿主未注入额外上下文。
+3. Codex 命名子代理使用 `sg_begin(ticket)` 和 `sg_submit(pair, content, context)`。VS Code、Claude Code 与 Cursor 子代理在同一服务上调用两次 `sg_worker`，第一次只传 `ref=ticket`，第二次传 `ref=pair`、候选和 `context`。两种客户端协议都以收到的 `brief` 为准。对于 `brief.files`，用 `files` 数组提交整组补丁，每项包含原始 `path` 和完整替换文本 `content`，未改动的文件也要提交。对于 `brief.path`，沿用单个 `content`。`shared_only` 表示仅收到共享要求，收到额外要求标为 `extra`，不确定用 `unknown`。这些声明无法证明宿主未注入额外上下文。
    - 如果子代理找不到工具或没有返回配对编号，主模型可用原始编号调用一次 `sg_recover`。已汇合时直接评审，拿到替代编号时按返回说明再委派一次。未使用的编号更换后不延长有效期。恢复会尽量复用已有请求和结果，不重新发起 API 请求。拒绝授权、用户退出或明确拒绝时不重试。
 4. 主模型调用 `sg_review` 取回 X、Y 和共享需求，依据原始验收条件进行核对。调用 `sg_choose` 时给出 `alignment`。只有共享需求完整且两路没有额外要求才用 `matched`。已知不同用 `different`，不能判断用 `unknown`。仍可选择对项目有用的方案、平局指定采用一份、综合或拒绝。逐文件混用两份候选时选择 `combined`。整组写完后调用一次 `sg_confirm`，所有文件在统一换行后完全匹配且至少一份有变化才记实际采纳。宿主负责编辑，工具不能保证多个写入操作的原子性。
 5. 双 API 模式安装时追加 `--baseline-url <完整地址> --baseline-model <模型>`。此模式不使用原生执行模型，不能同时设置 `--worker-model`。基线密钥来自 `SHADOWGAUGE_A_KEY`。主模型直接调用 `sg_compare`，两端使用相同的请求适配器并发执行，再按相同方式评审。可用 `--price 1 3`、`--baseline-price 2 5` 指定每百万输入和输出 Token 的美元示例费率。缺少用量时不估算费用。两种模式分开统计。

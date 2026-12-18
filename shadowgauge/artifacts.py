@@ -263,6 +263,7 @@ def selection(engine, run, p, result, label, text):
     proof = p["proofs"][label]
     space = _directory(engine.store, run["id"], label)
     run["stage"] = "selected"
+    run["readback"] = "pending"
     run["payload"] = {
         "file": p["file"],
         "base_hash": p["base_hash"],

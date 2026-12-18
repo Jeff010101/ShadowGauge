@@ -4,7 +4,7 @@
 
 ## M1 子任务配对
 
-适用于 Windows、PowerShell、VS Code Copilot 和 ExampleAPI。**每个项目首次安装一次，之后照常在 Copilot 提开发需求。** 新的克隆或工作树使用单独的配置。已经装好的项目可直接跳到第 2 步。
+以下以 Windows、PowerShell、VS Code Copilot 和 ExampleAPI 为例。**每个项目按客户端安装一次，之后照常提开发需求。** Codex、Cursor 和 Claude Code 的参数见下方。新的克隆或工作树使用单独的配置。已经装好的项目可直接跳到第 2 步。
 
 每次新需求和追问都可产生多次配对。主模型先识别能独立验收的工作，相关的实现和测试可放在同一组。项目指令和会话钩子引导主模型主动委派。每轮读代码、改代码时，若还没有开始配对，各阶段至多提醒一次。每次评审结束也会提示继续处理下一项工作。提醒本身不调用 API，不限制配对数量。
 
@@ -62,6 +62,52 @@ git status --short
 | `.github/agents/shadowgauge.agent.md` | 默认的原生执行代理 |
 | `.github/hooks/shadowgauge.json` | 会话启动、后续提问和工具执行后的本地提醒与请求关联 |
 
+### 在 Codex、Cursor 和 Claude Code 中使用 M1
+
+在目标仓库根目录运行上面的 PowerShell 示例，把 `$setup` 里的 `vscode` 换成对应参数。每次都先预览发送范围。下表是安装后要在客户端核对的内容。
+
+| 入口 | 客户端参数 | 首次使用要检查的内容 |
+|---|---|---|
+| Codex CLI / 桌面 | `codex` | 打开同一项目根目录，确认项目 MCP 和两个[项目钩子](https://developers.openai.com/codex/hooks/)都已获信任。命令行能用时，桌面会话的信任状态仍需单独核对。 |
+| Cursor 桌面 | `cursor` | 在 Customize → MCPs 确认 `shadowgauge` 已连接，使用 Agent 模式。更新程序后如果出现 `Connection closed`，打开该服务点 Reload，再新建对话。 |
+| Cursor CLI | `cursor`，并向 `$setup` 追加 `'--cursor-cli'` | 用 `agent mcp list` 和 `agent mcp list-tools shadowgauge` 检查连接和工具，再确认当前进程允许调用。该模式使用通用 Task，项目配置会增加 ShadowGauge 工具许可，保留已有拒绝项。 |
+| Claude Code | `claude` | 核对项目 `.mcp.json`、[钩子](https://code.claude.com/docs/en/hooks)和 `shadowgauge` 子代理。运行 Claude Code 的机器需要分别能访问主模型和候选服务。 |
+
+Cursor 桌面和 CLI 使用不同的委派配置。在同一目录用 `--replace` 切换，或在两个工作树分别配置。Cursor CLI 非交互测试中，只有在独立目录确认服务器清单仅包含 ShadowGauge 后，才给测试进程使用了 `--approve-mcps`。这个选项会批准所有已配置的 MCP 服务，不建议加入通用启动命令。
+
+用相同的客户端参数查询结果，例如 `python -I $sg status cursor .`。查看 `hook_seen`、`latest` 里的 `stage`、`selected` 和 `trigger`。仅收到会话启动事件时，Cursor CLI 可以按当前会话发起配对，但无法核实每条用户输入。此时仍会检查委派说明和文件范围。`session_only` 计入配对结果，不纳入请求覆盖率。需要确保某个请求完全不外发时，可以先用 `python -I $sg pause cursor .` 暂停。
+
+使用远程客户端前，请分别确认两路服务都能从目标环境访问。
+
+若远端已有通过环境变量提供的 ExampleAPI 凭据，可以将 `--exampleapi` 换为 `--url https://api.example.invalid/v1/chat/completions --model exampleapi/code --key-env SHADOWGAUGE_B_KEY`，保留 `--max-output-tokens auto`。自动查询预算只对这个完整地址生效。用 `status` 中的 `key_available` 确认当前进程能读到密钥，再检查 `latest`。
+
+- `native_status` 和 `candidate_status` 分别表示原生子代理与候选服务的交付状态。`candidate_connection_reason=reset` 表示连接被重置，单凭这个字段无法判断是哪一端导致的。
+- 对编辑任务，`selected=a` 表示评审选中原生，`selected=b` 表示选中候选。只有 `stage=verified` 且 `readback=match` 才能确认整组改动已经写入并匹配。多文件回读不符时，`sg_confirm` 向当前主模型返回 `differing_paths` 方便检查，不自动覆盖工作区。
+
+### Copilot 子代理长时间没有反馈
+
+在 VS Code 本地 Copilot 中，权限确认可能让已经完成的后台任务迟迟无法通知主模型。M1 在发起新配对前检查同一工作区、同一会话的本地代理状态。若普通后台代理仍在运行，钩子会跳过这次 `sg_prepare`，提示主模型直接完成当前工作。已有配对仍可继续，代理结束后即可评测新的子任务。跳过的工作不计为任一路失败。
+
+这个检查依赖[项目钩子](https://code.visualstudio.com/docs/agent-customization/hooks)和本地会话记录。缺少记录时仍走客户端原有权限流程。升级后在新对话中使用，已有的待确认请求不会被自动处理。若看到 `confirmation pending`，先核对请求，按需要允许或拒绝。拒绝后可继续常规开发，无需寻找或补填评测编号。
+
+运行 `python -I $sg status vscode .`，查看 `last_request`。下列字段只在能关联到本工作树、本次请求的 Copilot 事件时提供。没有记录时无法判断是否仍在运行。查询只读取本地事件，不会启动模型或批准工具。
+
+- `pending_tools` 列出仍在等权限的 ShadowGauge 工具。`pending_tool_since_ts` 是最早一项开始等待的 Unix 时间戳。`max_sg_permission_wait_ms` 是本次请求中已经结束的单次 SG 权限等待的最长毫秒数，和 ExampleAPI 推理耗时分开统计。
+- `pending_other_permissions` 列出其他仍在等待的权限类别。比如 `shell` 表示终端命令在等确认，即使没有 SG 工具在等待，也可能影响主对话。这里不显示命令或文件内容。
+- `active_subagents` 是已观察到启动、尚未观察到结束的子代理数。其中能明确认出名称为 `shadowgauge` 的数量见 `active_named_sg_workers`。`nested_task_calls` 统计子代理自己发起的委派次数。
+- `session_lock_timeouts` 只统计主会话报告的锁超时。对照 `last_parent_message_ts` 和 `last_subagent_completed_ts` 两个 Unix 时间戳，判断是否出现了子代理已完成、主会话却没有后续消息的情况。日志反映宿主记录的事件，不能证明界面收到了消息。
+- 如果子代理已经结束，先检查工作区差异和测试，再让主模型汇总已有结果。不要直接重跑整组任务。若会话无法接收消息，先保存当前工作，再另开会话从已有改动继续。
+
+### 同一仓库的其他工作树
+
+对已在一个工作树启用 M1 的项目，可选择另一个已存在的 Git 工作树，沿用相同客户端、服务、范围和预算。先确认目标路径，再去掉 `--dry-run` 安装。
+
+```powershell
+python -I $sg install-worktree vscode . ..\my-feature --dry-run
+```
+
+每个工作树有自己的会话、票据、指标和暂停开关。不会自动启用其他工作树。源配置暂停时无法复制，已安装的目标需要单独暂停。预览不会写入项目，也不会调用模型。
+
 ## 2. 日常开发
 
 1. 安装后重新打开目标项目，按 `Ctrl+Alt+I` 打开聊天。在会话选择器里选 **Copilot**，新建 **Agent** 对话，选择你常用的主模型。
@@ -69,18 +115,18 @@ git status --short
 3. 若弹出工具确认，核对服务名是 `shadowgauge` 和请求内容。愿意允许本次会话时选 **Allow in this Session**。客户端可能按工具分别提示，新会话也可能再次询问。
 4. 按平时的流程查看代码差异与测试。模型会匿名比较两份方案，决定采用、综合或拒绝。全任务模式通过项目指令和会话启动钩子引导主模型，实际委派仍由主模型决定。工具、权限或模型不可用时，开发流程可以照常继续。
 
-只想跳过某次评测时，在需求里加一句“这次不要使用 ShadowGauge”。客户端收到该轮消息后会停用本轮的配对标识。暂停整个工作树可用 `python -I $sg pause vscode .`，已发请求可能完成。恢复使用 `python -I $sg resume vscode .` 并新开对话。
+若客户端支持逐轮提示钩子，可以在需求里加一句“这次不要使用 ShadowGauge”。钩子收到这条请求后会停用本轮的配对标识。仅有会话事件的 CLI 无法保证识别这句话，需要停用时先暂停。暂停整个工作树可用 `python -I $sg pause vscode .`，已发请求可能完成。恢复使用 `python -I $sg resume vscode .` 并新开对话。
 
 ### 50% 随机鼓励选模
 
-VS Code 的 `--paired` 现在默认按**每个可独立验收的子任务**随机分组。同一次请求可以同时出现两种策略。未指定 `--worker-model` 时生效，已指定的执行型号保持不变。无需修改主模型、配置新服务或在需求里提示代理。
+各客户端的 `--paired` 默认按**每个可独立验收的子任务**随机分组。同一次请求可以同时出现两种策略。未指定 `--worker-model` 时生效，已指定的执行型号保持不变。无需修改主模型、配置新服务或在需求里提示代理。
 
-- `default` 由 Copilot 照常委派。主模型可以选用不同型号。
-- `encouraged` 让主模型查看当前会话里原生工具 `task.model` 列出的内置型号，排除自定义端点和路由。主模型根据难度、能力和成本自主选择，可保留当前型号。它通过本地 `sg_dispatch` 回报列表和选择，再将选定 ID 显式传给 Copilot。
+- `default` 由客户端照常委派。主模型可以选用不同型号。
+- `encouraged` 让主模型查看当前会话里原生委派工具的 `model` 选项，排除自定义端点和路由。对应工具分别为 Copilot 的 `task`、Codex 的 `spawn_agent`、Cursor 的 `Task` 和 Claude Code 的 `Agent`。主模型根据难度、能力和成本自主选择，可保留当前型号。它通过本地 `sg_dispatch` 回报列表和选择，再将选定 ID 显式传给原生委派工具。
 
 两组使用同一个没有型号偏好的原生子代理。ShadowGauge 不预选、排序或随机抽取具体型号。50% 是进入鼓励组的概率。看不到列表、未选择或选项不匹配时，委派沿用客户端默认行为。
 
-主模型选好型号后，如果在调用原生子代理时漏填了 `model`，`preToolUse` 钩子会尝试补上它自己选的型号。钩子只匹配当前会话、本轮任务和原样转发的 ShadowGauge 票据。已有的显式型号和工具权限保持不变。升级已有安装时，用原参数执行 `--replace` 更新项目钩子，再新建 Agent 会话。若缺少 `sg_dispatch`，重启 ShadowGauge MCP 服务。
+仅在 VS Code Copilot 中，主模型选好型号后，如果在调用原生子代理时漏填了 `model`，`preToolUse` 钩子会尝试补上它自己选的型号。补填仅匹配当前会话、本轮任务和原样转发的 ShadowGauge 票据。已有的显式型号保持不变。升级已有安装时，用原参数执行 `--replace` 更新项目钩子，再新建 Agent 会话。若缺少 `sg_dispatch`，重启 ShadowGauge MCP 服务。
 
 两组都在原生代理领取任务后调用 ExampleAPI。重试沿用原分组，不重复发起候选请求。提示只发给负责委派的主模型，两路收到相同的任务说明和源码。已安装过带型号偏好的附加代理时，用原范围和服务参数按第 1 步执行 `--replace`，重新加载 VS Code 窗口并新建 Agent 对话，防止沿用旧配置和上下文。
 
@@ -149,10 +195,10 @@ python -I $sg report vscode . --days 30
 
 | CSV 记录 | 如何理解 |
 |---|---|
-| `选择=A` 且 `文件状态=verified` | 已回读确认采纳 Copilot 原生子代理的整组改动 |
+| `选择=A` 且 `文件状态=verified` | 已回读确认采纳客户端原生子代理的整组改动 |
 | `选择=B` 且 `文件状态=verified` | 已回读确认采纳 ExampleAPI 的整组改动 |
 | `类型=answer` 且 `文件状态=decided` | 只读评审已结束。`选择` 显示主模型选中的一路，综合或拒绝可留空。可比样本计入胜率，所有只读任务都排除在文件采纳率之外 |
-| `文件状态=selected` | 已选择，尚未确认整组文件写入一致 |
+| `文件状态=selected` | 已选择，尚未确认整组文件写入一致。查看 `readback` 或 CSV 的「回读结果」列。`pending` 表示尚未核对，`text_mismatch` 表示文本不同，`artifact_mismatch` 表示产物或本地输入不符。旧记录缺少此字段时无法细分。 |
 | `计入胜率=否` | 查看排除原因。某一路可能被采用，但这次不适合比较胜负 |
 
 盲评标签 X、Y 每次随机分配。实际来源以报告的 A、B 为准。原生子代理的 Token 数据可能为空，不能按零计算。默认数据在发行包旁的 `.shadowgauge` 目录，每个工作区和客户端分开保存。

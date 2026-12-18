@@ -3,6 +3,8 @@
 import json
 import sqlite3
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from .core import ALL_KINDS, KINDS
 
@@ -24,13 +26,13 @@ TOOLS = {
     ),
     "dispatch": (
         (
-            "Parent only when sg_prepare asks. Read this session's native task.model options, "
+            "Parent only when sg_prepare asks. Read the native delegation tool's live model options, "
             "report the built-in IDs and your own choice. Omit both if unavailable. "
             "Returns the worker_message for the original ticket. Local only."
         ),
         {
             "ticket": "Original ticket from sg_prepare",
-            "models": "Current built-in task.model IDs only. No custom endpoints, aliases or URLs.",
+            "models": "Current built-in worker model IDs only. No custom endpoints, aliases or URLs.",
             "model": "Your own choice from models, even if the same as your model. No guesses.",
         },
     ),
@@ -43,8 +45,9 @@ TOOLS = {
     ),
     "begin": (
         (
-            "Native worker only. Redeem one ticket. Sends the frozen requirements and all "
-            "approved task files to the configured API and returns them to you. Never rewrite the task."
+            "Native worker only, after the parent has called sg_prepare and any required sg_dispatch. "
+            "Redeems that ticket and sends the frozen requirements and selected file contents to the "
+            "configured candidate API. Returns the same inputs to the worker. Stop on a denial."
         ),
         {"ticket": "Exact ticket from the parent, no additional text"},
     ),
@@ -75,12 +78,13 @@ TOOLS = {
         {"pair": "Pair ID"},
     ),
     "inspect": (
-        "Parent only. After reviewing and safely rendering both artifact candidates, inspect their actual files and previews before choosing.",
+        "Parent only for kind=artifact. Skip for ordinary edits. After reviewing and safely rendering both artifact candidates, inspect their actual files and previews before choosing.",
         {"pair": "Reviewed artifact pair ID"},
     ),
     "choose": (
         (
-            "Parent only. Choose for the project even if inputs differ. Set alignment=matched only if "
+            "Parent only. Choose for the project even if inputs differ. Omit take for X or Y. "
+            "Use take only to break a tie. Set alignment=matched only if "
             "shared_task contains ALL original acceptance criteria and no worker received private criteria. "
             "Otherwise use different or unknown. Does not edit files."
         ),
@@ -325,16 +329,25 @@ def handle(engine, msg):
         return {"content": [{"type": "text", "text": detail}], "isError": True}
 
 
-def serve(engine):
-    for line in sys.stdin.buffer:
-        rid = None
+def _waits_for_candidate(msg):
+    # The second worker call can wait for a provider. Keep the ticket claim
+    # and all other short operations on the reader, in arrival order.
+    params = msg.get("params")
+    if msg.get("method") != "tools/call" or not isinstance(params, dict):
+        return False
+    args = params.get("arguments")
+    return params.get("name") == "sg_submit" or (
+        params.get("name") == "sg_worker" and isinstance(args, dict) and "context" in args
+    )
+
+
+def serve(engine, *, reader=None, writer=None):
+    reader = sys.stdin.buffer if reader is None else reader
+    writer = sys.stdout.buffer if writer is None else writer
+    output = threading.Lock()
+
+    def respond(msg):
         try:
-            msg = json.loads(line)
-            if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
-                raise TypeError
-            if "id" not in msg:
-                continue
-            rid = msg["id"]
             payload = {"result": handle(engine, msg)}
         except (LookupError, ValueError, TypeError, AttributeError):
             payload = {
@@ -343,7 +356,24 @@ def serve(engine):
                     "message": "Unsupported request or parameters",
                 }
             }
-        sys.stdout.buffer.write(
-            (json.dumps({"jsonrpc": "2.0", "id": rid, **payload}) + "\n").encode()
-        )
-        sys.stdout.buffer.flush()
+        except Exception:  # noqa: BLE001 - resolve even unexpected worker failures on the wire.
+            payload = {"error": {"code": -32603, "message": "Internal error"}}
+        line = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), **payload})
+        with output:
+            writer.write((line + "\n").encode())
+            writer.flush()
+
+    with ThreadPoolExecutor() as pool:
+        for line in reader:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = None
+            if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
+                msg = {}
+            elif "id" not in msg:
+                continue
+            if engine.cfg.get("paired") and _waits_for_candidate(msg):
+                pool.submit(respond, msg)
+            else:
+                respond(msg)

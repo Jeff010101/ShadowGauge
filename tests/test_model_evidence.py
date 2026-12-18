@@ -4,7 +4,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from shadowgauge.core import digest
-from shadowgauge.observe import enrich_pairs, paired_models, pending_tools
+from shadowgauge.observe import (
+    enrich_pairs,
+    paired_models,
+    pending_tools,
+    session_activity,
+)
 
 
 class ModelsTest(unittest.TestCase):
@@ -104,14 +109,14 @@ class ModelsTest(unittest.TestCase):
             path = root / "state" / "s1" / "events.jsonl"
             path.parent.mkdir(parents=True)
 
-            def add(kind, agent=None, **data):
+            def add(kind, agent=None, stamp="2026-01-01T00:00:00Z", **data):
                 with path.open("a", encoding="utf8") as f:
                     print(
                         json.dumps(
                             {
                                 "type": kind,
                                 "agentId": agent,
-                                "timestamp": "2026-01-01T00:00:00Z",
+                                "timestamp": stamp,
                                 "data": data,
                             }
                         ),
@@ -124,7 +129,7 @@ class ModelsTest(unittest.TestCase):
             add(
                 "permission.requested",
                 requestId="2",
-                permissionRequest={**req, "serverName": "other"},
+                permissionRequest={**req, "serverName": "other", "kind": "private"},
             )
             add(
                 "permission.requested",
@@ -138,8 +143,49 @@ class ModelsTest(unittest.TestCase):
             self.assertIsNone(pending_tools(root, digest("s2"), 0, root / "state"))
             self.assertEqual(pending_tools(*args), ["sg_prepare"])
             self.assertEqual(pending_tools(root, digest("s1"), 3e9, root / "state"), [])
-            add("permission.completed", requestId="1")
+            self.assertEqual(session_activity(*args)["pending_tool_since_ts"], 1767225600)
+            add("permission.completed", requestId="1", stamp="2026-01-01T00:28:32.200Z")
+            self.assertIsNone(session_activity(*args)["pending_tool_since_ts"])
+            self.assertEqual(session_activity(*args)["max_sg_permission_wait_ms"], 1712200)
             self.assertEqual(pending_tools(*args), [])
+            add(
+                "permission.requested",
+                requestId="4",
+                permissionRequest={"kind": "shell", "command": "private"},
+            )
+            self.assertEqual(
+                session_activity(*args)["pending_other_permissions"], ["other", "shell"]
+            )
+            add("permission.completed", requestId="4", stamp="2026-01-01T01:30:00Z")
+            self.assertEqual(session_activity(*args)["pending_other_permissions"], ["other"])
+            self.assertEqual(session_activity(*args)["max_sg_permission_wait_ms"], 1712200)
+            add("assistant.message", content="private")
+            add("subagent.started", agent="a", agentName="shadowgauge")
+            add("subagent.started", agent="b", agentName="general-purpose")
+            add("tool.execution_start", agent="a", toolName="shadowgauge-sg_worker")
+            add("tool.execution_start", toolName="task")
+            add(
+                "session.error",
+                message="private session lock unavailable during publish: acquisition timed out",
+            )
+            add(
+                "session.error", agent="a", message="session lock unavailable acquisition timed out"
+            )
+            active = session_activity(*args)
+            self.assertEqual(active["active_subagents"], 2)
+            self.assertEqual(active["active_named_sg_workers"], 1)
+            self.assertEqual(active["session_lock_timeouts"], 1)
+            self.assertEqual(active["nested_task_calls"], 0)
+            self.assertNotIn("private", str(active))
+            add("subagent.completed", agent="a")
+            add("tool.execution_start", agent="b", toolName="task")
+            done = session_activity(*args)
+            self.assertEqual(done["active_subagents"], 1)
+            self.assertEqual(done["active_named_sg_workers"], 0)
+            self.assertEqual(done["nested_task_calls"], 1)
+            add("abort")
+            self.assertEqual(session_activity(*args)["active_subagents"], 0)
+            self.assertEqual(session_activity(*args)["pending_other_permissions"], [])
 
     def test_requested_model_and_actual_dispatch_are_distinct(self):
         x, y = "c" * 24, "d" * 24

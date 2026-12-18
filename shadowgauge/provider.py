@@ -149,8 +149,10 @@ def check_service(s):
     endpoint(s["url"])
     budget = s.get("max_tokens", 0)
     if budget == "auto":
-        if s.get("key_source") != "exampleapi":
-            raise ValueError("Automatic output budget discovery requires --exampleapi.")
+        if s["url"] != EXAMPLEAPI_URL:
+            raise ValueError(
+                "Automatic output budget discovery requires the exact ExampleAPI endpoint."
+            )
     elif type(budget) is not int or budget < 0:
         raise ValueError("Use a nonnegative output token budget or auto with ExampleAPI.")
     if s.get("key_source") == "exampleapi":
@@ -343,6 +345,8 @@ def request(s, brief):
         return dict(result, status="ok", content=text)
     except TimeoutError:
         return dict(result, status="timeout")
+    except ConnectionResetError:
+        return dict(result, status="connection_error", connection_reason="reset")
     except (OSError, http.client.HTTPException):
         return dict(result, status="connection_error")
     except (

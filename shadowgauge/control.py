@@ -23,7 +23,7 @@ def check(folder, cfg):
 def migrate(folder, entry, cfg, hook, preview=False):
     root = Path(cfg["root"])
     old = load(folder)
-    if old["root"] != str(root) or old["client"] != "vscode":
+    if old["root"] != str(root) or old["client"] != cfg["client"]:
         raise ValueError("Profile mismatch.")
     check(folder, old)
     if bool(cfg.get("pilot")) == bool(cfg.get("paired")) or cfg.get("context_first"):
@@ -45,7 +45,14 @@ def migrate(folder, entry, cfg, hook, preview=False):
         if (
             path not in old["manifest"]
             and managed(root, path).exists()
-            and path not in (".vscode/mcp.json", ".github/copilot-instructions.md")
+            and path
+            not in (
+                ".vscode/mcp.json",
+                ".github/copilot-instructions.md",
+                ".codex/hooks.json",
+                ".cursor/hooks.json",
+                ".claude/settings.json",
+            )
         ):
             raise ValueError("Already in use: " + path)
     if preview:
@@ -82,6 +89,19 @@ def migrate(folder, entry, cfg, hook, preview=False):
     ):
         _remove_session_limit(folder, old, archive)
         return list(paths)
+    if (
+        old.get("paired")
+        and cfg.get("paired")
+        and all(
+            old.get(key) == cfg.get(key)
+            for key in ("client", "cursor_cli", "allow", "all_tasks", "worker_model")
+        )
+        and all(
+            old["b"].get(key) == cfg["b"].get(key)
+            for key in ("url", "model", "key_source", "key_env")
+        )
+    ):
+        cfg = {**cfg, "since": old["since"]}
     uninstall(folder, root)
     try:
         return install(folder, entry, {**cfg, "previous": old["backup"]}, hook)
