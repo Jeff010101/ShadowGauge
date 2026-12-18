@@ -151,6 +151,17 @@ class PilotEdges(unittest.TestCase):
             self.assertTrue(self.call().get("isError"))
         self.assertEqual(self.api.script.requests, [])
 
+    def test_local_wait_limit_is_not_a_transport_timeout(self):
+        from concurrent.futures import Future
+
+        future = Future()
+        future.set_result({"status": "ok", "ms": 9999999})
+        with patch("shadowgauge.pilot.start_request", return_value=future):
+            self.assertIn("deadline", self.call()["content"][0]["text"])
+        [call] = pilot_store.rows(self.folder)[0]["calls"]
+        self.assertEqual(call["status"], "deadline")
+        self.assertGreater(call["started"], 0)
+
     def test_failure_and_race(self):
         with patch(
             "shadowgauge.core.timed_request",

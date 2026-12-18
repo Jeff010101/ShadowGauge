@@ -5,6 +5,7 @@ import fnmatch
 import hashlib
 import json
 import math
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -13,8 +14,65 @@ from collections import Counter
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, _read_source
+from .intent import DESIGN, category
 
 MAX_FILES = 5
+DOCS = {".md", ".mdx", ".rst", ".adoc"}
+CONTRACT = re.compile(
+    r"(?:^|[/_.-])(?:contracts?|interfaces?|protocols?|schemas?|api|specs?)(?:[/_.-]|$)"
+)
+OVERVIEW = re.compile(
+    r"(?:^|[/_.-])(?:architecture|overview|design|roadmap|direction|goals|rfc|adr)(?:[/_.-]|$)"
+)
+PACKAGING = {
+    "package.json",
+    "package-lock.json",
+    "pyproject.toml",
+    "setup.py",
+    "hatch_build.py",
+    "pnpm-lock.yaml",
+}
+
+
+def _design_weight(name, prompt):
+    """Prefer design evidence over incidental matches in prose and build metadata."""
+    path = Path(name.lower())
+    if path.suffix in {".vtt", ".srt"} and not re.search(
+        r"字幕|subtitle|caption|vtt|srt", prompt, re.IGNORECASE
+    ):
+        return 0
+    if (path.name in PACKAGING or path.suffix == ".lock") and not re.search(
+        r"打包|构建|依赖|锁文件|packag|build|dependenc|lockfile", prompt, re.IGNORECASE
+    ):
+        return 0
+    if path.suffix in DOCS:
+        if OVERVIEW.search(path.stem):
+            return 3 + bool(OVERVIEW.search(path.parent.as_posix()))
+        return 1.5 if OVERVIEW.search(name.lower()) else 1.1
+    if CONTRACT.search(name.lower()) and path.stem != "__init__":
+        return 2 + bool(CONTRACT.search(path.stem))
+    return 1
+
+
+def source_mix(files):
+    """Summarize the input composition without persisting filenames or source."""
+    mix = {}
+    for name, content in files.items():
+        path = Path(name.lower())
+        if path.suffix in DOCS:
+            kind = "docs"
+        elif path.suffix in {".vtt", ".srt"}:
+            kind = "subtitles"
+        elif path.name in PACKAGING or path.suffix == ".lock":
+            kind = "packaging"
+        elif CONTRACT.search(name.lower()):
+            kind = "interfaces"
+        else:
+            kind = "other"
+        counts = mix.setdefault(kind, {"files": 0, "bytes": 0})
+        counts["files"] += 1
+        counts["bytes"] += len((content or "").encode())
+    return mix
 
 
 def _h(value, salt):
@@ -86,6 +144,9 @@ def select(cfg, prompt, folder=None, deadline=None, stats=None):
     explicit = {
         n for n in allowed if len(Path(n).name) > 2 and Path(n).name.casefold() in prompt.casefold()
     }
+    design = DESIGN.search(prompt) and category(prompt) in {"research", "review"}
+    if design:
+        allowed = [n for n in allowed if n in explicit or _design_weight(n, prompt)]
     title = {n: words & keywords(Path(n).stem) for n in allowed}
     order = sorted(allowed, key=lambda n: (n not in exact, n not in explicit, -len(title[n]), n))
     limit = cfg.get("max_source_bytes") or 64000
@@ -146,8 +207,39 @@ def select(cfg, prompt, folder=None, deadline=None, stats=None):
             with contextlib.suppress(sqlite3.Error):
                 db.commit()
 
+    # A mixed-language topic such as "cache extension" is a stronger signal than
+    # conversational bigrams. Keep Chinese-only queries and explicit paths usable.
+    focus = set()
+    if design:
+        focus = {w for w in freq if w.isascii()} - {
+            "design",
+            "architecture",
+            "research",
+            "please",
+            "discuss",
+            "plan",
+            "review",
+            "help",
+            "how",
+            "our",
+            "can",
+            "could",
+            "should",
+            "would",
+            "what",
+            "about",
+        }
+
     def score(row):
         name, size, ttl, match = row
+        if design:
+            if focus:
+                match = match & focus
+                ttl = ttl & focus
+            # Do not bias planning towards tiny stubs over complete documents.
+            weight = _design_weight(name, prompt) * min(1, size / 800)
+            rel = sum(math.log(1 + len(candidates) / freq[t]) for t in sorted(match))
+            return (name in exact, name in explicit, weight * rel + 3 * len(ttl), -size)
         rel = sum(
             (1 if t.isascii() else 0.2) * math.log(1 + len(candidates) / freq[t])
             for t in sorted(match)
@@ -159,9 +251,14 @@ def select(cfg, prompt, folder=None, deadline=None, stats=None):
         )
 
     result, remaining = {}, limit
-    for name, size, _, _ in sorted(candidates, key=score, reverse=True):
-        if len(result) == MAX_FILES:
-            break
+    for name, size, _, match in sorted(candidates, key=score, reverse=True):
+        # Only explicit workspace-relative names may go beyond the search
+        # shortlist. Matching a basename alone could include unrelated copies.
+        named = name in exact or ("/" not in name and name in explicit)
+        if len(result) >= MAX_FILES and (cfg.get("strategy") != "adaptive" or not named):
+            continue
+        if focus and not match & focus and name not in explicit:
+            continue
         if _expired(deadline):
             return {}
         if size > remaining or _stat(root, name) is None:

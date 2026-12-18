@@ -15,6 +15,24 @@ READS = {"view", "grep", "glob"}
 WRITES = {"edit", "create", "apply_patch", "str_replace_editor"}
 
 
+def agent_scope(event):
+    """An embedded Copilot subagent shares the parent's file, including user.message."""
+    data = event.get("data") or {}
+    value = event.get("agentId") or data.get("parentToolCallId")
+    return value if isinstance(value, str) and value else None
+
+
+def track_subagent(active, typ, agent, data):
+    # An asynchronous task tool can return before its agent has finished.
+    key = agent or data.get("toolCallId")
+    if not isinstance(key, str) or not key:
+        return
+    if typ == "subagent.started":
+        active.add(key)
+    elif typ in {"subagent.completed", "subagent.failed", "subagent.cancelled", "subagent.aborted"}:
+        active.discard(key)
+
+
 def _usage(end, model):
     raw = end.get("modelMetrics", {}).get(model, {}).get("usage", {})
     return {
@@ -57,6 +75,7 @@ def summarize(path, base):
     turns = completed = errors = 0
     packet = 0
     active_models = set()
+    active_agents = set()
     with Path(path).open(encoding="utf-8-sig") as stream:
         for line in stream:
             if not line.strip():
@@ -65,6 +84,11 @@ def summarize(path, base):
             typ = event["type"]
             data = event.get("data") or {}
             ts = dt.datetime.fromisoformat(event["timestamp"])
+            agent = agent_scope(event)
+            track_subagent(active_agents, typ, agent, data)
+            if agent and typ not in {"tool.execution_start", "tool.execution_complete"}:
+                continue
+            call_id = (agent, data.get("toolCallId"))
             if typ == "session.start":
                 start = data
             elif typ == "user.message":
@@ -72,6 +96,7 @@ def summarize(path, base):
                 prompts.append(digest(data["content"]))
             elif typ == "assistant.turn_start":
                 turns += 1
+                checkpoint = {}
             elif typ == "assistant.turn_end":
                 completed += 1
                 last = ts
@@ -87,20 +112,20 @@ def summarize(path, base):
                     packet = len(extra.encode())
             elif typ == "tool.execution_start":
                 name = data["toolName"]
-                calls[data["toolCallId"]] = name
+                calls[call_id] = name
                 counts[name] += 1
                 if name in READS and not first_edit:
-                    pre_edit_ids.add(data["toolCallId"])
+                    pre_edit_ids.add(call_id)
                 if name in WRITES and not first_edit:
                     first_edit = ts
-            elif typ == "tool.execution_complete" and calls.get(data["toolCallId"]) in READS:
+            elif typ == "tool.execution_complete" and calls.get(call_id) in READS:
                 n = (data.get("toolTelemetry") or {}).get("metrics", {}).get("result_token_count")
                 if type(n) is int and n >= 0:
                     known.append(n)
-                    if data["toolCallId"] in pre_edit_ids:
+                    if call_id in pre_edit_ids:
                         before_edit.append(n)
             elif typ == "session.usage_checkpoint":
-                checkpoint = data
+                checkpoint = {} if active_agents else data
             elif typ == "session.shutdown":
                 end = data
     if not start or not first or not start.get("selectedModel"):
@@ -109,7 +134,7 @@ def summarize(path, base):
     def elapsed(when):
         return round((when - first).total_seconds(), 3) if when else None
 
-    done = bool(last and completed == turns and (checkpoint or end))
+    done = bool(not active_agents and last and completed == turns and (checkpoint or end))
     model = start["selectedModel"]
     return {
         "model": model,

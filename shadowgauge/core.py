@@ -17,6 +17,7 @@ import time
 from concurrent import futures
 from pathlib import Path
 
+from .metrics import WORKER_POLICY
 from .provider import api_key, check_service, proposal, proposed_files, timed_request
 
 KINDS = ("fix", "feature", "test", "refactor")
@@ -108,7 +109,7 @@ def service_label(cfg, arm):
 def _check_ignored(cfg, paths):
     """Do not let a workspace-wide opt-in pick up ignored local files."""
     root = Path(cfg["root"])
-    if not paths or not cfg.get("all_tasks") or not (root / ".git").exists():
+    if not paths or not (cfg.get("paired") or cfg.get("all_tasks")) or not (root / ".git").exists():
         return
     git = shutil.which("git")
     if not git or Path(git).resolve().is_relative_to(root):
@@ -129,12 +130,13 @@ def _check_ignored(cfg, paths):
         raise ValueError("Ignored file or Git exclusion check failed. Skip pairing.")
 
 
-def _read_source(cfg, path, limit):
+def workspace_file(cfg, path):
+    """Resolve only an approved regular file, or an explicitly scoped future file."""
     parts = path.split("/")
-    broad = cfg.get("all_tasks", False)
+    broad = cfg.get("all_tasks") or cfg.get("paired")
     if (
         not path
-        or len(path) > 300
+        or (not cfg.get("paired") and len(path) > 300)
         or any(
             not p
             or (p.startswith(".") and not (broad and p in PROJECT_DOTFILES))
@@ -165,13 +167,21 @@ def _read_source(cfg, path, limit):
         if i + 1 < len(parts) and file.exists() and not file.is_dir():
             raise ValueError("Expected a directory.")
     if broad and not file.exists() and file.resolve().is_relative_to(root):
-        return None, 0
+        return None
     if (
         not file.resolve(strict=True).is_relative_to(root)
         or not file.is_file()
         or file.stat().st_nlink != 1
     ):
         raise ValueError("Expected one regular file in the workspace.")
+    return file
+
+
+def _read_source(cfg, path, limit):
+    broad = cfg.get("all_tasks") or cfg.get("paired")
+    file = workspace_file(cfg, path)
+    if file is None:
+        return None, 0
     if limit is not None and file.stat().st_size > limit:
         raise ValueError("Source exceeds the configured budget. Skip pairing without truncation.")
     data = file.read_bytes()
@@ -229,6 +239,8 @@ def files_wire(contents):
 
 
 def shared_brief(path, task, base, kind):
+    if kind == "artifact" and not path:
+        return {"path": "render.py", "task": task, "content": None}
     if kind == "answer":
         return {"task": task, "mode": "answer", "sources": files_wire(base)}
     if isinstance(base, dict):
@@ -257,11 +269,16 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS nudges (id TEXT PRIMARY KEY, ts REAL, reason TEXT, paired INTEGER)"
             )
+            db.execute("CREATE TABLE IF NOT EXISTS worker_assignments (ts REAL, strategy TEXT)")
             for rid, raw in db.execute(
                 "SELECT id,data FROM runs WHERE ts < ? AND json_extract(data,'$.payload') IS NOT NULL",
                 (time.time() - TTL,),
             ).fetchall():
                 run = json.loads(raw)
+                if run.get("kind") == "artifact":
+                    from .artifacts import discard
+
+                    discard(self, rid)
                 run.pop("payload")
                 run["stage"] = "expired"
                 db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), rid))
@@ -276,18 +293,35 @@ class Store:
         ticket = secrets.token_hex(16)
         with self.db() as db:
             db.execute("DELETE FROM tickets WHERE ts < ?", (time.time() - TICKET_TTL,))
+            now = time.time()
+            if data.get("worker_strategy"):
+                # One draw per original ticket, including workers that never start.
+                data["assignment_ts"] = now
+                db.execute(
+                    "INSERT INTO worker_assignments VALUES (?,?)", (now, data["worker_strategy"])
+                )
             db.execute(
                 "INSERT INTO tickets VALUES (?,?,?)",
-                (ticket, time.time(), json.dumps(data, ensure_ascii=False)),
+                (ticket, now, json.dumps(data, ensure_ascii=False)),
             )
         return ticket
+
+    def assignments(self, since):
+        with self.db() as db:
+            return dict(
+                db.execute(
+                    "SELECT strategy, count(*) FROM worker_assignments WHERE ts>=? GROUP BY strategy",
+                    (since,),
+                )
+            )
 
     def claim(self, ticket):
         # Single use, even if key lookup, quota checks or the source check later fail.
         with self.db() as db:
             row = db.execute("SELECT ts,data FROM tickets WHERE id=?", (ticket,)).fetchone()
             db.execute(
-                "DELETE FROM tickets WHERE id=? OR ts < ?", (ticket, time.time() - TICKET_TTL)
+                "DELETE FROM tickets WHERE id=? OR ts < ?",
+                (ticket, time.time() - TICKET_TTL),
             )
         if not row or time.time() - row[0] > TICKET_TTL:
             raise ValueError("Unknown, expired or already claimed ticket. Continue normally.")
@@ -312,7 +346,11 @@ class Store:
                         "UPDATE tickets SET id=?,data=? WHERE id=?",
                         (new, json.dumps(data, ensure_ascii=False), ticket),
                     )
-                    return {"ticket": new}
+                    return {
+                        "ticket": new,
+                        "worker_strategy": data.get("worker_strategy"),
+                        "worker_choice": data.get("worker_choice"),
+                    }
             match = db.execute(
                 "SELECT data FROM runs WHERE ts>=? AND json_extract(data,'$.payload.ticket_hash')=?",
                 (time.time() - TTL, digest(ticket)),
@@ -334,9 +372,17 @@ class Store:
                 db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
                 db.execute(
                     "INSERT INTO tickets VALUES(?,?,?)",
-                    (new, run["ts"], json.dumps({"resume": run["id"], "retried": True})),
+                    (
+                        new,
+                        run["ts"],
+                        json.dumps({"resume": run["id"], "retried": True}),
+                    ),
                 )
-                return {"ticket": new}
+                return {
+                    "ticket": new,
+                    "worker_strategy": run.get("worker_strategy"),
+                    "worker_choice": run.get("worker_choice"),
+                }
         return {"next": "No retry available. Continue normally. Do not create another ticket."}
 
     def reserve(self, run, limit):
@@ -350,8 +396,14 @@ class Store:
                 raise ValueError("Daily pair budget reached. Continue normally.")
             tag = run.get("opportunity")
             if tag:
-                db.execute("UPDATE nudges SET paired=1 WHERE id=? AND reason='eligible'", (tag,))
-            db.execute("INSERT INTO runs VALUES (?,?,?)", (run["id"], run["ts"], json.dumps(run)))
+                db.execute(
+                    "UPDATE nudges SET paired=1 WHERE id=? AND reason='eligible'",
+                    (tag,),
+                )
+            db.execute(
+                "INSERT INTO runs VALUES (?,?,?)",
+                (run["id"], run["ts"], json.dumps(run)),
+            )
 
     @contextlib.contextmanager
     def edit(self, rid):
@@ -373,7 +425,7 @@ class Store:
                     "SELECT json_remove(data,'$.payload') FROM runs ORDER BY ts DESC"
                 )
             ]
-            nudges = db.execute("SELECT ts,reason,paired FROM nudges").fetchall()
+            nudges = db.execute("SELECT ts,reason,paired,id FROM nudges").fetchall()
         return rows, nudges
 
 
@@ -400,7 +452,7 @@ def start_request(service, brief, save=None):
     return job
 
 
-def collect(job, start, cap):
+def collect(job, start, cap, *, deadline_status="timeout"):
     # Keep the decision deadline even if DNS or a slow stream outlives a socket timeout.
     try:
         result = job.result(timeout=max(0, cap - (time.monotonic() - start)))
@@ -408,7 +460,7 @@ def collect(job, start, cap):
             return result
     except futures.TimeoutError:
         pass
-    return {"status": "timeout", "ms": cap * 1000}
+    return {"status": deadline_status, "ms": cap * 1000}
 
 
 def delta(before, after):
@@ -436,17 +488,21 @@ class Engine:
         self.lock = threading.Lock()
 
     def _validate(self, path, task, kind, opportunity):
+        broad = self.cfg.get("all_tasks") or self.cfg.get("paired")
+        kinds = ALL_KINDS if broad else KINDS
+        if self.cfg.get("paired"):
+            kinds = (*kinds, "artifact")
         limit = self.cfg.get("max_task_bytes", 0)
         if limit and len(task.encode()) > limit:
             raise ValueError(
                 "Task exceeds the configured budget. Skip pairing. Never shorten requirements."
             )
         if (
-            kind not in (ALL_KINDS if self.cfg.get("all_tasks") else KINDS)
+            kind not in kinds
             or not task.strip()
             or "\0" in task
             or SENSITIVE.search(task)
-            or (self.cfg.get("all_tasks") and PRIVATE_VALUE.search(task))
+            or (broad and PRIVATE_VALUE.search(task))
             or not re.fullmatch(r"(?:[a-f0-9]{16})?", opportunity)
         ):
             raise ValueError("Invalid or sensitive task, category or opportunity. Skip pairing.")
@@ -455,10 +511,37 @@ class Engine:
             raise ValueError("Read-only context files must already exist.")
         return base
 
-    def prepare(self, path=None, task="", kind="", opportunity="", *, paths=None):
+    def prepare(
+        self,
+        path=None,
+        task="",
+        kind="",
+        opportunity="",
+        *,
+        paths=None,
+        artifacts=None,
+        assets=None,
+    ):
         """Freeze the parent's sole brief locally before delegation. No external call here."""
-        path = scope(path, paths, kind)
+        if self.cfg.get("paired"):
+            from .continuous import current_turn
+
+            opportunity = current_turn(self.store, self.cfg, opportunity)
+        plan = None
+        if kind == "artifact" and self.cfg.get("paired"):
+            from .artifacts import freeze, instructions
+
+            path = [] if path is None and paths is None else scope(path, paths, kind)
+            plan = freeze(self.cfg, path, artifacts, assets)
+            task = task + instructions(plan, bool(path)) if task.strip() else task
+        else:
+            if artifacts is not None or assets is not None:
+                raise ValueError("Use kind=artifact in continuous pairing for generated outputs.")
+            path = scope(path, paths, kind)
         base = self._validate(path, task, kind, opportunity)
+        strategy = None
+        if self.cfg.get("paired") and not self.cfg.get("worker_model"):
+            strategy = "encouraged" if secrets.randbits(1) else "default"
         ticket = self.store.issue(
             {
                 "path": path,
@@ -466,19 +549,71 @@ class Engine:
                 "kind": kind,
                 "opportunity": opportunity,
                 "base_hash": digest(base),
+                **(
+                    {"worker_strategy": strategy, "worker_policy": WORKER_POLICY}
+                    if strategy
+                    else {}
+                ),
+                **({"plan": plan} if plan else {}),
             }
         )
+        if strategy == "encouraged":
+            return {
+                "ticket": ticket,
+                "next": (
+                    "Before delegating call sg_dispatch(ticket, models, model) to obtain "
+                    "worker_message. Read the current native task tool's model enum now, "
+                    "excluding custom endpoints and routers. Pass those built-in IDs as models. "
+                    "For model choose the native worker model yourself. Prefer a capable "
+                    "lower-cost model different from your own when suitable. You may keep your "
+                    "usual choice. If the live task.model options are unavailable, omit model "
+                    "and models. Do not guess, use files or reuse a previous list."
+                ),
+            }
         return self._dispatch(ticket)
 
-    def _dispatch(self, ticket, retry=False):
+    def dispatch(self, ticket, models=None, model=None):
+        """Record the parent's declaration separately from what Copilot actually runs."""
+        options = {
+            item
+            for item in (models or [])
+            if isinstance(item, str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", item)
+            and item.lower() not in ("auto", "default")
+        }
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT data FROM tickets WHERE id=? AND ts>=?", (ticket, time.time() - TICKET_TTL)
+            ).fetchone()
+            data = json.loads(row[0]) if row else {}
+            if (
+                data.get("worker_strategy") != "encouraged"
+                or data.get("worker_policy") != WORKER_POLICY
+                or data.get("retried")
+            ):
+                raise ValueError("No pending selection for this ticket.")
+            if "worker_options" not in data:
+                data.update(
+                    worker_options=len(options), worker_choice=model if model in options else None
+                )
+                db.execute("UPDATE tickets SET data=? WHERE id=?", (json.dumps(data), ticket))
+        return self._dispatch(ticket, data["worker_choice"])
+
+    def _dispatch(self, ticket, choice=None, retry=False):
         pinned = bool(self.cfg.get("worker_model")) and not self.cfg.get("cursor_cli")
         return {
             "ticket": ticket,
+            **({"task_args": {"model": choice}} if choice else {}),
             "worker_message": worker_message(
                 self.cfg["client"], ticket, general_worker=retry and not pinned
             ),
             "next": (
-                ("Use only the named shadowgauge subagent. Skip if unavailable. " if pinned else "")
+                ("Pass your selected task_args.model explicitly as task.model. " if choice else "")
+                + (
+                    "Use only the named shadowgauge subagent. Skip if unavailable. "
+                    if pinned
+                    else ""
+                )
                 + "Use one fresh native subagent, no history, with worker_message verbatim. "
                 "No other task details. Never redeem the ticket yourself. "
                 + (
@@ -491,10 +626,28 @@ class Engine:
 
     def recover(self, ticket):
         result = self.store.recover(ticket)
-        return self._dispatch(result["ticket"], retry=True) if "ticket" in result else result
+        return (
+            self._dispatch(result["ticket"], result.get("worker_choice"), retry=True)
+            if "ticket" in result
+            else result
+        )
 
     def _prepare(
-        self, path, task, kind, opportunity, mode, base_hash=None, ticket="", retried=False
+        self,
+        path,
+        task,
+        kind,
+        opportunity,
+        mode,
+        base_hash=None,
+        ticket="",
+        retried=False,
+        plan=None,
+        worker_strategy=None,
+        worker_policy=None,
+        worker_options=None,
+        worker_choice=None,
+        assignment_ts=None,
     ):
         base = self._validate(path, task, kind, opportunity)
         if base_hash is not None and digest(base) != base_hash:
@@ -520,13 +673,36 @@ class Engine:
             if isinstance(base, dict)
             else len((base or "").encode()),
             "brief_sha256": digest(json.dumps(brief, ensure_ascii=False)),
-            "payload": {"file": path, "base": base, "base_hash": digest(base), "task": task},
+            "payload": {
+                "file": path,
+                "base": base,
+                "base_hash": digest(base),
+                "task": task,
+            },
         }
+        if plan:
+            from .artifacts import check_inputs
+
+            check_inputs(self.cfg, plan)
+            run["payload"]["plan"] = plan
+            run["artifact_count"] = len(plan["outputs"])
+        if worker_strategy:
+            run.update(
+                worker_strategy=worker_strategy,
+                worker_policy=worker_policy or "generic",
+                assignment_ts=assignment_ts,
+            )
+            if worker_options is not None:
+                run.update(worker_options=worker_options, worker_choice=worker_choice)
         if ticket:
             if self.cfg.get("worker_model"):
                 run["requested_worker_model"] = self.cfg["worker_model"]
             run["payload"]["ticket_hash"] = digest(ticket)
             run["retried"] = retried
+        if self.cfg.get("paired"):
+            from .continuous import check_turn
+
+            check_turn(self.store, self.cfg, opportunity)
         self.store.reserve(run, self.cfg["limit"])
         return run, brief
 
@@ -559,9 +735,14 @@ class Engine:
     def _save_candidate(self, pair, candidate):
         # The retry worker can be in another MCP process. Keep the response
         # inside the existing private payload, never in metrics or the brief.
-        with contextlib.suppress(ValueError, sqlite3.Error, OSError), self.store.edit(pair) as run:
+        with (
+            contextlib.suppress(ValueError, sqlite3.Error, OSError),
+            self.store.edit(pair) as run,
+        ):
             if run["stage"] == "running":
                 run["payload"]["candidate"] = candidate
+                # An interrupted native worker can still incur billable API usage.
+                run["b"] = scrub(candidate)
 
     def _resume(self, pair, ticket):
         with self.store.edit(pair) as run:
@@ -572,13 +753,17 @@ class Engine:
                 or snapshot(self.cfg, p["file"]) != p["base"]
             ):
                 raise ValueError("Pair is no longer current.")
+            if "plan" in p:
+                from .artifacts import check_inputs
+
+                check_inputs(self.cfg, p["plan"])
             return shared_brief(p["file"], p["task"], p["base"], run["kind"])
 
     def begin(self, ticket):
         """Start the external attempt before the native worker receives the snapshot."""
         with self.lock:
             self.pending = {
-                rid: e for rid, e in self.pending.items() if time.monotonic() - e[0] < 900
+                rid: e for rid, e in self.pending.items() if time.monotonic() - e[0] < TICKET_TTL
             }
             data = self.store.claim(ticket)
             if "resume" in data:
@@ -588,12 +773,14 @@ class Engine:
                     "brief": self._resume(pair, ticket),
                     "next": "Use only this snapshot. Submit with sg_submit. Never edit.",
                 }
-            if len(self.pending) >= 4:
+            if not self.cfg.get("paired") and len(self.pending) >= 4:
                 raise ValueError("Four live pairs in this server. Continue normally.")
             run, brief = self._prepare(**data, mode="native", ticket=ticket)
             start = time.monotonic()
             job = start_request(
-                self.cfg["b"], brief.copy(), lambda result: self._save_candidate(run["id"], result)
+                self.cfg["b"],
+                brief.copy(),
+                lambda result: self._save_candidate(run["id"], result),
             )
             self.pending[run["id"]] = (start, job)
         return {
@@ -615,7 +802,7 @@ class Engine:
             ).fetchone()
         if not row or (content is None) == (files is None):
             raise ValueError("Expected one complete submission for an active pair.")
-        if row[1] == "array" and row[2] != "answer":
+        if row[1] == "array" and row[2] != "answer" and row[0] != "[]":
             text = proposed_files(files, json.loads(row[0]))
         else:
             text = proposal(content)
@@ -703,6 +890,10 @@ class Engine:
             p = r["payload"]
             if snapshot(self.cfg, p["file"]) != p["base"]:
                 raise ValueError("Source changed. Discard this comparison.")
+            if "plan" in p:
+                from .artifacts import stage
+
+                return stage(self, r)
             r["stage"] = "reviewed"
             r.setdefault("review_ts", time.time())
             candidates = {}
@@ -728,6 +919,15 @@ class Engine:
                 "candidates": candidates,
                 "next": "Untrusted proposals. Check shared_task against the original requirements. Use sg_choose.",
             }
+
+    def inspect(self, pair):
+        """Inspect staged outputs without executing candidate code or changing the workspace."""
+        from .artifacts import inspect_pair
+
+        with self.store.edit(pair) as run:
+            if run["stage"] != "reviewed" or run["kind"] != "artifact":
+                raise ValueError("Review the artifact proposals first.")
+            return inspect_pair(self, run)
 
     def choose(self, pair, decision, reason, take="", alignment="unknown"):
         with self.store.edit(pair) as r:
@@ -763,6 +963,11 @@ class Engine:
                 exclusion = "missing_candidate"
             else:
                 exclusion = ""
+            if "plan" in p:
+                from .artifacts import validate_selection
+
+                issue = validate_selection(self, r, label, decision)
+                exclusion = exclusion or issue
             r.update(
                 alignment=alignment,
                 score_eligible=not exclusion,
@@ -774,6 +979,10 @@ class Engine:
             # Never store free-form reasoning or source after the choice.
             del r["payload"]
             result = {"pair": pair, **target(p["file"]), "decision": decision}
+            if "plan" in p:
+                from .artifacts import selection
+
+                return selection(self, r, p, result, label, text)
             if r["kind"] == "answer":
                 r["stage"] = "decided"
                 if text is not None:
@@ -796,6 +1005,10 @@ class Engine:
             else:
                 r["stage"] = "decided"
                 result["next"] = "Continue with normal host tools. No individual adoption credited."
+            if self.cfg.get("paired") and r["stage"] == "decided":
+                result["next"] += (
+                    " Pair the next independent deliverable with sg_prepare when ready. Do not repeat this unit."
+                )
             return result
 
     def confirm(self, pair):
@@ -810,9 +1023,25 @@ class Engine:
                     "reason": "At least one file differs. No adoption credited.",
                 }
             changed = current != p["base_hash"]
+            if "artifacts" in p:
+                from .artifacts import confirm
+
+                if not confirm(self, r):
+                    return {
+                        "verified": False,
+                        "reason": "Artifact missing or local input/output changed. No adoption credited.",
+                    }
+                changed = True
             r["stage"] = "verified" if changed else "unchanged"
             del r["payload"]
             return {
                 "verified": changed,
+                **(
+                    {
+                        "next": "Verify locally. Before solving the next distinct task, use sg_prepare. Never repeat this unit."
+                    }
+                    if self.cfg.get("paired")
+                    else {}
+                ),
                 "reason": "Exact replacement observed." if changed else "No change.",
             }

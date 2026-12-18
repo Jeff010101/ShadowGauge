@@ -6,7 +6,6 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from shadowgauge.core import Engine, Store
 from shadowgauge.integrations import (
     CLIENTS,
     install,
@@ -16,8 +15,6 @@ from shadowgauge.integrations import (
     session_start,
     uninstall,
 )
-from shadowgauge.protocol import serve
-from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
 
 
 def parser():
@@ -29,7 +26,15 @@ def parser():
     )
     compare.add_argument("native", type=Path, help="Native events.jsonl")
     compare.add_argument("hybrid", type=Path, help="Hybrid events.jsonl")
-    for name in ("serve", "nudge", "session-start", "pilot-prompt"):
+    for name in (
+        "serve",
+        "nudge",
+        "session-start",
+        "pilot-prompt",
+        "pilot-tool",
+        "pair-prompt",
+        "pair-tool",
+    ):
         cmd = actions.add_parser(name, help="Internal MCP or prompt-hook entry point")
         cmd.add_argument("folder", type=Path)
     demo = actions.add_parser("demo", help="Offline fixtures, no API key")
@@ -54,32 +59,47 @@ def parser():
         cmd.add_argument("workspace", type=Path)
         if name == "install":
             cmd.add_argument(
+                "--paired",
+                action="store_true",
+                help="Continuous native vs API pairing in VS Code Copilot, including follow-up requests.",
+            )
+            cmd.add_argument(
                 "--pilot",
                 choices=["observe", "native", "compare", "hybrid"],
                 help="VS Code development sessions. Observe/native never send a candidate request.",
             )
             cmd.add_argument(
                 "--strategy",
-                choices=["inline", "execute", "research"],
+                choices=["inline", "execute", "research", "adaptive"],
                 default="inline",
-                help="inline: automatic patch or advice; execute: also offer follow-up tools; research: retrieval only",
+                help="adaptive: parallel work and milestone review; inline: automatic patch or advice; execute: also offer follow-up tools; research: retrieval only",
+            )
+            cmd.add_argument(
+                "--hybrid-percent",
+                type=int,
+                choices=(50, 75),
+                help="For --pilot compare: 50 (1 of 2) or 75 (3 of 4) in randomized blocks.",
+            )
+            cmd.add_argument(
+                "--defer-validation",
+                action="store_true",
+                help="Adaptive: check the last validation exit at the next edit instead of hooking every shell command.",
             )
             cmd.add_argument(
                 "--session-limit",
                 type=int,
-                default=4,
-                help="Pilot service calls per Hybrid session, 1-25",
+                help="Adaptive: 0 for unlimited (default), or a positive total per Hybrid session. Other strategies default to 4.",
             )
             cmd.add_argument(
                 "--wait",
                 type=int,
                 default=12,
-                help="Pilot initial work budget including indexing, in seconds",
+                help="Pilot work budget per trigger including indexing, in seconds",
             )
             cmd.add_argument(
                 "--replace",
                 action="store_true",
-                help="Migrate a managed VS Code profile to Pilot and retain one-step restore",
+                help="Switch a managed VS Code profile to --paired or --pilot and keep one-step restore",
             )
             scope = cmd.add_mutually_exclusive_group()
             scope.add_argument(
@@ -138,8 +158,7 @@ def parser():
             cmd.add_argument(
                 "--limit",
                 type=int,
-                default=12,
-                help="Pair starts per UTC day (default 12, 0 disables this cap)",
+                help="Starts per UTC day. Default unlimited for --paired, otherwise 12. 0 disables the cap.",
             )
             cmd.add_argument("--timeout", type=int, default=30)
             cmd.add_argument(
@@ -199,6 +218,9 @@ def main():
         )
         return
     if args.action == "serve":
+        from shadowgauge.core import Engine
+        from shadowgauge.protocol import serve
+
         cfg = load(args.folder)
         if cfg.get("pilot"):
             from shadowgauge.pilot import Worker
@@ -207,13 +229,30 @@ def main():
         else:
             serve(Engine(cfg, args.folder))
         return
-    if args.action in ("nudge", "session-start", "pilot-prompt"):
+    if args.action in (
+        "nudge",
+        "session-start",
+        "pilot-prompt",
+        "pilot-tool",
+        "pair-prompt",
+        "pair-tool",
+    ):
         try:
             event = json.load(sys.stdin.buffer)
+            if args.action == "pilot-tool":
+                from shadowgauge.adaptive import after_tool
+
+                print(json.dumps(after_tool(args.folder, event)))
+                return
             result = (
                 nudge(args.folder, event)
                 if args.action == "nudge"
-                else session_start(args.folder, event, args.action == "pilot-prompt")
+                else session_start(
+                    args.folder,
+                    event,
+                    args.action in ("pilot-prompt", "pair-prompt"),
+                    tool=args.action == "pair-tool",
+                )
             )
         except (
             OSError,
@@ -235,6 +274,10 @@ def main():
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
     if args.action == "install":
+        from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
+
+        if args.limit is None:
+            args.limit = 0 if args.paired else 12
         local = args.pilot in ("observe", "native")
         if local and not args.url:
             args.exampleapi = True
@@ -242,8 +285,8 @@ def main():
             args.allow = ["*"]
         if not (args.allow or args.all_tasks) or not (args.exampleapi or args.url):
             raise ValueError("Choose --allow or --all-tasks and --exampleapi or --url.")
-        if args.replace and (not args.pilot or args.client != "vscode"):
-            raise ValueError("Migration is only available for VS Code Pilot.")
+        if args.replace and (not (args.paired or args.pilot) or args.client != "vscode"):
+            raise ValueError("Migration requires VS Code with --paired or --pilot.")
         if args.exampleapi and args.key_env is not None:
             raise ValueError("Use --key-env with --url. ExampleAPI uses its own local credential.")
         if not args.exampleapi and not args.model:
@@ -269,11 +312,25 @@ def main():
                 "timeout": args.timeout,
             },
         }
+        if args.hybrid_percent is not None and args.pilot != "compare":
+            raise ValueError("--hybrid-percent requires --pilot compare.")
+        if args.paired:
+            if args.session_limit is not None or args.strategy != "inline":
+                raise ValueError("--session-limit and --strategy are Pilot settings.")
+            cfg["paired"] = True
+        if args.defer_validation:
+            if args.strategy != "adaptive" or args.pilot not in ("compare", "hybrid"):
+                raise ValueError("--defer-validation requires adaptive compare or hybrid.")
+            cfg["defer_validation"] = True
+        if args.pilot == "compare":
+            cfg["hybrid_percent"] = args.hybrid_percent or 50
         if args.pilot:
             cfg.update(
                 pilot=args.pilot,
                 strategy=args.strategy,
-                budget=args.session_limit,
+                budget=args.session_limit
+                if args.session_limit is not None
+                else (0 if args.strategy == "adaptive" else 4),
                 wait=args.wait,
             )
         if args.exampleapi and not local and not args.dry_run and not api_key(cfg["b"]):
@@ -310,6 +367,12 @@ def main():
         if args.pilot:
             print("Preview only" if args.dry_run else "Installed. Start a new Copilot Agent chat.")
             print("Pilot", args.pilot, args.strategy)
+            if args.pilot == "compare":
+                print("Planned Hybrid share", cfg["hybrid_percent"], "percent")
+            if args.strategy == "adaptive" and not local:
+                print(
+                    "Adaptive may also send the current user request and eligible tracked text at follow-up milestones."
+                )
             if local:
                 print("No candidate requests.")
             else:
@@ -321,10 +384,15 @@ def main():
                     "Daily limit",
                     cfg["limit"] or "unlimited",
                     "Session limit",
-                    cfg["budget"],
+                    cfg["budget"] or "unlimited",
                 )
             print(*paths, sep="\n")
             return
+        if args.paired:
+            print(
+                "Continuous pairing. Start a fresh Copilot Agent chat. No session cap. Scope",
+                cfg["allow"],
+            )
         if args.all_tasks:
             print(
                 "All tasks: questions and small edits included. Eligible text across the workspace may be shared."
@@ -374,11 +442,20 @@ def main():
 
         manage(folder, workspace, args)
     else:
+        from shadowgauge.core import Store
         from shadowgauge.report import generate
 
         if not (folder / "metrics.sqlite").exists():
             raise ValueError("No data for this workspace.")
-        print(generate(Store(folder), args.days))
+        cfg = load(folder) if (folder / "settings.json").exists() else {}
+        print(
+            generate(
+                Store(folder),
+                args.days,
+                since=cfg.get("since", 0) if cfg.get("paired") else 0,
+                paired_root=cfg["root"] if cfg.get("paired") else None,
+            )
+        )
 
 
 if __name__ == "__main__":

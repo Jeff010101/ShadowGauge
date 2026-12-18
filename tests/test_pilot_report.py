@@ -52,6 +52,59 @@ class PilotReportTest(unittest.TestCase):
         self.assertEqual((total["candidates"], total["verified_patches"]), (1, 1))
         self.assertEqual((total["api_coverage"], total["copilot_coverage"]), ("1/1", "1/1"))
 
+    def test_host_meter_excludes_pending_and_unmeasured(self):
+        _, data = build(
+            [
+                {"arm": "hybrid", "complete": True, "copilot_nano_aiu": 100, "calls": 12},
+                {"arm": "hybrid", "complete": True},
+                {"arm": "native", "complete": False, "copilot_nano_aiu": 500},
+            ]
+        )
+        total = data["aggregates"]["total"]
+        self.assertEqual(total["p50_copilot_nano_aiu"], 100)
+        self.assertEqual(total["copilot_nano_aiu_samples"], 1)
+
+    def test_background_does_not_add_completed_wall_time(self):
+        html, data = build(
+            [
+                {
+                    "state": "background",
+                    "subagents": 1,
+                    "subagent_turns": 5,
+                    "linked_worktree_writes": 4,
+                }
+            ]
+        )
+        self.assertIn("后台处理中", html)
+        total = data["aggregates"]["total"]
+        self.assertEqual(
+            (total["completed"], total["subagents"], total["linked_worktree_writes"]), (0, 1, 4)
+        )
+        self.assertIsNone(total["p50_wall_s"])
+
+    def test_completed_subagent_totals_are_never_added_to_parent(self):
+        _, data = build(
+            [
+                {
+                    "subagents": 2,
+                    "subagent_completions": 2,
+                    "subagent_usage": [
+                        {"durationMs": 128, "totalTokens": 2000},
+                        {"durationMs": 256},
+                    ],
+                    "copilot_usage": {"inputTokens": 111, "outputTokens": 17},
+                    "complete": True,
+                    "wall_s": 5,
+                }
+            ]
+        )
+        total = data["aggregates"]["total"]
+        self.assertEqual((total["p50_subagent_tokens"], total["p50_subagent_ms"]), (2000, 192))
+        self.assertEqual(total["subagent_token_coverage"], "1/2")
+        self.assertEqual((total["p50_copilot_input"], total["p50_copilot_output"]), (111, 17))
+        self.assertEqual(total["p50_wall_s"], 5)
+        self.assertIsNone(total["api_input"])
+
     def test_separate_arm_and_category_aggregation(self):
         base = {"mode": "compare", "policy": "p"}
         rows = [
@@ -65,6 +118,34 @@ class PilotReportTest(unittest.TestCase):
         self.assertEqual(by_arm["native"]["sessions"], 2)
         self.assertEqual(len(aggs["by_category"]), 3)
         self.assertEqual({a["category"] for a in aggs["by_category"]}, {"bug", "doc"})
+
+    def test_distinguishes_call_failures_from_inflight_and_local_limits(self):
+        row = {
+            "session": "1" * 64,
+            "requested": "router/software",
+            "history_queries": 2,
+            "history_result_tokens": 70,
+            "shell_calls": 1,
+            "shell_result_tokens": None,
+            "calls": [
+                {"kind": "research", "status": s, "started": 1700000000}
+                for s in ("http_429", "http_504", "started", "deadline", "missing_header", "advice")
+            ],
+        }
+        html, data = build([row])
+        self.assertEqual(
+            [c["group"] for c in data["incidents"]],
+            ["rate_limit", "upstream", "unknown", "local", "response"],
+        )
+        self.assertIn("限流", html)
+        self.assertIn("router/software", html)
+        self.assertIn("2023-11-", html)
+        total = data["aggregates"]["total"]
+        self.assertEqual(total["candidate_failures"], 4)
+        self.assertEqual(total["p50_history_tokens"], 70)
+        self.assertIsNone(total["p50_shell_tokens"])
+        self.assertIsNone(total["p50_read_tokens"])
+        self.assertIsNone(total["api_input"])
 
 
 if __name__ == "__main__":

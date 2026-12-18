@@ -82,6 +82,29 @@ class ControlTest(unittest.TestCase):
         uninstall(self.folder, self.root)
         self.custom_kept()
 
+    def test_pilot_to_continuous_and_restore(self):
+        migrate(self.folder, ENTRY, self.pilot, self.hook)
+        (self.folder / "paused").touch()
+        pilot_state = load(self.folder)
+        pilot_files = {p: managed(self.root, p).read_bytes() for p in pilot_state["manifest"]}
+        target = dict(self.cfg, paired=True)
+        self.assertTrue(migrate(self.folder, ENTRY, target, self.hook, preview=True))
+        migrate(self.folder, ENTRY, target, self.hook)
+        state = load(self.folder)
+        self.assertFalse(state.get("pilot"))
+        self.assertTrue(state.get("paired"))
+        self.assertTrue((self.folder / "paused").exists())
+        self.custom_kept()
+        migrate(self.folder, ENTRY, target, self.hook)
+        self.assertEqual(load(self.folder), state)
+        restore(self.folder, self.root, load(self.folder))
+        back = load(self.folder)
+        self.assertEqual(back.get("pilot"), "compare")
+        self.assertTrue((self.folder / "paused").exists())
+        for p, body in pilot_files.items():
+            self.assertEqual(managed(self.root, p).read_bytes(), body, p)
+        self.custom_kept()
+
 
 if __name__ == "__main__":
     unittest.main()

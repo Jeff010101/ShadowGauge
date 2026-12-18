@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from shadowgauge.context_report import READS, WRITES
 from shadowgauge.core import digest
@@ -98,6 +99,29 @@ class ObserveTest(unittest.TestCase):
             ),
         ]
 
+    def test_prompt_hook_overhead_only_for_first_matching_request(self):
+        for i, (sid, prompt) in enumerate([(SID, PROMPT), ("nested", PROMPT), (SID, "other")]):
+            lines = self.full()
+            lines.insert(
+                1,
+                ev(
+                    "hook.start",
+                    0,
+                    {
+                        "hookType": "userPromptSubmitted",
+                        "input": {"sessionId": sid, "prompt": prompt},
+                    },
+                ),
+            )
+            self.write(lines, str(i))
+            from shadowgauge.observe import _summary
+
+            _, row = _summary(self.state / str(i) / "events.jsonl")
+            self.assertEqual(row["submit_to_done_s"], 11 if i == 0 else None)
+            self.assertEqual(row["submit_to_first_turn_ms"], 2000 if i == 0 else None)
+            self.assertEqual(row["wall_s"], 10)
+            self.assertNotIn(PROMPT, json.dumps(row))
+
     def test_multi_turn_timing_packet_dedup_metrics(self):
         self.write(self.full())
         [s] = self.run_()
@@ -105,6 +129,7 @@ class ObserveTest(unittest.TestCase):
         self.assertTrue(s["complete"])
         self.assertFalse(s["interrupted"])
         self.assertEqual(s["wall_s"], 10.0)
+        self.assertEqual(s["first_turn_wait_ms"], 1000)
         self.assertEqual(s["first_edit_s"], 4.0)
         self.assertTrue(s["packet"])
         self.assertEqual((s["reads"], s["read_tokens"], s["writes"]), (1, 50, 1))
@@ -122,6 +147,195 @@ class ObserveTest(unittest.TestCase):
         for bad in (PROMPT, SID, str(self.root), str(self.state)):
             self.assertNotIn(bad, blob)
 
+    def test_history_shell_and_file_tokens_are_separate(self):
+        lines = self.full()[:7]
+        for name, tokens in (("session_store_sql", 23), ("powershell", 50), ("read_powershell", 6)):
+            args = {"command": "python -m unittest", "query": PROMPT}
+            metrics = {"result_token_count": tokens, "exit_code": 0}
+            lines.extend(
+                [
+                    ev(
+                        "tool.execution_start",
+                        5,
+                        {"toolCallId": name, "toolName": name, "arguments": args},
+                    ),
+                    ev(
+                        "tool.execution_complete",
+                        6,
+                        {"toolCallId": name, "toolTelemetry": {"metrics": metrics}},
+                    ),
+                ]
+            )
+        self.write(lines)
+        [s] = self.run_()
+        self.assertEqual((s["history_queries"], s["history_result_tokens"]), (1, 23))
+        self.assertEqual((s["shell_calls"], s["shell_result_tokens"]), (2, 56))
+        self.assertEqual(s["read_tokens"], 50)
+        self.assertNotIn(PROMPT, json.dumps(s))
+        self.assertNotIn("unittest", json.dumps(s))
+
+    def test_pending_shell_does_not_count_as_zero_tokens(self):
+        self.write(
+            self.full()[:7]
+            + [ev("tool.execution_start", 5, {"toolCallId": "p", "toolName": "bash"})]
+        )
+        [s] = self.run_()
+        self.assertIsNone(s["shell_result_tokens"])
+        self.assertEqual(s["history_result_tokens"], 0)
+
+    def test_background_agent_never_becomes_a_user_or_ends_parent(self):
+        def child(kind, n, **data):
+            return json.dumps(dict(json.loads(ev(kind, n, data)), agentId="private-agent-id"))
+
+        lines = self.full()[:7] + [
+            child("subagent.started", 5, model="alternate"),
+            child("user.message", 6, content=PROMPT),
+            child("assistant.turn_start", 7),
+            child("assistant.message", 8, model="alternate"),
+            # A child may reuse a tool identifier from the main conversation.
+            child("tool.execution_start", 9, toolCallId="c1", toolName=READ),
+            child(
+                "tool.execution_complete",
+                10,
+                toolCallId="c1",
+                toolTelemetry={"metrics": {"result_token_count": 13}},
+            ),
+            child("assistant.turn_end", 11),
+            child("session.shutdown", 12, totalNanoAiu=33),
+            child(
+                "subagent.completed",
+                13,
+                model="alternate",
+                totalTokens=777,
+                durationMs=2000,
+                totalToolCalls=1,
+                result=PROMPT,
+            ),
+            ev("assistant.turn_end", 14),
+        ]
+        self.write(lines)
+        [s] = self.run_()
+        self.assertEqual((s["messages"], s["turns"], s["subagent_turns"]), (1, 1, 1))
+        self.assertEqual((s["subagents"], s["subagent_completions"]), (1, 1))
+        self.assertEqual(s["subagent_models"], ["alternate"])
+        self.assertEqual(
+            s["subagent_usage"],
+            [{"model": "alternate", "totalTokens": 777, "durationMs": 2000, "totalToolCalls": 1}],
+        )
+        self.assertFalse(s["model_changed"])
+        self.assertEqual((s["reads"], s["read_tokens"], s["subagent_tool_calls"]), (2, 63, 1))
+        self.assertEqual(s["state"], "open")
+        self.assertIsNone(s["copilot_nano_aiu"])
+        self.assertNotIn("private-agent-id", json.dumps(s))
+        lines.extend(
+            [
+                ev("session.usage_checkpoint", 15, {"totalNanoAiu": 14}),
+                child("abort", 16),
+                child("user.message", 17, content=PROMPT),
+            ]
+        )
+        (self.state / "a" / "events.jsonl").write_text("\n".join(lines), encoding="utf-8")
+        [s] = self.run_()
+        self.assertTrue(s["complete"])
+        self.assertEqual((s["messages"], s["wall_s"], s["copilot_nano_aiu"]), (1, 13, 14))
+
+    def test_checkpoint_during_background_task_is_not_completion(self):
+        def child(kind, n):
+            return json.dumps(dict(json.loads(ev(kind, n)), agentId="async"))
+
+        checkpoint = {"totalNanoAiu": 7}
+        lines = self.full()[:7] + [
+            child("subagent.started", 6),
+            ev("assistant.turn_end", 7),
+            ev("session.usage_checkpoint", 8, checkpoint),
+            child("assistant.turn_start", 9),
+        ]
+        self.write(lines)
+        [s] = self.run_()
+        self.assertEqual((s["state"], s["subagents_pending"]), ("background", 1))
+        self.assertFalse(s["complete"])
+        self.assertIsNone(s["wall_s"])
+        self.assertEqual(s["copilot_nano_aiu"], 7)
+        log = self.state / "a" / "events.jsonl"
+        lines.extend([child("assistant.turn_end", 12), child("subagent.completed", 13)])
+        log.write_text("\n".join(lines), encoding="utf-8")
+        [s] = self.run_()
+        self.assertEqual(s["state"], "open")
+        self.assertFalse(s["complete"])
+        lines.extend(
+            [
+                ev("assistant.turn_start", 15),
+                ev("assistant.turn_end", 18),
+                ev("session.usage_checkpoint", 19, checkpoint),
+            ]
+        )
+        log.write_text("\n".join(lines), encoding="utf-8")
+        [s] = self.run_()
+        self.assertEqual((s["state"], s["wall_s"], s["turns"]), ("complete", 17, 2))
+
+    def test_only_successful_project_writes_count_as_workspace_edits(self):
+        lines = self.full()[:7]
+        for i, (path, success) in enumerate(
+            (
+                (str(self.state / "scratch.py"), True),
+                (str(self.root / "failed.py"), False),
+                ("../scratch", True),
+                (str(self.root / "real.py"), True),
+            )
+        ):
+            call = {"toolCallId": str(i), "parentToolCallId": "nested"}
+            lines.append(
+                ev(
+                    "tool.execution_start",
+                    5 + 2 * i,
+                    dict(call, toolName=WRITE, arguments={"path": path}),
+                )
+            )
+            lines.append(ev("tool.execution_complete", 6 + 2 * i, dict(call, success=success)))
+        self.write(lines)
+        written = {}
+        [s] = summaries(self.root, 0, state_dir=self.state, written=written)
+        self.assertEqual((s["writes"], s["workspace_writes"]), (4, 1))
+        self.assertEqual(s["first_workspace_edit_s"], 11)
+        self.assertEqual(written, {digest(SID): {str(self.root / "real.py")}})
+        self.assertNotIn("real.py", json.dumps(s))
+
+    def test_linked_worktree_is_counted_separately_and_never_passed_to_readback(self):
+        (self.root / ".git").mkdir()
+        nested = self.root / "nested"
+        other = self.root.with_name("related worktree")
+        roots = [self.root, nested, other]
+        listing = "".join(f"worktree {path.as_posix()}\0HEAD abc\0\0" for path in roots)
+        lines = self.full()[:7]
+        for i, tree in enumerate([*roots, self.state]):
+            data = {
+                "toolName": WRITE,
+                "toolCallId": str(i),
+                "arguments": {"path": str(tree / "same.py")},
+            }
+            lines.extend(
+                [
+                    ev("tool.execution_start", 5, data),
+                    ev("tool.execution_complete", 6, {"toolCallId": str(i), "success": True}),
+                ]
+            )
+        self.write(lines)
+        written = {}
+        with patch(
+            "shadowgauge.observe.subprocess.check_output", return_value=listing.encode()
+        ) as git:
+            [s] = summaries(self.root, 0, state_dir=self.state, written=written)
+        self.assertEqual(git.call_count, 1)
+        self.assertEqual(git.call_args.kwargs["cwd"], self.root.resolve())
+        self.assertEqual(
+            (s["writes"], s["workspace_writes"], s["linked_worktree_writes"]), (4, 1, 2)
+        )
+        self.assertEqual(written, {digest(SID): {str(self.root / "same.py")}})
+        self.assertNotIn("related worktree", json.dumps(s))
+        with patch("shadowgauge.observe.subprocess.check_output", side_effect=OSError):
+            [s] = self.run_()
+        self.assertEqual(s["linked_worktree_writes"], 0)
+
     def test_wrong_cwd_and_date(self):
         self.write([self.start(cwd=self.state)] + self.full()[1:])
         self.assertEqual(self.run_(), [])
@@ -136,6 +350,29 @@ class ObserveTest(unittest.TestCase):
         self.assertFalse(s["interrupted"])
         self.assertIsNone(s["wall_s"])
         self.assertEqual(s["turns"], 1)
+
+    def test_one_failed_read_keeps_partial_measurements_out_of_totals(self):
+        lines = self.full()[:7] + [
+            ev("tool.execution_start", 5, {"toolCallId": "extra", "toolName": READ}),
+            ev("tool.execution_complete", 6, {"toolCallId": "extra", "success": False}),
+        ]
+        self.write(lines)
+        [s] = self.run_()
+        self.assertIsNone(s["read_tokens"])
+        self.assertEqual(
+            s["tool_results"]["read"], {"calls": 2, "measured": 1, "observed_tokens": 50}
+        )
+
+    def test_first_turn_wait_excludes_child_and_missing_turn(self):
+        lines = self.full()[:4]
+        lines.append(json.dumps(dict(json.loads(ev("assistant.turn_start", 2)), agentId="worker")))
+        self.write(lines)
+        [s] = self.run_()
+        self.assertIsNone(s["first_turn_wait_ms"])
+        with (self.state / "a" / "events.jsonl").open("a", encoding="utf-8") as log:
+            log.write(ev("assistant.turn_start", 15))
+        [s] = self.run_()
+        self.assertEqual(s["first_turn_wait_ms"], 14000)
 
     def test_missing_usage(self):
         self.write(self.full()[:-1])

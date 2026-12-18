@@ -5,6 +5,7 @@ import json
 import secrets
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from .core import digest, snapshot
@@ -14,6 +15,9 @@ def policy(cfg):
     b = cfg["b"]
     return (
         cfg["strategy"]
+        + ("-h75" if cfg.get("hybrid_percent") == 75 else "")
+        + ("-deferred" if cfg.get("defer_validation") else "")
+        + ("-continuous" if cfg.get("budget") == 0 else "")
         + "-"
         + digest(
             {
@@ -33,7 +37,7 @@ def policy(cfg):
                 "model": b["model"],
                 "tokens": b.get("max_tokens"),
                 "timeout": b["timeout"],
-                "revision": 2,
+                "revision": 3,
             }
         )[:10]
     )
@@ -55,6 +59,7 @@ def ledger(folder):
             id TEXT PRIMARY KEY, session TEXT, started REAL, stamp TEXT, kind TEXT,
             data TEXT, expected TEXT, UNIQUE(session,stamp));
         CREATE TABLE IF NOT EXISTS checks (session TEXT, source TEXT, result TEXT, PRIMARY KEY(session,source));
+        CREATE TABLE IF NOT EXISTS objectives (session TEXT PRIMARY KEY, goal TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, hashes TEXT);
         CREATE INDEX IF NOT EXISTS call_time ON calls(started);
         CREATE TABLE IF NOT EXISTS traces (session TEXT PRIMARY KEY, started REAL, data TEXT);
@@ -63,7 +68,7 @@ def ledger(folder):
         yield db
 
 
-def assign(folder, cfg, sid, category, skip):
+def assign(folder, cfg, sid, category, skip, goal=None):
     key, mode = digest(sid), cfg["pilot"]
     version = policy(cfg)
     with ledger(folder) as db:
@@ -73,17 +78,16 @@ def assign(folder, cfg, sid, category, skip):
         if skip:
             arm = "unassigned"
         elif mode == "compare":
-            # Randomize in blocks of two. Never use observed outcomes to assign.
-            delta = db.execute(
-                """SELECT coalesce(sum((arm='native')-(arm='hybrid')),0)
-                FROM sessions WHERE mode='compare' AND policy=?""",
+            # Draw uniformly without replacement. Skips and outcomes never change a block.
+            block = 4 if cfg.get("hybrid_percent") == 75 else 2
+            total, hybrid = db.execute(
+                """SELECT count(*), coalesce(sum(arm='hybrid'),0)
+                FROM sessions WHERE mode='compare' AND policy=? AND arm IN ('native','hybrid')""",
                 (version,),
-            ).fetchone()[0]
-            arm = (
-                ("hybrid" if delta > 0 else "native")
-                if delta
-                else secrets.choice(("native", "hybrid"))
-            )
+            ).fetchone()
+            remaining = block - total % block
+            wanted = (total // block + 1) * (block - 1) - hybrid
+            arm = "hybrid" if secrets.randbelow(remaining) < wanted else "native"
         cap = secrets.token_hex(16) if arm == "hybrid" else None
         db.execute(
             """INSERT INTO sessions
@@ -101,7 +105,101 @@ def assign(folder, cfg, sid, category, skip):
                 cfg["b"]["model"],
             ),
         )
+        if cap and goal:
+            db.execute("INSERT INTO objectives VALUES (?,?)", (key, goal))
         return cap
+
+
+@dataclass(frozen=True)
+class FollowUp:
+    session: str
+    goal: str
+    phase: str
+    progress: str = ""
+
+    def stamp(self):
+        fields = {"goal": self.goal, "phase": self.phase}
+        if self.progress:
+            fields["progress"] = self.progress
+        return digest(fields)
+
+
+def _assignment_policy(cfg, key):
+    # Only the budget can change during a live upgrade. Recompute the policy
+    # so a later change of provider or scope cannot inherit an old grant.
+    previous = cfg.get("continued_sessions", {}).get(key)
+    return policy(dict(cfg, budget=previous)) if previous and not cfg["budget"] else policy(cfg)
+
+
+def change_goal(folder, cfg, sid, prompt):
+    key = digest(sid)
+    with ledger(folder) as db:
+        # Only an active Hybrid assignment under this policy may accept a new goal.
+        if not db.execute(
+            """SELECT 1 FROM sessions WHERE session=? AND arm='hybrid'
+            AND capability IS NOT NULL AND mode=? AND policy=?""",
+            (key, cfg["pilot"], _assignment_policy(cfg, key)),
+        ).fetchone():
+            return
+        db.execute(
+            "UPDATE objectives SET goal=? WHERE session=?", (digest(prompt) if prompt else "", key)
+        )
+
+
+def objective(db, folder, cfg, sid_hash):
+    if cfg.get("strategy") != "adaptive" or (folder / "paused").exists():
+        return None
+    row = db.execute(
+        """SELECT goal FROM objectives JOIN sessions USING(session)
+        WHERE session=? AND capability IS NOT NULL AND arm='hybrid'
+        AND mode=? AND policy=? AND started>=?""",
+        (
+            sid_hash,
+            cfg["pilot"],
+            _assignment_policy(cfg, sid_hash),
+            time.time() - 86400 if cfg["budget"] else 0,
+        ),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _at_limit(db, cfg, key):
+    if not cfg["budget"]:
+        return False
+    count = db.execute("SELECT count(*) FROM calls WHERE session=?", (key,)).fetchone()[0]
+    return count >= cfg["budget"]
+
+
+def upcoming(folder, cfg, sid, phase):
+    key = digest(sid)
+    with ledger(folder) as db:
+        goal = objective(db, folder, cfg, key)
+        if not goal:
+            return None
+        if _at_limit(db, cfg, key):
+            return None
+        cap = FollowUp(key, goal, phase)
+        # Continuous sessions also need the user turn and the work item,
+        # which are validated by the event reader before reservation.
+        if (
+            cfg["budget"]
+            and db.execute(
+                "SELECT 1 FROM calls WHERE session=? AND stamp=?", (key, cap.stamp())
+            ).fetchone()
+        ):
+            return None
+        return cap
+
+
+def already_requested(folder, cap):
+    # Fast path before indexing. reserve() checks again under a write lock.
+    with ledger(folder) as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM calls WHERE session=? AND stamp=?", (cap.session, cap.stamp())
+            ).fetchone()
+            is not None
+        )
 
 
 def revoke(folder, sid):
@@ -124,6 +222,10 @@ def utc_day():
 def enabled(db, folder, cfg, cap):
     if (folder / "paused").exists() or not (folder / "settings.json").is_file():
         raise ValueError("paused")
+    if isinstance(cap, FollowUp):
+        if objective(db, folder, cfg, cap.session) != cap.goal:
+            raise ValueError("no_session")
+        return cap.session
     if not isinstance(cap, str) or len(cap) != 32:
         raise ValueError("no_session")
     row = db.execute(
@@ -136,9 +238,13 @@ def enabled(db, folder, cfg, cap):
     return row[0]
 
 
-def reserve(folder, cfg, cap, kind, stamp):
+def reserve(folder, cfg, cap, kind, stamp, phase=None):
     with ledger(folder) as db:
         key = enabled(db, folder, cfg, cap)
+        if isinstance(cap, FollowUp):
+            if not cfg["budget"] and not cap.progress:
+                raise ValueError("missing_progress")
+            stamp = cap.stamp()
         if db.execute("SELECT 1 FROM calls WHERE session=? AND stamp=?", (key, stamp)).fetchone():
             raise ValueError("duplicate")
         if (
@@ -149,15 +255,16 @@ def reserve(folder, cfg, cap, kind, stamp):
             >= cfg["limit"]
         ):
             raise ValueError("limit")
-        if (
-            db.execute("SELECT count(*) FROM calls WHERE session=?", (key,)).fetchone()[0]
-            >= cfg["budget"]
-        ):
+        now = time.time()
+        if _at_limit(db, cfg, key):
             raise ValueError("session_limit")
         ref = secrets.token_hex(10)
+        metadata = {"status": "started"}
+        if phase:
+            metadata["phase"] = phase
         db.execute(
             "INSERT INTO calls VALUES (?,?,?,?,?,?,NULL)",
-            (ref, key, time.time(), stamp, kind, '{"status":"started"}'),
+            (ref, key, now, stamp, kind, json.dumps(metadata)),
         )
         return ref
 
@@ -205,13 +312,17 @@ def rows(folder, since=0):
         for row in sessions.values():
             row["calls"] = []
         for call in db.execute(
-            "SELECT session,kind,data FROM calls WHERE started>=? ORDER BY started",
+            "SELECT id,session,kind,started,data FROM calls WHERE started>=? ORDER BY started",
             (since,),
         ):
             if call["session"] in sessions:
-                sessions[call["session"]]["calls"].append(
-                    dict(kind=call["kind"], **json.loads(call["data"]))
-                )
+                session = sessions[call["session"]]
+                info = dict(kind=call["kind"], started=call["started"], **json.loads(call["data"]))
+                if info.get("phase") and "receipts" in session:
+                    info["received"] = digest(call["id"]) in session["receipts"]
+                if info.get("continued") and not session["policy"].startswith("mixed-"):
+                    session["policy"] = "mixed-" + session["policy"]
+                session["calls"].append(info)
         return sorted(sessions.values(), key=lambda r: r["started"], reverse=True)
 
 

@@ -207,6 +207,20 @@ class ContextTests(unittest.TestCase):
         self.assertIsNone(result["native"]["copilot_usage"])
         self.assertNotIn("no disclosure", str(result))
         self.assertNotIn("cart", str(result))
+        with right.open("a", encoding="utf8") as stream:
+            for typ, data in (
+                ("user.message", {"content": "child job"}),
+                ("assistant.turn_start", {}),
+                ("assistant.message", {"model": "another"}),
+            ):
+                event = {
+                    "type": typ,
+                    "data": data,
+                    "agentId": "child",
+                    "timestamp": "2026-01-01T00:00:09Z",
+                }
+                stream.write("\n" + json.dumps(event))
+        self.assertTrue(compare(left, right, self.base)["clean_pair"])
         self.assertFalse(compare(trace("base", interrupted=True), right, self.base)["clean_pair"])
         with self.assertRaises(ValueError):
             compare(trace("base", "different"), right, self.base)

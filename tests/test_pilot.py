@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import unittest
@@ -5,6 +6,8 @@ from pathlib import Path
 
 from shadowgauge.demo import config, fixture
 from shadowgauge.integrations import install, profile, session_start
+from shadowgauge.pilot_store import rows
+from shadowgauge.provider import ANALYSIS_SYSTEM
 
 PROMPT = "Fix negative clamp in app.py"
 SOURCE = "def clamp(n):\n    return n\n"
@@ -76,6 +79,33 @@ class PilotTests(unittest.TestCase):
         self.assert_untouched()
         self.assertEqual(len(self.api.script.requests), 1)
         self.assert_no_leak()
+
+    def test_design_uses_read_only_contract_and_redacted_mix(self):
+        self.setup_hook(strategy="inline")
+        self.api.script.responses["ok"] = {"summary": "verify clamp contract", "edits": []}
+        event = dict(self.event, initialPrompt="先梳理 app.py 的设计和开发目标")
+        text = session_start(self.folder, event)["additionalContext"]
+        [request] = self.api.script.requests
+        system, user = request["messages"]
+        brief = json.loads(user["content"])
+        self.assertEqual((brief["kind"], brief["targets"]), ("research", []))
+        self.assertEqual(system["content"], ANALYSIS_SYSTEM)
+        self.assertEqual(brief["response_contract"], ANALYSIS_SYSTEM)
+        self.assertNotIn("<<<EDIT", system["content"])
+        self.assertNotIn("apply only", text)
+        self.assertIn("verify clamp contract", text)
+        [call] = rows(self.folder)[0]["calls"]
+        self.assertEqual(call["source_mix"], {"other": {"files": 1, "bytes": len(SOURCE)}})
+        self.assertNotIn("app.py", json.dumps(call))
+        self.assert_untouched()
+
+    def test_unexpected_edit_in_research_is_rejected(self):
+        self.setup_hook(strategy="inline")
+        self.assertFalse(
+            session_start(self.folder, dict(self.event, initialPrompt="design app.py"))
+        )
+        self.assertEqual(rows(self.folder)[0]["calls"][0]["status"], "invalid_anchors")
+        self.assert_untouched()
 
     def test_duplicate_and_resume_no_request(self):
         self.setup_hook()

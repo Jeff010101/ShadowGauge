@@ -1,6 +1,7 @@
 """Project-level controls. Refuse to replace a modified installation."""
 
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -25,8 +26,8 @@ def migrate(folder, entry, cfg, hook, preview=False):
     if old["root"] != str(root) or old["client"] != "vscode":
         raise ValueError("Profile mismatch.")
     check(folder, old)
-    if not cfg.get("pilot") or cfg.get("context_first"):
-        raise ValueError("Migration requires a single Pilot mode.")
+    if bool(cfg.get("pilot")) == bool(cfg.get("paired")) or cfg.get("context_first"):
+        raise ValueError("Migration requires --paired or a single Pilot mode.")
 
     def original(path):
         item = old["manifest"].get(path)
@@ -39,20 +40,24 @@ def migrate(folder, entry, cfg, hook, preview=False):
         dest = managed(root, path)
         return dest.read_text("utf-8-sig") if dest.exists() else ""
 
-    paths = render(cfg, folder, entry, original, hook)
+    paths = render(cfg, folder, Path(entry).resolve(), original, hook)
     for path in paths:
         if (
             path not in old["manifest"]
             and managed(root, path).exists()
-            and path != ".vscode/mcp.json"
+            and path not in (".vscode/mcp.json", ".github/copilot-instructions.md")
         ):
             raise ValueError("Already in use: " + path)
     if preview:
         return list(paths)
     if (
-        cfg.get("pilot")
-        and old.get("pilot")
-        and all(old.get(k) == v for k, v in cfg.items())
+        all(old.get(k) == v for k, v in cfg.items())
+        and all(
+            old.get(k) == cfg.get(k)
+            for k in ("worker_model", "a", "cursor_cli", "defer_validation")
+        )
+        and paths.keys() == old["manifest"].keys()
+        and all(sha(body.encode()) == old["manifest"][p]["hash"] for p, body in paths.items())
         and old.get("entry") == str(entry.resolve())
         and old.get("hook") == hook
     ):
@@ -63,12 +68,49 @@ def migrate(folder, entry, cfg, hook, preview=False):
         (archive / f"active-{i}").write_bytes(managed(root, path).read_bytes())
     old["previous_paused"] = (folder / "paused").exists()
     (archive / "previous.json").write_text(dump(old), "utf-8")
+    # Removing only a session count limit requires no hook, scope or service
+    # changes. Preserve the original group and keep opt-outs revoked.
+    if (
+        old.get("strategy") == cfg.get("strategy") == "adaptive"
+        and old.get("budget")
+        and cfg.get("budget") == 0
+        and old.get("entry") == str(entry.resolve())
+        and old.get("hook") == hook
+        and all(old.get(k) == v for k, v in cfg.items() if k != "budget")
+        and paths.keys() == old["manifest"].keys()
+        and all(sha(body.encode()) == old["manifest"][p]["hash"] for p, body in paths.items())
+    ):
+        _remove_session_limit(folder, old, archive)
+        return list(paths)
     uninstall(folder, root)
     try:
         return install(folder, entry, {**cfg, "previous": old["backup"]}, hook)
     except Exception:
         _restore(folder, root, old)
         raise
+
+
+def _remove_session_limit(folder, old, archive):
+    backup = folder / ("install-" + secrets.token_hex(5))
+    backup.mkdir()
+    for item in old["manifest"].values():
+        name = item["backup"]
+        if name:
+            (backup / name).write_bytes((archive / name).read_bytes())
+    state = dict(old, budget=0, previous=archive.name, backup=backup.name)
+    state.pop("previous_paused", None)
+    with store.ledger(folder) as db:
+        state["continued_sessions"] = {
+            row[0]: old["budget"]
+            for row in db.execute(
+                """SELECT session FROM sessions WHERE mode=? AND arm='hybrid'
+                AND policy=? AND capability IS NOT NULL AND started>=?""",
+                (old["pilot"], store.policy(old), time.time() - 86400),
+            )
+        }
+        staging = backup / "settings.new"
+        staging.write_text(dump(state), "utf-8")
+        staging.replace(folder / "settings.json")
 
 
 def _restore(folder, root, old):
@@ -111,7 +153,8 @@ def restore(folder, root, cfg):
 
 
 def manage(folder, root, args):
-    from .indexer import select
+    from .indexer import MAX_FILES, select, source_mix
+    from .intent import category
     from .pilot import blocked
 
     if not (folder / "settings.json").exists():
@@ -123,6 +166,14 @@ def manage(folder, root, args):
     if cfg["root"] != str(root):
         raise ValueError("Workspace mismatch.")
     action = args.action
+    if action == "restore":
+        restore(folder, root, cfg)
+        print("Previous profile restored. Reload the workspace.")
+        return
+    if cfg.get("paired"):
+        from .continuous import manage_paired
+
+        return manage_paired(folder, cfg, action)
     if not cfg.get("pilot"):
         if action == "status":
             check(folder, cfg)
@@ -144,18 +195,28 @@ def manage(folder, root, args):
         check(folder, cfg)
         paused.unlink(missing_ok=True)
         print("Resumed for new sessions.")
-    elif action == "restore":
-        restore(folder, root, cfg)
-        print("Previous profile restored. Reload the workspace.")
     elif action == "preview":
         reason = blocked(cfg, args.task)
         stats = {}
         files = {} if reason else select(cfg, args.task, folder, stats=stats)
+        roles = []
+        if files and cfg["strategy"] == "adaptive" and cfg["pilot"] in ("compare", "hybrid"):
+            from .routing import units
+
+            roles = [
+                {"kind": role, "sources": list(sources), "targets": targets}
+                for role, _, sources, targets in units(
+                    category(args.task), args.task, files, cfg["budget"]
+                )
+            ]
         print(
             dump(
                 {
                     "offline": True,
+                    "adaptive_initial_if_hybrid": roles,
                     "blocked": reason or None,
+                    "category": "skipped" if reason else category(args.task),
+                    "source_mix": source_mix(files),
                     "index": stats,
                     "selected_utf8_bytes": {p: len(t.encode()) for p, t in files.items()},
                 }
@@ -187,6 +248,9 @@ def manage(folder, root, args):
                     "mode": cfg["pilot"],
                     "strategy": cfg["strategy"],
                     "policy": store.policy(cfg),
+                    "hybrid_percent": cfg.get("hybrid_percent", 50)
+                    if cfg["pilot"] == "compare"
+                    else None,
                     "paused": paused.exists(),
                     "scope": cfg["allow"],
                     "entry": cfg.get("entry"),
@@ -195,7 +259,18 @@ def manage(folder, root, args):
                     else None,
                     "used_today": used,
                     "daily_limit": cfg["limit"] or "unlimited",
-                    "session_limit": cfg["budget"],
+                    "session_limit": cfg["budget"] or "unlimited",
+                    "max_task_bytes": cfg.get("max_task_bytes") or 32000,
+                    "max_source_bytes": cfg.get("max_source_bytes") or 64000,
+                    "inferred_file_limit": MAX_FILES,
+                    "explicit_files_can_exceed_limit": cfg["strategy"] == "adaptive",
+                    "tracked_files_only_for_automatic_requests": True,
+                    "max_output_tokens": cfg["b"].get("max_tokens") or None,
+                    "api_timeout_seconds": cfg["b"]["timeout"],
+                    "followups_require_tool_event": cfg["strategy"] == "adaptive",
+                    "assignment_unit": "session",
+                    "wait_seconds": cfg["wait"],
+                    "defer_validation": cfg.get("defer_validation", False),
                     "discovered": seen,
                     "hook_seen": marker.is_file() and marker.stat().st_mtime >= cfg["since"],
                     "latest": rows[:1],

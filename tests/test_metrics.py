@@ -3,7 +3,15 @@
 import unittest
 from copy import deepcopy
 
-from shadowgauge.metrics import exclusion, measure, paired_latency
+from shadowgauge.metrics import (
+    exclusion,
+    judge_group,
+    measure,
+    paired_latency,
+    paired_summary,
+    primary_comparison,
+    usage_summary,
+)
 
 
 def sample():
@@ -227,3 +235,201 @@ class PairedLatencyTests(unittest.TestCase):
         paired_latency(rows)
         self.assertEqual(rows, before)
         self.assertEqual([id(row) for row in rows], identities)
+
+
+class UsageSummaryTest(unittest.TestCase):
+    def test_empty_and_none_only(self):
+        expected = {
+            "attempts": 0,
+            "ok": 0,
+            "failures": {},
+            "with_usage": 0,
+            "input_tokens": None,
+            "output_tokens": None,
+        }
+        self.assertEqual(usage_summary([]), expected)
+        self.assertEqual(usage_summary(iter([None, None])), expected)
+
+    def test_mixed_results(self):
+        attempts = iter(
+            [
+                {"status": "ok", "input": 3, "output": 9},
+                None,
+                {"status": "timeout", "input": 2, "output": 0},
+                {"status": "timeout"},
+                {"status": "error", "input": 5},
+                {"status": "ok"},
+            ]
+        )
+        self.assertEqual(
+            usage_summary(attempts),
+            {
+                "attempts": 5,
+                "ok": 2,
+                "failures": {"timeout": 2, "error": 1},
+                "with_usage": 2,
+                "input_tokens": 5,
+                "output_tokens": 9,
+            },
+        )
+
+    def test_invalid_counts_are_not_usage(self):
+        attempts = [
+            {"status": "ok", "input": True, "output": 1},
+            {"status": "ok", "input": -1, "output": 1},
+            {"status": "ok", "input": 1.0, "output": 1},
+            {"status": "ok", "input": "1", "output": 1},
+            {"status": "ok", "input_tokens": 1, "output_tokens": 1},
+        ]
+        result = usage_summary(attempts)
+        self.assertEqual(result["attempts"], 5)
+        self.assertEqual(result["with_usage"], 0)
+        self.assertIsNone(result["input_tokens"])
+        self.assertIsNone(result["output_tokens"])
+
+    def test_zero_usage_is_complete(self):
+        result = usage_summary([{"status": "ok", "input": 0, "output": 0}])
+        self.assertEqual(result["with_usage"], 1)
+        self.assertEqual(result["input_tokens"], 0)
+        self.assertEqual(result["output_tokens"], 0)
+
+
+class JudgeComparisonTests(unittest.TestCase):
+    def row(self, judge="claude-opus-5.5", a="gpt-6.1-sol", b="claude-sonnet-5-5", **updates):
+        row = sample()
+        row["a"]["model"] = a
+        row["b"]["model"] = b
+        row.update(kind="feature", judge_model=judge)
+        row.update(updates)
+        return row
+
+    def test_three_way_identity_uses_actual_model_not_route_or_config(self):
+        for row, expected in [
+            (self.row(), "neither"),
+            (self.row(a="Claude Opus 5.5"), "native_only"),
+            (self.row(b="anthropic/claude-opus-5-5"), "candidate_only"),
+            (self.row(a="Claude Opus 5.5", b="claude-opus-5-5"), "both"),
+            (self.row(a="other", b="other"), "neither"),
+            (self.row(a=None, requested_worker_model="swift"), "unknown"),
+            (self.row(judge=None), "unknown"),
+            (self.row(b="exampleapi/code"), "unknown"),
+            (self.row(b="auto"), "unknown"),
+            (self.row(b=None), "unknown"),
+        ]:
+            with self.subTest(expected=expected, row=row):
+                self.assertEqual(judge_group(row), expected)
+                self.assertEqual(primary_comparison(row), expected == "neither")
+
+    def test_only_valid_live_native_reviews_enter_cohorts(self):
+        rows = [
+            self.row(),
+            self.row(fixture=True),
+            self.row(mode="api"),
+            self.row(alignment="unknown"),
+            self.row(b=None),
+            self.row(judge="GPT-6.1 Sol"),
+            self.row(b="claude-opus-5-5"),
+        ]
+        stats = paired_summary(rows, [])
+        groups = stats["judge_groups"]
+        self.assertEqual(groups["neither"]["valid"], 1)
+        self.assertEqual(sum(g["valid"] for g in groups.values()), 4)
+        self.assertEqual(stats["judge_overlap"]["different"]["valid"], 3)
+        self.assertEqual(stats["judge_overlap"]["same"]["valid"], 1)
+        self.assertIsNone(groups["both"]["selection_rate"]["a"])
+        self.assertFalse(any(primary_comparison(r) for r in rows[1:]))
+
+    def test_selection_not_win_or_confirmed_edit(self):
+        rows = [
+            self.row(),
+            self.row(decision="tie", selected="b", stage="selected"),
+            self.row(decision="combined", selected=None, stage="decided"),
+            self.row(decision="reject", selected=None, stage="decided"),
+            self.row(kind="answer", decision="b", selected="b", stage="decided"),
+        ]
+        primary = paired_summary(rows, [])["judge_groups"]["neither"]
+        self.assertEqual(primary["verdicts"]["b"], 1)
+        self.assertEqual(primary["selected"], {"a": 1, "b": 2})
+        self.assertEqual(primary["selection_rate"], {"a": 0.2, "b": 0.4})
+        self.assertEqual(primary["verified_edits"], {"a": 1})
+
+    def test_requested_agent_is_not_evidence_of_actual_model_change(self):
+        policy = "shadowgauge-light:gpt-5.6-luna"
+        named = [
+            self.row(worker_strategy="encouraged", worker_policy=policy, a=model)
+            for model in ("gpt-5.6-luna", "claude-opus-5.5", None)
+        ]
+        for r in named:
+            r["a"].update(
+                task_agent="shadowgauge-light", task_model=None, dispatch_model="claude-opus-5.5"
+            )
+        original = self.row(worker_strategy="encouraged")
+        report = paired_summary([original] + named, [])["worker_experiment"]["encouraged"]
+        self.assertEqual(report["by_policy"]["generic"]["started"], 1)
+        current = report["by_policy"][policy]
+        self.assertEqual(current["light_dispatches"], 3)
+        self.assertEqual(current["explicit_model_requests"], 0)
+        self.assertEqual(current["models_observed"], 2)
+        self.assertEqual(current["different_model"], 1)
+        self.assertEqual(current["primary"], 1)
+
+    def test_catalog_distinguishes_choices_requests_and_execution_from_prior_policy(self):
+        from shadowgauge.report import experiment_section
+
+        old = self.row(worker_strategy="encouraged", worker_policy="free_choice")
+        free = [
+            self.row(worker_strategy="encouraged", worker_policy="catalog_dispatch", a=model)
+            for model in ("first", "parent", "third")
+        ]
+        for r, wanted in zip(free, ("first", "second", None)):
+            r["a"].update(task_model=wanted, dispatch_model="parent")
+        free[2].update(worker_choice="intent", worker_options=3)
+        free[0].update(worker_choice="first", worker_options=2)
+        groups = paired_summary([old, *free], [])["worker_experiment"]
+        current = groups["encouraged"]["by_policy"]["catalog_dispatch"]
+        self.assertEqual(current["catalogs_reported"], 2)
+        self.assertEqual(current["parent_choices"], {"intent": 1, "first": 1})
+        self.assertEqual(current["choices_observed"], 2)
+        self.assertEqual(current["choices_matched"], 1)
+        self.assertEqual(current["requested_models"], {"first": 1, "second": 1})
+        self.assertEqual(current["executed_models"], {"first": 1, "parent": 1, "third": 1})
+        self.assertEqual(current["different_model"], 2)
+        self.assertEqual(current["started"], 3)
+        main, history = experiment_section(groups).split("历史选模策略")
+        self.assertNotIn("free_choice", main)
+        self.assertIn("intent × 1", main)
+        self.assertIn("second × 1", main)
+        self.assertIn("free_choice", history)
+
+    def test_assignment_counts_dont_condition_on_winner_or_model_change(self):
+        changed = self.row(worker_strategy="encouraged", assignment_ts=100)
+        changed["a"].update(dispatch_model="parent", task_model="GPT-6.1 Sol")
+        unchanged = self.row(worker_strategy="encouraged", alignment="different", assignment_ts=100)
+        unchanged["a"].update(dispatch_model="GPT-6.1 Sol", task_model=None)
+        missing = self.row(worker_strategy="default", a={"status": "error"}, assignment_ts=100)
+        prior = self.row(worker_strategy="default", assignment_ts=1)
+        groups = paired_summary(
+            [changed, unchanged, missing, prior, self.row()],
+            [],
+            assignments={"default": 2, "encouraged": 3},
+            since=10,
+        )["worker_experiment"]
+        group = groups["encouraged"]
+        self.assertEqual(
+            [
+                group[k]
+                for k in (
+                    "assigned",
+                    "started",
+                    "models_observed",
+                    "different_model",
+                    "explicit_model_requests",
+                    "valid",
+                    "primary",
+                )
+            ],
+            [3, 2, 2, 1, 1, 1, 1],
+        )
+        self.assertEqual(group["different_rate"], 0.5)
+        self.assertEqual(groups["default"]["started"], 1)
+        self.assertIsNone(groups["default"]["different_rate"])

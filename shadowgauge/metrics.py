@@ -1,6 +1,9 @@
 """Content-free aggregate statistics for ShadowGauge reports."""
 
+import re
 from collections import Counter
+
+WORKER_POLICY = "catalog_dispatch"
 
 
 def exclusion(row):
@@ -67,3 +70,216 @@ def paired_latency(rows):
             deltas[middle] if count % 2 else (deltas[middle - 1] + deltas[middle]) / 2
         )
     return result
+
+
+def model_key(value):
+    """Compare reported model IDs, never requested models or routing aliases."""
+    if not isinstance(value, str):
+        return None
+    token = value.strip().casefold()
+    for prefix in ("anthropic/", "openai/", "google/"):
+        if token.startswith(prefix):
+            token = token[len(prefix) :]
+            break
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._ -]*", token):
+        return None
+    token = re.sub(r"[._ -]+", "-", token)
+    if token in {"auto", "exampleapi", "default", "unknown", "inherit", "none", "null", "native"}:
+        return None
+    return token
+
+
+def judge_match(row, arm):
+    judge = model_key(row.get("judge_model"))
+    worker = model_key(row.get(arm, {}).get("model"))
+    return judge == worker if judge and worker else None
+
+
+def judge_group(row):
+    """Model relationship only. Eligibility and real execution are checked separately."""
+    a, b = judge_match(row, "a"), judge_match(row, "b")
+    if a is None or b is None:
+        return "unknown"
+    if a and b:
+        return "both"
+    if a or b:
+        return "native_only" if a else "candidate_only"
+    return "neither"
+
+
+def judge_sample(row):
+    return row["mode"] == "native" and not row.get("fixture") and not exclusion(row)
+
+
+def primary_comparison(row):
+    return judge_sample(row) and judge_group(row) == "neither"
+
+
+def choice_summary(group):
+    """Selection includes tie-breaks. Combined and rejected pairs stay in the denominator."""
+    n = len(group)
+    selected = Counter(r.get("selected") for r in group)
+    return {
+        "valid": n,
+        "verdicts": dict(Counter(r["decision"] for r in group)),
+        "selected": {arm: selected[arm] for arm in ("a", "b")},
+        "selection_rate": {arm: selected[arm] / n if n else None for arm in ("a", "b")},
+        "verified_edits": dict(
+            Counter(
+                r["selected"] for r in group if r["stage"] == "verified" and r["kind"] != "answer"
+            )
+        ),
+    }
+
+
+def worker_experiment(runs, assignments, since=0):
+    """Group by the random draw, never by whether the worker obeyed it."""
+    out = {}
+    for strategy in ("default", "encouraged"):
+        group = [
+            r
+            for r in runs
+            if r.get("worker_strategy") == strategy
+            and r.get("assignment_ts", r.get("ts", 0)) >= since
+            and r["mode"] == "native"
+        ]
+        policies = {}
+        for row in group:
+            policies.setdefault(row.get("worker_policy") or "generic", []).append(row)
+        out[strategy] = {
+            "assigned": assignments.get(strategy, 0) if assignments is not None else None,
+            **_worker_results(group),
+            "by_policy": {key: _worker_results(subset) for key, subset in policies.items()},
+        }
+    return out
+
+
+def _worker_results(group):
+    valid = [r for r in group if not exclusion(r)]
+    workers = [r.get("a", {}) for r in group]
+    observed = [(model_key(w.get("dispatch_model")), model_key(w.get("model"))) for w in workers]
+    known = [parent != child for parent, child in observed if parent and child]
+    chosen = [
+        (model_key(r.get("worker_choice")), model_key(r.get("a", {}).get("model"))) for r in group
+    ]
+    compared = [wanted == actual for wanted, actual in chosen if wanted and actual]
+    return {
+        "started": len(group),
+        "catalogs_reported": sum(bool(r.get("worker_options")) for r in group),
+        "choices_observed": len(compared),
+        "choices_matched": sum(compared),
+        "parent_choices": dict(
+            Counter(r["worker_choice"] for r in group if r.get("worker_choice"))
+        ),
+        "dispatches_observed": sum("task_model" in w for w in workers),
+        "explicit_model_requests": sum(bool(w.get("task_model")) for w in workers),
+        "requested_models": dict(Counter(w["task_model"] for w in workers if w.get("task_model"))),
+        "executed_models": dict(Counter(w["model"] for w in workers if model_key(w.get("model")))),
+        "light_dispatches": sum(w.get("task_agent") == "shadowgauge-light" for w in workers),
+        "models_observed": len(known),
+        "different_model": sum(known),
+        "different_rate": sum(known) / len(known) if known else None,
+        "primary": sum(primary_comparison(r) for r in valid),
+        "candidate_ok": sum(r.get("b", {}).get("status") == "ok" for r in group),
+        "by_arm": {arm: usage_summary(r.get(arm) for r in group) for arm in ("a", "b")},
+        "latency": paired_latency(group),
+        **choice_summary(valid),
+    }
+
+
+def paired_summary(runs, nudges, *, assignments=None, since=0):
+    """One request can lead to multiple pairs. Self-reported alignment is required to score."""
+    eligible = {row[3] for row in nudges if row[1] == "eligible"}
+    valid = [r for r in runs if not exclusion(r)]
+    dispatched = eligible.intersection(r.get("opportunity") for r in runs)
+    applied = [r for r in runs if r["kind"] != "answer" and r["stage"] == "verified"]
+    artifacts = [r for r in runs if r["kind"] == "artifact"]
+    latest = max(nudges, key=lambda n: n[0], default=None)
+    latest_runs = [r for r in runs if latest and r.get("opportunity") == latest[3]]
+    samples = [r for r in valid if judge_sample(r)]
+    groups = {key: [] for key in ("neither", "native_only", "candidate_only", "both", "unknown")}
+    overlap = {"same": [], "different": [], "unknown": []}
+    for row in samples:
+        groups[judge_group(row)].append(row)
+        match = judge_match(row, "a")
+        overlap["unknown" if match is None else "same" if match else "different"].append(row)
+    return {
+        "last_request": {
+            "screening": latest[1],
+            "pairs_started": len(latest_runs),
+            "valid_pairs": sum(not exclusion(r) for r in latest_runs),
+            "stages": dict(Counter(r["stage"] for r in latest_runs)),
+            "verified_edits": dict(
+                Counter(r["selected"] for r in latest_runs if r["stage"] == "verified")
+            ),
+        }
+        if latest
+        else None,
+        "skipped_requests": dict(Counter(row[1] for row in nudges if row[1] != "eligible")),
+        "worker_experiment": worker_experiment(runs, assignments, since),
+        "judge_groups": {key: choice_summary(group) for key, group in groups.items()},
+        "judge_overlap": {key: choice_summary(group) for key, group in overlap.items()},
+        "artifacts": {
+            "started": len(artifacts),
+            "inspected": sum(bool(r.get("artifacts_inspected")) for r in artifacts),
+            "valid": sum(not exclusion(r) for r in artifacts),
+            "verified": sum(r.get("artifacts_verified") is True for r in artifacts),
+        },
+        "observed_requests": len(nudges),
+        "eligible_requests": len(eligible),
+        "requests_with_pairs": len(dispatched),
+        "request_coverage": len(dispatched) / len(eligible) if eligible else None,
+        "requests_with_valid_pairs": len(
+            eligible.intersection(r.get("opportunity") for r in valid)
+        ),
+        "pairs_started": len(runs),
+        "by_arm": {arm: usage_summary(r.get(arm) for r in runs) for arm in ("a", "b")},
+        "blind_decisions": sum(bool(r.get("decision")) for r in runs),
+        "valid_pairs": len(valid),
+        "valid_by_kind": dict(Counter(r["kind"] for r in valid)),
+        "verdicts": dict(Counter(r["decision"] for r in valid)),
+        "verified_edits": dict(Counter(r["selected"] for r in applied)),
+        "exclusions": dict(Counter(reason for r in runs if (reason := exclusion(r)))),
+    }
+
+
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def usage_summary(attempts):
+    """Summarize per-arm results from a single-pass iterable.
+
+    None entries (pending/missing arms) are skipped. Token sums only include
+    records where both 'input' and 'output' are nonnegative ints; missing usage
+    is never treated as zero.
+    """
+    count = ok = with_usage = 0
+    failures = {}
+    input_tokens = output_tokens = None
+
+    for attempt in attempts:
+        if attempt is None:
+            continue
+        count += 1
+        status = attempt.get("status")
+        if status == "ok":
+            ok += 1
+        else:
+            failures[status] = failures.get(status, 0) + 1
+
+        tokens_in = attempt.get("input")
+        tokens_out = attempt.get("output")
+        if _is_count(tokens_in) and _is_count(tokens_out):
+            with_usage += 1
+            input_tokens = (input_tokens or 0) + tokens_in
+            output_tokens = (output_tokens or 0) + tokens_out
+
+    return {
+        "attempts": count,
+        "ok": ok,
+        "failures": failures,
+        "with_usage": with_usage,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }

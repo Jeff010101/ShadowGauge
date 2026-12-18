@@ -3,13 +3,27 @@
 import datetime as dt
 import json
 import re
+import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
 
-from .context_report import READS, WRITES
+from .context_report import READS, WRITES, agent_scope, track_subagent
 from .core import digest
+from .metrics import judge_match
+from .offload import Evidence
+from .tool_info import arguments, exit_code, validation
 
 PILOT = "ShadowGauge Pilot"
+SHELL = {
+    "powershell",
+    "bash",
+    "read_powershell",
+    "read_bash",
+    "write_powershell",
+    "write_bash",
+}
+HISTORY = {"session_store_sql"}
 _SAFE = re.compile(r"[^A-Za-z0-9._:/+@ -]")
 
 
@@ -34,7 +48,7 @@ def _events(path):
                 if eid in seen:
                     continue
                 seen.add(eid)
-            yield typ, ts, data
+            yield typ, ts, data, agent_scope(event)
 
 
 def _first(path):
@@ -46,24 +60,123 @@ def _first(path):
         return None
 
 
-def _summary(path, written=None):
+def _linked_worktrees(root):
+    """Read only Git's worktree registry for the configured root, never a path from an event."""
+    git = shutil.which("git")
+    if not git or not (root / ".git").exists() or Path(git).resolve().is_relative_to(root):
+        return ()
+    try:
+        raw = subprocess.check_output(
+            [git, "worktree", "list", "--porcelain", "-z"],
+            cwd=root,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        )
+        paths = [
+            Path(field.removeprefix("worktree "))
+            for field in raw.decode("utf-8").split("\0")
+            if field.startswith("worktree ")
+        ]
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ()
+    if root not in paths:
+        return ()
+    return tuple(p for p in paths if p != root and p.is_absolute())
+
+
+def _write_scope(raw, start, linked):
+    # Lexical only. Never follow log-supplied paths or open an external file.
+    cwd = (start.get("context") or {}).get("cwd")
+    if not isinstance(cwd, str) or not cwd or not raw:
+        return None
+    root, path = Path(cwd), Path(raw)
+    if not root.is_absolute() or ".." in path.parts:
+        return None
+    full = root / path
+    # A separate worktree can be nested under the session's root, or vice versa.
+    match = max(
+        (p for p in (root, *linked) if full.is_relative_to(p)),
+        key=lambda p: len(p.parts),
+        default=None,
+    )
+    if not match or match == full:
+        return None
+    return "workspace" if match == root else "linked"
+
+
+def _summary(path, written=None, linked=()):
     pending_paths, changed = {}, set()
-    start, calls, counts, known = {}, {}, Counter(), []
+    start, calls, counts, known = {}, {}, Counter(), {}
     models, end, checkpoint = set(), {}, {}
     checks, commands = [], set()
-    first = last = first_edit = None
+    first = last = first_edit = first_turn = submitted = None
     messages = turns = completed = errors = 0
     packet = interrupted = pending = False
-    for typ, ts, data in _events(path):
+    subevents, submodels = Counter(), set()
+    active_agents = set()
+    subagent_usage = []
+    evidence = Evidence()
+    checkpoint_pending = False
+    workspace_writes, linked_writes, first_workspace_edit = 0, 0, None
+    for typ, ts, data, agent in _events(path):
+        if agent or typ.startswith("subagent."):
+            subevents[typ] += 1
+            track_subagent(active_agents, typ, agent, data)
+            if typ == "subagent.completed":
+                # Host-reported figures can include cached context. Do not sum
+                # them with parent usage or add parallel times to wall time.
+                usage = {"model": _label(data.get("model"))}
+                for field in ("totalTokens", "durationMs", "totalToolCalls"):
+                    value = data.get(field)
+                    if type(value) is int and value >= 0:
+                        usage[field] = value
+                subagent_usage.append(usage)
+            if typ in (
+                "assistant.message",
+                "subagent.started",
+                "subagent.configured",
+                "subagent.completed",
+            ):
+                label = _label(data.get("model"))
+                if label:
+                    submodels.add(label)
+            # Keep actual tool work, but never let a child prompt, model change,
+            # checkpoint, shutdown or abort change the parent conversation state.
+            if typ not in {"tool.execution_start", "tool.execution_complete"}:
+                continue
+        call_id = (agent, data.get("toolCallId"))
+
         if typ == "session.start":
             start = start or data
+        elif typ == "hook.start" and not first and data.get("hookType") == "userPromptSubmitted":
+            # A host may run hooks before recording the first user message.
+            # Ignore nested, unrelated or synthetic notification submissions.
+            info = data.get("input")
+            if (
+                isinstance(info, dict)
+                and info.get("sessionId") == start.get("sessionId")
+                and isinstance(info.get("prompt"), str)
+                and not info["prompt"].lstrip().startswith("<system_notification>")
+            ):
+                submitted = ts, digest(info["prompt"])
         elif typ == "user.message":
+            if not first and submitted:
+                when, fingerprint = submitted
+                submitted = (
+                    when
+                    if when <= ts
+                    and isinstance(data.get("content"), str)
+                    and fingerprint == digest(data["content"])
+                    else None
+                )
             messages += 1
             interrupted = False
             end, checkpoint = {}, {}
             first = first or ts
             pending = True
         elif typ == "assistant.turn_start":
+            if first and ts >= first:
+                first_turn = first_turn or ts
             turns += 1
             end, checkpoint = {}, {}
             interrupted = False
@@ -80,43 +193,51 @@ def _summary(path, written=None):
             completed = turns
         elif typ == "hook.end":
             extra = (data.get("output") or {}).get("additionalContext")
-            packet = packet or (
-                data.get("success") is True and isinstance(extra, str) and extra.startswith(PILOT)
-            )
+            if data.get("success") is True and isinstance(extra, str) and extra.startswith(PILOT):
+                packet = True
+                evidence.receive(extra)
         elif typ == "tool.execution_start" and data.get("toolCallId"):
             name = data.get("toolName")
-            calls[data["toolCallId"]] = name
+            calls[call_id] = name
             counts[name] += 1
-            if name in {"powershell", "bash"}:
-                cmd = (data.get("arguments") or {}).get("command")
-                # Only simple, unchained test/lint commands with a measured exit code.
-                if (
-                    isinstance(cmd, str)
-                    and not re.search(r"[\r\n;&|><\x60$]", cmd)
-                    and re.match(
-                        r"(?i)^\s*(?:(?:python3?|py)\s+-m\s+)?(?:pytest|unittest|ruff\s+check|cargo\s+test|go\s+test|npm\s+test)\b",
-                        cmd,
-                    )
-                ):
-                    commands.add(data["toolCallId"])
+            if name in SHELL:
+                cmd = arguments(data.get("arguments")).get("command")
+                if validation(cmd):
+                    commands.add(call_id)
             if name in WRITES:
                 first_edit = first_edit or ts
-                name_arg = (data.get("arguments") or {}).get("path")
+                name_arg = arguments(data.get("arguments")).get("path")
                 if isinstance(name_arg, str):
-                    pending_paths[data["toolCallId"]] = name_arg
-        elif typ == "tool.execution_complete" and data.get("toolCallId") in pending_paths:
-            if data.get("success") is True:
-                changed.add(pending_paths[data["toolCallId"]])
-        elif typ == "tool.execution_complete" and calls.get(data.get("toolCallId")) in READS:
-            n = ((data.get("toolTelemetry") or {}).get("metrics") or {}).get("result_token_count")
+                    pending_paths[call_id] = name_arg
+                    evidence.begin(
+                        call_id,
+                        name,
+                        arguments(data.get("arguments")),
+                        (start.get("context") or {}).get("cwd"),
+                    )
+        elif typ == "tool.execution_complete" and call_id in calls:
+            raw = pending_paths.pop(call_id, None)
+            scope = (
+                _write_scope(raw, start, linked) if raw and data.get("success") is True else None
+            )
+            evidence.complete(call_id, scope == "workspace")
+            if scope:
+                if scope == "workspace":
+                    workspace_writes += 1
+                    first_workspace_edit = first_workspace_edit or ts
+                    changed.add(raw)
+                elif scope == "linked":
+                    linked_writes += 1
+            metrics = (data.get("toolTelemetry") or {}).get("metrics") or {}
+            n = metrics.get("result_token_count")
             if type(n) is int and n >= 0:
-                known.append(n)
-        elif typ == "tool.execution_complete" and data.get("toolCallId") in commands:
-            code = ((data.get("toolTelemetry") or {}).get("metrics") or {}).get("exit_code")
-            if type(code) is int:
+                known[call_id] = n
+            code = exit_code(metrics.get("exit_code"))
+            if call_id in commands and type(code) is int:
                 checks.append("pass" if code == 0 else "fail")
         elif typ == "session.usage_checkpoint":
             checkpoint = data
+            checkpoint_pending = bool(active_agents)
         elif typ == "session.shutdown":
             end = data
     sid, model = start.get("sessionId"), start.get("selectedModel")
@@ -128,13 +249,35 @@ def _summary(path, written=None):
         and completed == turns
         and not pending
         and not interrupted
-        and (end or checkpoint)
+        and not active_agents
+        and (end or (checkpoint and not checkpoint_pending))
     )
+    state = "open"
+    if done:
+        state = "complete"
+    elif interrupted or end:
+        state = "interrupted"
+    elif active_agents:
+        state = "background"
 
     def gap(when):
         return round((when - first).total_seconds(), 3) if when else None
 
-    reads = sum(counts[t] for t in READS)
+    tool_results = {}
+
+    def tool_totals(group, names):
+        count = sum(counts[t] for t in names)
+        values = [n for key, n in known.items() if calls[key] in names]
+        tool_results[group] = {
+            "calls": count,
+            "measured": len(values),
+            "observed_tokens": sum(values) if values or not count else None,
+        }
+        return count, sum(values) if len(values) == count else None
+
+    reads, read_tokens = tool_totals("read", READS)
+    history, history_tokens = tool_totals("history", HISTORY)
+    shells, shell_tokens = tool_totals("shell", SHELL)
     usage = ((end.get("modelMetrics") or {}).get(model) or {}).get("usage") or {}
     keys = (
         "inputTokens",
@@ -155,19 +298,45 @@ def _summary(path, written=None):
         "messages": messages,
         "checks": checks,
         "turns": turns,
+        "subagents": subevents["subagent.started"],
+        "subagents_pending": len(active_agents),
+        "subagent_completions": subevents["subagent.completed"],
+        "subagent_failures": subevents["subagent.failed"],
+        "subagent_turns": subevents["assistant.turn_start"],
+        "subagent_models": sorted(submodels),
+        "subagent_usage": subagent_usage,
+        "tool_results": tool_results,
+        "subagent_tool_calls": subevents["tool.execution_start"],
         "reads": reads,
-        "read_tokens": sum(known) if len(known) == reads else None,
+        "read_tokens": read_tokens,
+        "history_queries": history,
+        "history_result_tokens": history_tokens,
+        "shell_calls": shells,
+        "shell_result_tokens": shell_tokens,
         "writes": sum(counts[t] for t in WRITES),
+        "workspace_writes": workspace_writes,
+        "linked_worktree_writes": linked_writes,
+        "first_workspace_edit_s": gap(first_workspace_edit),
         "questions": counts["ask_user"],
         "errors": errors,
         "complete": done,
         "wall_s": gap(last) if done else None,
+        "submit_to_done_s": round((last - submitted).total_seconds(), 3)
+        if done and submitted
+        else None,
+        "submit_to_first_turn_ms": round((first_turn - submitted).total_seconds() * 1000)
+        if submitted and first_turn
+        else None,
+        "first_turn_wait_ms": round((first_turn - first).total_seconds() * 1000)
+        if first_turn
+        else None,
         "first_edit_s": gap(first_edit),
         "copilot_nano_aiu": nano if isinstance(nano, (int, float)) else None,
         "copilot_usage": usage,
         "usage_source": "shutdown" if end else "checkpoint" if checkpoint else "none",
-        "state": "complete" if done else "interrupted" if (interrupted or end) else "open",
+        "state": state,
         "packet": bool(packet),
+        **evidence.summary(),
         "interrupted": interrupted or (not done and bool(end)),
         "model_changed": bool(models - {model}),
     }
@@ -176,6 +345,7 @@ def _summary(path, written=None):
 def summaries(root, since, state_dir=None, written=None):
     base = Path(state_dir) if state_dir else Path.home() / ".copilot" / "session-state"
     target, seen = Path(root).resolve(), set()
+    linked = _linked_worktrees(target)
     for path in sorted(base.glob("*/events.jsonl")):
         start = _first(path)
         ctx = start.get("context") if isinstance(start, dict) else None
@@ -185,9 +355,136 @@ def summaries(root, since, state_dir=None, written=None):
         try:
             if not Path(cwd).is_absolute() or Path(cwd).resolve() != target:
                 continue
-            found = _summary(path, written)
+            found = _summary(path, written, linked)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
         if found and found[0] not in seen and found[1]["started"] >= since:
             seen.add(found[0])
             yield found[1]
+
+
+def paired_models(events):
+    """Join actual MCP calls by pair and worker ID, even when subagents overlap."""
+    workers, judges, agents, dispatches = {}, {}, {}, {}
+    for typ, _, data, agent in events:
+        # Bind the parent's task call to its child. Never infer intent from the
+        # eventual model: an explicit request can be ignored or fall back.
+        if typ == "tool.execution_start" and not agent and data.get("toolName") == "task":
+            call_id = data.get("toolCallId")
+            raw = data.get("arguments")
+            if isinstance(call_id, str) and isinstance(raw, (dict, str)):
+                args = arguments(raw)
+                if args:
+                    dispatches[call_id] = {
+                        "dispatch_model": _label(data.get("model")),
+                        "task_model": _label(args.get("model")),
+                        "task_agent": _label(args.get("agent_type")),
+                    }
+            continue
+        if typ in ("subagent.started", "subagent.completed") and agent:
+            meta = agents.setdefault(agent, {})
+            call_id = data.get("toolCallId")
+            if typ == "subagent.started" and isinstance(call_id, str):
+                meta.update(dispatches.get(call_id, {}))
+            source = _label(data.get("modelSelectionSource"))
+            if source:
+                meta["selection_source"] = source
+            total = data.get("totalTokens")
+            if typ == "subagent.completed" and type(total) is int and total >= 0:
+                meta["host_total_tokens"] = total
+            continue
+        if typ != "tool.execution_start" or data.get("mcpServerName") != "shadowgauge":
+            continue
+        name = data.get("mcpToolName")
+        if name not in ("sg_worker", "sg_submit", "sg_choose"):
+            continue
+        args = arguments(data.get("arguments"))
+        pair = args.get("ref" if name == "sg_worker" else "pair")
+        if not isinstance(pair, str) or not re.fullmatch("[a-f0-9]{24}", pair):
+            continue
+        model = _label(data.get("model"))
+        if name == "sg_choose" and not agent:
+            judges.setdefault(pair, set()).add(model)
+        elif name != "sg_choose" and agent:
+            workers.setdefault(pair, set()).add((agent, model))
+    for pair in workers.keys() | judges.keys():
+        votes = judges.get(pair, ())
+        calls = workers.get(pair, ())
+        judge = next(iter(votes)) if len(votes) == 1 else None
+        worker, model = next(iter(calls)) if len(calls) == 1 else (None, None)
+        yield pair, judge, {"model": model, **agents.get(worker, {})}
+
+
+def enrich_pairs(root, runs, state_dir=None):
+    """Add model evidence to the current report only. Missing or ambiguous stays unknown."""
+    by_id = {
+        r["id"]: r
+        for r in runs
+        if r["mode"] == "native" and r.get("client") == "vscode" and r.get("a")
+    }
+    if not by_id:
+        return
+    since = min(r["ts"] for r in by_id.values())
+    base = Path(state_dir) if state_dir else Path.home() / ".copilot" / "session-state"
+    target = Path(root).resolve()
+    found = {}
+    for path in base.glob("*/events.jsonl"):
+        try:
+            if path.resolve() != path or path.stat().st_mtime < since:
+                continue
+            start = _first(path)
+            context = start.get("context") if isinstance(start, dict) else None
+            cwd = context.get("cwd") if isinstance(context, dict) else None
+            if (
+                not isinstance(cwd, str)
+                or Path(cwd) != target
+                or start.get("parentSessionId")
+                or start.get("isSubagent")
+            ):
+                continue
+            for pair, judge, worker in paired_models(_events(path)):
+                if pair in by_id:
+                    found[pair] = (judge, worker) if pair not in found else None
+        except (OSError, ValueError, TypeError, RecursionError, RuntimeError):
+            continue
+    for pair, evidence in found.items():
+        if evidence is None:
+            continue
+        row = by_id[pair]
+        judge, worker = evidence
+        row["a"].update(worker)
+        row["judge_model"] = judge
+        row["same_model"] = judge_match(row, "a")
+
+
+def pending_tools(root, session_hash, since, state_dir=None):
+    """Report outstanding ShadowGauge prompts, never approve them. None means no evidence."""
+    base = Path(state_dir) if state_dir else Path.home() / ".copilot" / "session-state"
+    try:
+        for path in base.glob("*/events.jsonl"):
+            if digest(path.parent.name) != session_hash or path.resolve() != path:
+                continue
+            start = _first(path)
+            if not isinstance(start, dict) or start.get("sessionId") != path.parent.name:
+                continue
+            context = start.get("context")
+            if not isinstance(context, dict) or Path(context.get("cwd", "")) != Path(root):
+                continue
+            waiting = {}
+            for kind, ts, data, agent in _events(path):
+                if ts.timestamp() < since:
+                    continue
+                if kind == "permission.requested":
+                    request = data.get("permissionRequest")
+                    if not isinstance(request, dict) or request.get("serverName") != "shadowgauge":
+                        continue
+                    tool = request.get("toolName")
+                    if isinstance(tool, str) and re.fullmatch("shadowgauge-sg_[a-z]+", tool):
+                        waiting[data["requestId"]] = (agent, tool.removeprefix("shadowgauge-"))
+                elif kind == "permission.completed":
+                    waiting.pop(data.get("requestId"), None)
+                elif kind in ("session.shutdown", "abort"):
+                    waiting = {k: v for k, v in waiting.items() if agent and v[0] != agent}
+            return sorted({tool for _, tool in waiting.values()})
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
+        return None
