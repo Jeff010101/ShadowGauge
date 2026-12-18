@@ -61,7 +61,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
         all(old.get(k) == v for k, v in cfg.items())
         and all(
             old.get(k) == cfg.get(k)
-            for k in ("worker_model", "a", "cursor_cli", "defer_validation")
+            for k in ("worker_model", "a", "cursor_cli", "defer_validation", "shadow", "unified")
         )
         and paths.keys() == old["manifest"].keys()
         and all(sha(body.encode()) == old["manifest"][p]["hash"] for p, body in paths.items())
@@ -94,7 +94,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
         and cfg.get("paired")
         and all(
             old.get(key) == cfg.get(key)
-            for key in ("client", "cursor_cli", "allow", "all_tasks", "worker_model")
+            for key in ("client", "cursor_cli", "allow", "all_tasks", "worker_model", "unified")
         )
         and all(
             old["b"].get(key) == cfg["b"].get(key)

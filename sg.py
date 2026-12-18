@@ -41,6 +41,20 @@ def parser():
     ):
         cmd = actions.add_parser(name, help="Internal MCP or prompt-hook entry point")
         cmd.add_argument("folder", type=Path)
+    unit = actions.add_parser("unit-run", help="Internal scoped parent evaluation")
+    unit.add_argument("folder", type=Path)
+    unit.add_argument("unit")
+    replay = actions.add_parser(
+        "replay", help="Rerun one retained M1 unit against the configured API"
+    )
+    replay.add_argument("client", choices=["vscode"])
+    replay.add_argument("workspace", type=Path)
+    replay.add_argument("unit", help="Full observed unit id from status")
+    worker = actions.add_parser("shadow-run", help="Internal isolated Copilot evaluation")
+    worker.add_argument("folder", type=Path)
+    worker.add_argument("session")
+    worker.add_argument("fingerprint")
+    worker.add_argument("launch", type=float)
     linked = actions.add_parser(
         "install-worktree",
         help="Install an existing M1 setup in one explicitly selected linked Git worktree.",
@@ -74,6 +88,16 @@ def parser():
                 "--paired",
                 action="store_true",
                 help="Continuous native vs API pairing, including follow-up requests.",
+            )
+            cmd.add_argument(
+                "--unified",
+                action="store_true",
+                help="Copilot native and API proposals, no wait at delivery. Includes scoped self-edits and local replay inputs.",
+            )
+            cmd.add_argument(
+                "--shadow",
+                action="store_true",
+                help="Also evaluate ordinary Copilot delegations asynchronously. Sends the delegated prompt, scoped sources and both outputs to the configured API for blind judging.",
             )
             cmd.add_argument(
                 "--pilot",
@@ -134,11 +158,11 @@ def parser():
             provider.add_argument(
                 "--exampleapi",
                 action="store_true",
-                help="Use ExampleAPI and its local ~/.config/exampleapi/key credential.",
+                help=argparse.SUPPRESS,
             )
             cmd.add_argument(
                 "--model",
-                help="Request model, defaults to exampleapi/code for --exampleapi",
+                help="Model or routing ID for the Chat Completions endpoint.",
             )
             cmd.add_argument(
                 "--worker-model",
@@ -189,7 +213,7 @@ def parser():
                 "--max-output-tokens",
                 type=_output_budget,
                 default=0,
-                help="auto requests the ExampleAPI route's output limit. 0 uses the provider default.",
+                help="Request a positive output token budget. 0 leaves it to the endpoint.",
             )
             cmd.add_argument(
                 "--verbose",
@@ -234,6 +258,15 @@ def main():
             )
         )
         return
+    if args.action == "unit-run":
+        from shadowgauge.handoff import run_unit
+
+        run_unit(args.folder, args.unit)
+        return
+    if args.action == "shadow-run":
+        from shadowgauge.shadow import run
+
+        return run(args.folder, args.session, args.fingerprint, args.launch)
     if args.action == "serve":
         from shadowgauge.core import Engine
         from shadowgauge.protocol import serve
@@ -290,6 +323,11 @@ def main():
         return run(args.data.resolve(), entry, args.codex)
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
+    if args.action == "replay":
+        from shadowgauge.handoff import run_unit
+
+        print(json.dumps(run_unit(folder, args.unit, replay=True)))
+        return
     if args.action == "install-worktree":
         from shadowgauge.integrations import install_worktree
 
@@ -299,6 +337,8 @@ def main():
     if args.action == "install":
         from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
 
+        if args.unified:
+            args.paired = args.shadow = True
         if args.limit is None:
             args.limit = 0 if args.paired else 12
         local = args.pilot in ("observe", "native")
@@ -307,7 +347,7 @@ def main():
         if local and not (args.allow or args.all_tasks):
             args.allow = ["*"]
         if not (args.allow or args.all_tasks) or not (args.exampleapi or args.url):
-            raise ValueError("Choose --allow or --all-tasks and --exampleapi or --url.")
+            raise ValueError("Choose --allow or --all-tasks and provide --url and --model.")
         if args.replace and not (args.paired or (args.pilot and args.client == "vscode")):
             raise ValueError("Migration requires --paired or VS Code --pilot.")
         if args.exampleapi and args.key_env is not None:
@@ -337,6 +377,19 @@ def main():
         }
         if args.hybrid_percent is not None and args.pilot != "compare":
             raise ValueError("--hybrid-percent requires --pilot compare.")
+        if args.shadow:
+            if not args.paired or args.client != "vscode" or args.pilot or args.baseline_url:
+                raise ValueError("--shadow requires --paired vscode with a native baseline.")
+            cfg["shadow"] = True
+            if args.unified:
+                cfg["unified"] = True
+                print(
+                    "M1: eligible delegated prompts, direct edit tasks, approved source and proposals may be sent to the selected API. Temporary local replay snapshots expire after 24 hours."
+                )
+            else:
+                print(
+                    "Background evaluation enabled. Sends ordinary delegated prompts, selected sources and anonymized proposals for independent review. No automatic adoption."
+                )
         if args.paired:
             if args.session_limit is not None or args.strategy != "inline":
                 raise ValueError("--session-limit and --strategy are Pilot settings.")
@@ -391,6 +444,10 @@ def main():
             paths = migrate(folder, entry, cfg, hook, args.dry_run)
         else:
             paths = install(folder, entry, cfg, hook, args.dry_run)
+        if args.shadow and not args.dry_run:
+            from shadowgauge.shadow_agent import warmup
+
+            print("Isolated Python checks:", warmup())
         if args.pilot:
             print("Preview only" if args.dry_run else "Installed. Start a new Copilot Agent chat.")
             print("Pilot", args.pilot, args.strategy)
@@ -443,7 +500,9 @@ def main():
             )
         else:
             print(
-                "Installed locally. Review project trust and MCP tools, then reopen the workspace."
+                "Installed locally. Review hooks and artifact tools, reload the window, then start a new Copilot chat."
+                if cfg.get("unified")
+                else "Installed locally. Review project trust and MCP tools, then reopen the workspace."
             )
         for arm in ("a", "b"):
             if arm in cfg:
@@ -452,6 +511,8 @@ def main():
                     cfg[arm]["url"],
                     "automatically on new Copilot sessions. Key source:"
                     if args.context_first
+                    else "for eligible tasks and reviews. Key source:"
+                    if args.unified
                     else "when delegated. Key source:",
                     cfg[arm].get("key_env", "~/.config/exampleapi/key"),
                 )
@@ -481,6 +542,7 @@ def main():
                 args.days,
                 since=cfg.get("since", 0) if cfg.get("paired") else 0,
                 paired_root=cfg["root"] if cfg.get("paired") else None,
+                unified=cfg.get("unified", False),
             )
         )
 

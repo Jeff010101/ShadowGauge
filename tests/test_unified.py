@@ -1,0 +1,158 @@
+import copy
+import unittest
+from typing import ClassVar
+from unittest import mock
+
+from shadowgauge.handoff import match
+from shadowgauge.shadow_agent import step
+
+
+class StepTests(unittest.TestCase):
+    def setUp(self):
+        self.base = {"a.py": "x = 1\n", "b.py": "y = 2\n", "new.py": None, "test_a.py": None}
+        self.frozen = copy.deepcopy(self.base)
+        self.state = {}
+
+    def run_step(self, action, state=None, base=None):
+        return step(
+            self.base if base is None else base, self.state if state is None else state, action
+        )
+
+    def test_read_only_advice_never_delivers_edits(self):
+        files = {"a.py": "x = 2\n"}
+        for action in ("test", "finish"):
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                step(self.base, {}, {"action": action, "files": files}, task="Read-only review")
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            step(
+                self.base,
+                {"overlay": files},
+                {"action": "finish", "answer": "Advice only"},
+                task="Read-only review",
+            )
+
+    def test_read_and_search_return_none_and_record_history(self):
+        self.assertIsNone(self.run_step({"action": "read", "paths": ["a.py"]}))
+        self.assertIsNone(self.run_step({"action": "search", "query": "x"}))
+        self.assertIn("overlay", self.state)
+        self.assertEqual([h["action"] for h in self.state["history"]], ["read", "search"])
+
+    def test_test_action_uses_overlay_and_returns_feedback(self):
+        files = {"a.py": "x = 3\n", "test_a.py": "import unittest\n"}
+        with mock.patch("shadowgauge.shadow_agent.check", return_value="fail") as chk:
+            self.assertIsNone(self.run_step({"action": "test", "files": files}))
+        sent = chk.call_args[0][0]
+        self.assertEqual(sent["a.py"], "x = 3\n")
+        self.assertEqual(sent["b.py"], self.frozen["b.py"])
+        self.assertEqual(self.state["history"][-1]["result"], "fail")
+
+    def test_environments_are_isolated(self):
+        other = {}
+        with mock.patch("shadowgauge.shadow_agent.check", return_value="pass") as chk:
+            self.run_step({"action": "test", "files": {"a.py": "x = 9\n"}})
+            self.run_step({"action": "test", "files": {"b.py": "y = 9\n"}}, state=other)
+        self.assertEqual(chk.call_args[0][0]["a.py"], self.frozen["a.py"])
+        self.assertEqual(other["overlay"], {"b.py": "y = 9\n"})
+        self.assertNotIn("b.py", self.state["overlay"])
+        self.assertEqual(self.base, self.frozen)
+
+    def test_finish_returns_files_and_answer(self):
+        out = self.run_step({"action": "finish", "files": {"a.py": "x = 2\n"}, "answer": "done"})
+        self.assertEqual(out, {"files": {"a.py": "x = 2\n"}, "answer": ""})
+        self.assertEqual(self.base, self.frozen)
+
+    def test_finish_advice_with_empty_files(self):
+        out = self.run_step({"action": "finish", "files": {}, "answer": "advice"})
+        self.assertEqual(out, {"files": {}, "answer": "advice"})
+
+    def test_new_file_allowed_only_when_in_base_with_none(self):
+        out = self.run_step({"action": "finish", "files": {"new.py": "z = 1\n"}, "answer": "ok"})
+        self.assertEqual(out["files"], {"new.py": "z = 1\n"})
+        for path in ("other.py", "../a.py", "/etc/passwd", "sub/new.py"):
+            with self.assertRaises(ValueError, msg=path):
+                self.run_step({"action": "finish", "files": {path: "x"}, "answer": "a"}, state={})
+
+    def test_read_outside_scope_rejected(self):
+        for path in ("missing.py", "../a.py", "/etc/passwd"):
+            with self.assertRaises(ValueError, msg=path):
+                self.run_step({"action": "read", "paths": [path]}, state={})
+
+    def test_test_action_outside_scope_rejected_without_check(self):
+        with mock.patch("shadowgauge.shadow_agent.check") as chk, self.assertRaises(ValueError):
+            self.run_step({"action": "test", "files": {"evil.py": "x"}})
+        chk.assert_not_called()
+
+    def test_repeated_action_rejected(self):
+        action = {"action": "search", "query": "x"}
+        self.run_step(action)
+        with self.assertRaises(ValueError):
+            self.run_step(dict(action))
+
+    def test_invalid_actions_rejected(self):
+        bad = [
+            {},
+            {"action": "shell", "cmd": "ls"},
+            {"action": "read", "paths": "a.py"},
+            {"action": "read", "paths": [1]},
+            {"action": "search", "query": 5},
+            {"action": "test", "files": []},
+            {"action": "test", "files": {"a.py": 1}},
+            {"action": "finish", "files": {}, "answer": "  "},
+            {"action": "finish", "answer": 3},
+            None,
+            [],
+            "read",
+        ]
+        for action in bad:
+            with self.assertRaises(ValueError, msg=repr(action)):
+                self.run_step(action, state={})
+
+
+class MatchTests(unittest.TestCase):
+    base: ClassVar[dict] = {"f": "one\n", "g": None}
+    A: ClassVar[dict] = {"f": "two\n"}
+    B: ClassVar[dict] = {"f": "three\n", "g": "new\n"}
+
+    def run_m(self, cur, handed=("a", "b"), a=None, b=None):
+        return match(
+            self.base, self.A if a is None else a, self.B if b is None else b, cur, list(handed)
+        )
+
+    def test_a(self):
+        self.assertEqual(self.run_m({"f": "two\n", "g": None}), "a")
+
+    def test_b(self):
+        self.assertEqual(self.run_m({"f": "three\n", "g": "new\n"}), "b")
+
+    def test_crlf(self):
+        self.assertEqual(self.run_m({"f": "two\r\n", "g": None}), "a")
+
+    def test_unchanged(self):
+        self.assertEqual(self.run_m({"f": "one\r\n", "g": None}), "unchanged")
+
+    def test_unmatched(self):
+        self.assertEqual(self.run_m({"f": "zzz\n", "g": None}), "unmatched")
+
+    def test_scope_mismatch(self):
+        self.assertEqual(self.run_m({"f": "two\n"}), "unmatched")
+        self.assertEqual(self.run_m({"f": "two\n", "g": None, "h": "x"}), "unmatched")
+
+    def test_same(self):
+        self.assertEqual(
+            match(self.base, {"f": "x\n"}, {"f": "x\r\n"}, {"f": "x\n", "g": None}, ["a", "b"]),
+            "same",
+        )
+
+    def test_subset_excludes_unoffered(self):
+        self.assertEqual(self.run_m({"f": "three\n", "g": "new\n"}, handed=["a"]), "unmatched")
+        self.assertEqual(
+            match(self.base, {"f": "x\n"}, {"f": "x\n"}, {"f": "x\n", "g": None}, ["b"]), "b"
+        )
+        self.assertEqual(self.run_m({"f": "two\n", "g": None}, handed=[]), "unmatched")
+
+    def test_noop_excluded(self):
+        self.assertEqual(self.run_m({"f": "one\n", "g": None}, a={"f": "one\r\n"}), "unchanged")
+        self.assertEqual(self.run_m({"f": "three\n", "g": "new\n"}, a={"f": "one\n"}), "b")
+
+    def test_deletion(self):
+        self.assertEqual(match({"f": "x"}, {"f": None}, {}, {"f": None}, ["a", "b"]), "a")

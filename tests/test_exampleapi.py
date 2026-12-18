@@ -107,6 +107,91 @@ class ExampleAPICredentialTests(unittest.TestCase):
             self.assertEqual(request(self.service, {}), {"status": "missing_key"})
             https.assert_not_called()
 
+    def unit_reply(self, https, text):
+        # Helper, not a test. Mocked HTTP 200 response carrying the message content.
+        reply = https.return_value.getresponse.return_value
+        reply.status = 200
+        reply.read.return_value = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+
+    def test_unit_request_wire_carries_contract_system_and_contract_last_brief(self):
+        from shadowgauge.shadow_agent import CONTRACT, brief
+
+        sent = brief("task", {"a.py": "x = 1"}, {})
+        with patch("http.client.HTTPSConnection") as https:
+            self.unit_reply(https, json.dumps({"action": "finish", "files": {}, "answer": "ok"}))
+            result = request(self.service, sent)
+            data = https.return_value.request.call_args.args[2]
+        body = json.loads(data)
+        self.assertEqual(body["messages"][0]["content"], CONTRACT)
+        user = json.loads(body["messages"][1]["content"])
+        self.assertEqual(list(user)[-1], "response_contract")
+        self.assertEqual(user, sent)
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn("format_reason", result)
+
+    def test_review_prose_is_inert_and_labelled(self):
+        from shadowgauge.shadow_agent import brief
+
+        with patch("http.client.HTTPSConnection") as https:
+            for task in ("Read-only code review", "只读审查"):
+                self.unit_reply(https, "**Finding** Missing empty-input check.")
+                out = request(self.service, brief(task, {}, {}))
+                self.assertEqual(out["format_recovered"], "read_only_text")
+                self.assertEqual(out["content"]["files"], {})
+                self.assertEqual(out["content"]["action"], "finish")
+            for text in (
+                "",
+                '{"action":"finish"',
+                "```json\n{broken}\n```",
+                self.secret,
+                "--- a/main.py",
+            ):
+                self.unit_reply(https, text)
+                out = request(self.service, brief("Read-only review", {}, {}))
+                self.assertEqual(out["status"], "invalid")
+                self.assertNotIn("content", out)
+            self.unit_reply(https, "Analysis only")
+            https.return_value.getresponse.return_value.read.return_value = (
+                b'{"choices":[{"finish_reason":"length"}]}'
+            )
+            self.assertEqual(
+                request(self.service, brief("Read-only review", {}, {}))["status"], "output_limit"
+            )
+
+    def test_unit_invalid_message_content_is_classified_without_raw_output(self):
+        from shadowgauge.shadow_agent import brief
+
+        sent = brief("task", {"a.py": "x = 1"}, {})
+        cases = (
+            ("I will edit a.py now " + self.secret, "non_json"),
+            ('{"action": "finish", "files": ' + self.secret, "invalid_json"),
+            (json.dumps([{"action": "finish", "answer": self.secret}]), "wrong_type"),
+        )
+        for text, reason in cases:
+            with self.subTest(reason=reason), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, text)
+                result = request(self.service, sent)
+                self.assertEqual(result, {"status": "invalid", "format_reason": reason})
+                self.assertNotIn(self.secret, json.dumps(result))
+                self.assertNotIn("content", result)
+                https.return_value.close.assert_called_once()
+
+    def test_blind_vote_accepts_complete_structured_or_literal_answers_only(self):
+        with patch("http.client.HTTPSConnection") as https:
+            reply = https.return_value.getresponse.return_value
+            reply.status = 200
+            for text, expected in (
+                ("Y", "Y"),
+                ('```json\n{"content":"X"}\n```', "X"),
+                ("vote Y or X", None),
+                ('{"content":"Y","other":"X"}', None),
+            ):
+                reply.read.return_value = json.dumps(
+                    {"choices": [{"message": {"content": text}}]}
+                ).encode()
+                out = request(self.service, {"mode": "blind", "prompt": "job"})
+                self.assertEqual(out.get("content"), expected)
+
     def test_authenticated_request_and_redirect_refusal(self):
         with patch("http.client.HTTPSConnection") as https:
             conn = https.return_value

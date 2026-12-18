@@ -430,6 +430,33 @@ class ContinuousPairingTest(unittest.TestCase):
         shutil.copyfile(spaces["X"] / "result.json", self.root / "result.json")
         self.assertTrue(self.engine.confirm(pair)["verified"])
 
+    def test_unified_artifacts_reuse_the_isolated_render_and_confirm_flow(self):
+        self.folder = self.root.parent / "unified"
+        cfg = demo.config(self.root, self.api)
+        cfg.update(
+            client="vscode",
+            paired=True,
+            shadow=True,
+            unified=True,
+            allow=["*"],
+            all_tasks=True,
+            limit=0,
+            hook=True,
+        )
+        other = self.root.parent / "fresh"
+        other.mkdir()
+        self.root = other
+        cfg["root"] = str(other)
+        files = install(self.folder, ENTRY, cfg, True)
+        self.engine = Engine(load(self.folder), self.folder)
+        self.assertIn(".github/agents/sg-developer.agent.md", files)
+        self.assertIn(".github/agents/shadowgauge.agent.md", files)
+        self.assertIn(".vscode/mcp.json", files)
+        self.test_artifact_happy_path_copies_winner_then_confirms()
+        from shadowgauge.shadow import records
+
+        self.assertFalse(records(self.engine.store, 0))
+
     def test_choose_requires_inspect(self):
         key = self.start("art")
         pair, spaces = self.artifact_pair(key)
@@ -785,4 +812,4 @@ class ContinuousPairingTest(unittest.TestCase):
         from shadowgauge.report import generate
 
         page = generate(self.engine.store, paired_root=self.root)
-        self.assertIn("随机鼓励", page.read_text("utf8"))
+        self.assertIn("Random encouragement", page.read_text("utf8"))

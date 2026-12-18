@@ -1,102 +1,65 @@
-# M1 · Personal Evaluation
+# Reading a comparison
 
-[项目概览](../README.md) · [试用指南](../POC.md) · [相关工作](related-work.md)
+[Overview](../README.md) · [User guide](user-guide.md) · [Session experiments](context-offload.md)
 
-**目标**是在一段真实开发周期后，回答哪些子任务适合交给某个 API 或路由策略，采用它会增加多少等待和费用，以及哪些结论仍缺证据。
+Run `python -I ShadowGauge.pyz report vscode ../my-project --days 30`. Open the printed HTML file. Use `shadow.csv` beside it for unified comparisons, and `pairs.csv` for the explicit MCP workflow. Regenerating reports reads the local database. Use column names when importing CSV files. Older exports used different headers.
 
-## 持续配对
+## Follow a task
 
-M1 连续模式按客户端、工作树和会话隔离。Codex、Cursor 和 Claude Code 通过各自的项目钩子接入相同的配对流程。`trigger=prompt` 表示关联到用户请求。`trigger=session_only` 表示仅有会话证据，纳入配对统计，排除在请求覆盖率之外。
+In unified mode **A** is the native subagent and **B** is the candidate API. Each receives the same task, initial files and virtual tools. Neither worker writes to the project. The parent integrates the result. Equal visible inputs cannot rule out hidden client context or differences in how services route requests.
 
-VS Code 的首条请求可能先触发提问钩子，后触发会话启动钩子。两者只登记一条请求。后续追问在同一会话下换一条记录，主模型可为当轮多个交付物分别配对。子代理事件、工具回传和完成通知都不计作新的用户请求。Claude Code 后台任务通过 `UserPromptSubmit` 回送的完整 `<task-notification>` 保留原请求和本轮退出状态。
+| Delivery | What happened | How to count it |
+| --- | --- | --- |
+| `review` | Both proposals were ready at native delivery. The parent saw X and Y in randomized order. | A live opportunity to choose. |
+| `native` | A was usable and B was unavailable at delivery. | A fallback. A later background verdict is separate. |
+| `recover` | Only B was usable at delivery. | A recovery, with no head-to-head preference. |
+| `continue` or `stale` | Neither proposal could be offered or the initial state could no longer be verified. | Inspect the failure or scope change. |
 
-对照启动以原生子代理领取任务为准。配对请求覆盖率为“至少启动一对的请求数 / 通过初筛的请求数”。分母为零时该比例未知。它衡量可观察到的用户请求，无法反映所有潜在的子任务。只要同一请求有一对满足可比条件，就计一次有有效配对的请求。胜负和文件采纳仍以子任务为单位。
+Ordinary subagents may have additional tools. Their background evaluations, direct parent edits and replays are separate from live reviews. A background judge can assess two completed answers but cannot say what the parent would have chosen.
 
-## 评测单位
+## Separate four observations
 
-一次配对覆盖一个可独立验收的子任务，可以包含一个或多个已获授权的文件。主模型负责需求理解、设计、拆分、评审和集成。A 是开发工具的原生子代理，B 是待评测的 API。两路接收相同的任务说明、相对路径和初始文件内容，各自提交覆盖相同路径的一整组改动。主模型可以选择其中一份，综合修改，或拒绝两份。
+The parent assesses each proposal against the request before choosing. ShadowGauge maps the anonymous labels back to A and B. Look at these fields together in `shadow.csv`.
 
-全任务模式还允许问答、设计和评审等只读子任务。主模型可选取已有文件作为参考，也可以只给出问题。两路分别提交回答，报告以 `answer` 标记，记录主模型的选择并按相同规则统计胜负。无法通过文件回读验证回答是否被最终使用，因此只读任务不计入文件采纳率。
+| Column | Meaning |
+| --- | --- |
+| `Acceptable` | Which proposals independently met the requirements as submitted. Values include `a`, `b`, `both`, `neither` and `unknown`. |
+| `Quality` | Which was stronger overall. Values include `a`, `b`, `equal` and `unknown`. |
+| `Parent choice` | What the parent said it used. Values include `a`, `b`, `mix`, `tie` and `reject`. |
+| `Readback` | Whether the complete set of files matched A or B at the checkpoint. `same` means both match, `unchanged` means no change and `unmatched` means neither proposal matches. |
 
-这种比较衡量的是两条执行路径在当前开发环境中的表现。客户端可能给原生子代理附加上下文，模型、工具权限和计费方式也可能不同。若要控制请求格式和系统提示，可切换为双 API 模式。两类结果在报告中分开。
+For example, `both / equal / a / a` means both solutions were acceptable, the parent saw no material quality difference, chose Native and applied it. B was usable. A was adopted. Neither earned a quality win.
 
-### 生成产物如何进入盲评
+The parent sends a short Markdown reference in its answer. It may be visible in raw chat history. Missing or ambiguous assessments stay unknown. Older choice-only records do not acquire ratings. Read-only answers have no file adoption. Edits require one unique, complete match across the original scope after normalizing line endings. A match says nothing about later revisions or user satisfaction.
 
-各客户端的 `--paired` 支持 `kind=artifact`。评测单位仍是一个独立交付物，包含一组生成文件和可选的源码变更。主模型在 `sg_prepare` 中把产物相对路径放进 `artifacts`，把本地只读素材路径放进 `assets`。若还要交付生成器，用 `path` 或 `paths` 指定源码。否则两路各写一份临时 `render.py`。二进制输入和原有产物只在本地按字节摘要固定，发给两路的是路径、要求和选定的文本源码。
+## Compare like with like
 
-1. `sg_review` 返回 X、Y 的生成代码及各自的工作目录。主模型先审查安全性和权限，再以相同的环境与工具生成结果。目录仅隔离文件，不限制代码权限。ShadowGauge 不执行候选代码。
-2. `sg_inspect` 核对原始输入、生成代码及实际输出，返回每路是否齐备、检查方式、格式信息和可用的图片预览。文档的排版、数据的语义和其他格式的业务要求由主模型另行验收。无法公平判断时用 `alignment=unknown`。
-3. `sg_choose` 再核对已检查的结果。未生成、损坏、原样保留旧文件或缺少一路都会排除胜负。可以选用完整的一路继续工作。无法安全执行时可以直接拒绝，不计胜负。
-4. 宿主只复制被选中的产物并应用约定的源码。`sg_confirm` 回读全部文件。产物按原始字节核对，源码按原有换行规则核对。本地素材变化或任一文件不符均不记采纳。综合两份成果也不记单路采纳。
+In `status`, `shadow.handoff.ratings` counts live reviews with matching execution conditions. The `all` group includes reviews with unknown model identity. The other groups compare the parent model with both workers, including reported candidate routes.
 
-候选目录位于本地工作区配置目录下。确认、综合或拒绝后清理。未完成的任务在 24 小时过期后，下次访问存储时尝试清理。生成内容、文件路径和图片预览不进入 ShadowGauge 统计报表。宿主会收到预览，客户端自身对话和工具日志另行保留。
+- `different` means the parent differs from both workers. Start here for the primary comparison.
+- `same` means the parent matches at least one worker. Keep these observations to study usability and choice when models overlap.
+- `unknown` means available model IDs cannot establish the relationship.
 
-### 随机鼓励实验
+The CSV keeps the dispatch model in `Main model` and the model recorded on the parent's decision in `Review model`. `Model group` uses the latter when available, otherwise the dispatch model. Filter out missing review models if you need confirmed reviewer identity. `B reported models` lists distinct routes observed across calls. `Verified` flags a unique file match, including for a single delivery. Filter on `Delivery` and `Env match` before counting competitive adoption.
 
-M1 在有效任务冻结后、原生执行前独立抛一次公平硬币。对照组 `default` 沿用宿主默认选模，鼓励组 `encouraged` 在父代理的委派提示中建议优先考虑合适、成本较低的不同型号。固定型号配置和旧数据不进入该实验。新票据分组与之后 X/Y 展示顺序的随机化相互独立。票据轮换或恢复已有配对不会重新抽签。分配记录只保存时间和分组，不保留原始票据。
+Use `acceptable` to estimate how often B was usable. Divide `both + b` by `both + a + b + neither`. Report missing assessments and sample size alongside the rate. For a preference check, `choices_when_both_equal` counts choices only when both were acceptable and quality was explicitly equal. Compare groups and inspect `Shown first`, task mix, model IDs and delivery time before attributing a difference to model preference. Faster candidates have more opportunities to enter live review.
 
-当前策略 `catalog_dispatch` 在鼓励组增加一次本地 `sg_dispatch` 调用。主模型从本次原生 `task.model` 选项中自行挑选内置型号，允许保留原型号。ShadowGauge 只检查选择是否属于回报的内置候选，不预选型号。选项由主模型回报，无法保证清单完整或每个型号都能成功运行。看不到选项时可以省略选择。完整列表不写入 ShadowGauge 统计库，也不发给两路执行者。若主模型漏传已选型号，当前票据的 `preToolUse` 钩子尝试补传其选择。宿主记录可能包含补传后的参数，不能仅以显式传参断言主模型亲自填写了型号。
+`shadow.handoff.adopted` counts verified edit matches in comparable reviews. `primary_adopted` further requires a distinct parent model. `shadow.handoff.edit_checks` summarizes cross-tests for reviewed edits with matching conditions. `A tests` and `B tests` show each implementation against the available Python suites. Identical suites run once. A pass on both sides is useful evidence of functional agreement. It cannot determine overall quality. Syntax-only checks and unavailable tests count as incomplete.
 
-分别记录回报的候选数量、选型意向、实际委派参数、原生执行型号和评审型号。前两项属于主模型自报。两组均与 ExampleAPI 配对，分组和双方的任务说明不随选型结果变化。鼓励组额外的工具调用发生在两路执行之前，比较端到端耗时时应将它计入。
+Use `Full ID` to join records and `Replay source ID` to link retries. Keep failures and late results in reliability and latency totals. Token counts depend on client and service reporting. Missing usage is unknown. Running both workers adds cost. Use the [session experiment](context-offload.md) to assess savings.
 
-同一策略版本下的两组才组成同期对照。早期通用提示、具体型号建议和预设型号代理的结果只作历史参考。按策略分析已启动的任务，分配与启动总量跨版本统计。只有实际执行证据能够证明换型。主模型主动选择预设代理的历史记录不能证明它会自主选择该型号。
+## Failure labels
 
-实验首先衡量提示是否改变实际选模，再观察原生与候选的盲评、文件匹配和用时。按原始分组统计，包括鼓励后仍继承主模型、默认组主动换型的情况。执行前退出和无法核实型号时保留计数，不把未知当作继承。主模型请求的型号按父任务调用 ID 关联到子代理，实际执行型号按提交事件识别。委派时的主模型与最终评审模型分别记录。
+| Signal | Interpretation |
+| --- | --- |
+| `output_limit` or `incomplete` | The service stopped before a usable completion. Check the requested budget and service limits. |
+| `invalid` | The response could not be parsed. Inspect `A Format error` or `B Format error` for `non_json`, `invalid_json` or `wrong_type` when available. |
+| `invalid_action` | The proposed action failed validation, for example a write outside the snapshot. |
+| `read_only_text` in a recovered format column | An explicitly read-only task returned ordinary prose. Only advice was recovered. |
+| `http_…` or a timeout | Check the endpoint, credentials, availability and time budget. |
 
-主要对照仍要求评审与两路均不同。该子集的构成可能受提示影响，单独比较该子集的胜率无法测量鼓励策略的整体影响。一次会话内的决策也可能相互影响。不同型号不等于实际降低了费用。
+To retry a retained, eligible unit, replace `FULL_ID` in `python -I ShadowGauge.pyz replay vscode ../my-project FULL_ID`. This sends another request using the current installation, consumes tokens and leaves project files untouched. Inputs expire after 24 hours. Replay results do not change the original evaluation.
 
-### 执行模型和评审模型
+## Explicit pairs and artifacts
 
-原生子代理可能继承父会话的模型，也可能被指定到另一型号。使用 `--worker-model` 指定的是期望配置。查看状态或生成报告时，ShadowGauge 在同一项目的本地 Copilot 日志中，用配对 ID 对应子代理的提交事件和主模型的选择事件，并用子代理 ID 关联宿主报告的用量。缺失或冲突记为未知，不根据主模型名称推断。日志不可用时，配对和文件确认仍可正常工作。
-
-Codex、Cursor 和 Claude Code 使用本地工具完成事件核对型号。只有事件能关联到同一工作树、主会话、配对编号和对应的提交或评审角色，才记录为执行证据。Cursor CLI 的独立子会话还要用领取票据时的会话摘要核对最终提交。Claude Code 的部分版本不会在工具事件中提供型号，此时即使在测试进程的输出里看到了型号，常规统计也保留未知。主模型声明的 `worker_choice` 和调用参数保留为选择意图。没有宿主执行证据的样本仍可统计一般采纳结果，不计入要求三方型号可核实的主要对照。
-
-主要对照要求评审与两路执行模型的型号均不同。两路执行模型相互之间可以相同，评估单位仍是两条执行路径。型号匹配忽略大小写、常见厂商前缀及版本号分隔符的写法差异。只返回路由名或缺少任一型号时单列。其他样本按评审仅与 A 相同、仅与 B 相同、三方相同和无法核实分组。主模型是否选择了其中一路与该路是否独胜、是否写入分开记录。
-
-随机盲评能隐藏服务名称，无法消除风格偏好或工具环境差异。型号相同也无法证明共享历史。这里比较的是当前两条实际执行路径。宿主报告的子代理总 Token 可能含缓存，不能与父会话账单或 API 用量相加。
-
-### 例子
-
-调整按订单金额免邮的规则时，计价函数、发票入口和单元测试应在同一对候选中比较。漏交文件、路径重复或越界会使这份候选无效。若从 X 取实现、从 Y 取测试，记录为综合。只写入部分文件时整组不记采纳。报告里的文件数描述任务范围，独胜率和采纳率的分母都按配对计数。
-
-另一个例子是给批处理函数增加按输入顺序组批的能力，并兼容只能遍历一次的迭代器。主模型负责接口设计与测试，将实现交给两路执行。评审时需要核对原始要求，尤其是相等时是否开新批、零大小元素的处理、返回下标还是元素值，以及非法输入应抛出的异常。
-
-如果主模型漏写了“返回下标”，两路即使拿到完全相同的说明，仍然偏离了原需求。此时应记录 `alignment=different`，排除这次胜负比较。宿主仍能选择对项目有用的实现。
-
-## 哪些数据能比较
-
-| 检查 | 当前实现 | 证据的边界 |
-|---|---|---|
-| 起点一致 | 准备时保存源码摘要，领取时重新核对。共享输入另存 SHA-256。 | 摘要覆盖交给两路的输入，无法证明主模型没有遗漏用户条件。 |
-| 条件一致 | 主模型声明 `alignment=matched`，原生子代理声明 `context=shared_only`。 | 两项都是模型声明。额外上下文或无法确认的样本单列。 |
-| 候选齐全 | 双方都返回可用候选，主模型完成匿名评审。 | 返回可解析的文件不代表编译、测试或业务验收通过。 |
-| 真实写入 | 统一 CRLF 换行后，全部路径和内容与选定版本的整体摘要一致，且至少一个文件有变更。 | 仅证明核对时的文件状态。后续修改、回滚和用户接受度需要另外观测。 |
-
-评审的 X、Y 标签随机分配。主模型比较两份实现时看不到服务映射，仍可能通过风格推测来源。主模型也是任务的拆分者，它的偏好会影响结论。
-
-## 报告口径
-
-| 指标 | 计算方法 |
-|---|---|
-| B 独胜率 | B 被独立判胜的次数除以双路有效评审数。可比的平局、综合和拒绝也计入分母。 |
-| B 实际采纳率 | 选用 B 且回读状态为 `verified` 的次数除以所有已决策的编辑配对数。单边失败和输入不一致的已决策记录仍在分母内。 |
-| B 返回可用率 | B 状态为 `ok` 的次数除以已记录 B 结果的次数。未汇合的配对不计入这个分母。 |
-| P50、P95 | 分别统计每一路成功返回的耗时。原生 A 从领取到提交计时，包含客户端调度和工具交互。 |
-| 配对耗时差 | 仅在可比且两路耗时均为非负整数的样本中，逐对计算 B 减 A 的毫秒数，再取中位数。负值表示 B 更快。原生 A 的工具与调度耗时也包含在内。 |
-| 汇合等待 | 配对耗时减去 A 耗时，最小取零。该值不包含主模型盲评、编辑或回读。 |
-| Token 与费用 | 只汇总有用量的记录，标明覆盖数。提供费率时按输入和输出分别估算。原生子代理和主模型的完整账单通常无法从 MCP 得到。 |
-
-每次判断先看样本数和排除原因，再看比例。比如 10 对已决策的编辑样本中 8 对可比，B 独胜 3 次，另外有 1 次平局采用 B。若这 4 次都写入并通过核对，其余均未采用 B，则独胜率为 3/8，实际采纳率为 4/10。
-
-在 Codex 启用提示钩子时，报告会显示被规则判为适合委派的提示和成功关联的配对。这个比例依赖分类规则以及主模型是否传回机会编号。VS Code 会话启动数与 Cursor 工具调用数都不能代替开发需求总数。
-
-## M1 剩余验证
-
-- **接入与覆盖。** Cursor 桌面端已在新 Agent 对话验证普通请求自动委派、三文件盲评和整组写入。既有对话曾沿用旧范围，需继续观察规则刷新和未触发情况。分客户端记录首次配置、日常确认、未触发和失败恢复。
-- **质量与偏差。** 用独立测试核对同一任务下的多种正确解、缺陷解和无改动解。用同服务 A/A 对照估计评审和路由的波动。
-- **日常成本。** 对比启用和关闭配对时的开发耗时。分开记录额外 API 用量、主模型评审开销和工具等待，标明不可测部分。
-- **周期复核。** 在得到授权的项目上积累真实任务，按任务类别和服务分组，复核至少一对采用结果和一次被排除的样本。现有合成样例只支持流程验证。
-
-## 后续研究
-
-最初讨论的纯后台回放适合研究“如果换一种服务，整段工作会怎样”。它需要重建包含未提交改动的项目起点、隔离工具和凭据、重跑基线，并独立执行验收。当前原型在主模型继续工作前汇合候选，评审结果可以影响实际交付。两种实验的耗时和采纳指标应分别解释。
+For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirmation. Keep unverified edits separate. For generated files, the parent reviews generator code, renders both proposals only when safe and authorized, inspects the actual outputs and confirms the chosen files. A generator that looks plausible is insufficient evidence of a successful render.

@@ -75,14 +75,14 @@ class AllTasks(unittest.TestCase):
         file.write_text(choice["content"])
         self.assertTrue(self.e.confirm(pair)["verified"])
         report = generate(self.e.store).read_text(encoding="utf8")
-        self.assertIn("1 / 1 份已决策的编辑", report)
-        self.assertIn("2 / 2 份双路有效评审", report)
+        self.assertIn("1 / 1 decided edits", report)
+        self.assertIn("2 / 2 valid dual-arm reviews", report)
         self.assertNotIn("route answer", report)
         with (self.db / "pairs.csv").open(encoding="utf-8-sig") as csvfile:
-            rows = {r["类型"]: r for r in csv.DictReader(csvfile)}
-        self.assertEqual(rows["answer"]["选择"], "B")
-        self.assertEqual(rows["answer"]["文件状态"], "decided")
-        self.assertEqual(rows["edit"]["文件状态"], "verified")
+            rows = {r["Type"]: r for r in csv.DictReader(csvfile)}
+        self.assertEqual(rows["answer"]["Choice"], "B")
+        self.assertEqual(rows["answer"]["File status"], "decided")
+        self.assertEqual(rows["edit"]["File status"], "verified")
 
     def test_read_only_context_is_frozen_across_retry_and_review(self):
         doc = self.ws / "design.md"

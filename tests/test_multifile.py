@@ -118,11 +118,11 @@ class GroupFlow(unittest.TestCase):
         self.assertEqual(measure(rows)[3]["b"], 1)
         report = generate(self.e.store).read_text(encoding="utf-8")
         delta = rows[0]["b"]["ms"] - rows[0]["a"]["ms"]
-        self.assertIn("1 对耗时完整的可比样本", report)
-        self.assertIn(f"中位数为 {delta:+,} ms", report)
+        self.assertIn("Comparable pairs with complete timing: 1", report)
+        self.assertIn(f"is {delta:+,} ms", report)
         with (self.db / "pairs.csv").open(encoding="utf-8-sig") as f:
             [row] = csv.DictReader(f)
-        self.assertEqual(row["文件数"], "3")
+        self.assertEqual(row["Files"], "3")
         self.assertNotIn("scale.py", str(row))
 
     def test_scope_and_aggregate_budget_before_any_call(self):

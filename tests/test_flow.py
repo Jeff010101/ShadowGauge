@@ -234,7 +234,7 @@ class Flow(unittest.TestCase):
         self.assertNotIn("<script>", report)
         self.assertNotIn("clamp", report)
         self.assertNotIn("scale.py", report)
-        self.assertIn("本地模拟数据", report)
+        self.assertIn("Local simulated data", report)
 
     def test_installer_round_trip(self):
         files = {

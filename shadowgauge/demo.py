@@ -373,7 +373,7 @@ def offline(project, folder, server):
     for prompt in [
         "Explain this function",
         "Fix a typo",
-        "只讨论接口设计",
+        "Discuss only the interface design",
         "Implement a feature using the existing API",
     ]:
         nudge(folder, {"hook_event_name": "UserPromptSubmit", "prompt": prompt})

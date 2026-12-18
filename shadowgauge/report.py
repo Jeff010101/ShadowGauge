@@ -60,37 +60,41 @@ def section(rows, mode):
     speed = paired_latency(rows)
     median = speed["median_delta_ms"]
     if median is None:
-        latency = "暂无耗时完整的可比样本。"
+        latency = "No comparable samples with complete timing yet."
     else:
         latency = (
-            f"在 {speed['count']} 对耗时完整的可比样本中，A 更快 {speed['a_faster']} 次，"
-            f"B 更快 {speed['b_faster']} 次，耗时相同 {speed['ties']} 次。"
-            f"逐对耗时差（B − A）的中位数为 {median:+,} ms。负值表示 B 更快。"
+            f"Comparable pairs with complete timing: {speed['count']}. A was faster {speed['a_faster']} times, "
+            f"B was faster {speed['b_faster']} times, and timing tied {speed['ties']} times. "
+            f"The median per-pair time difference (B − A) is {median:+,} ms. A negative value means B is faster."
         )
-    a = "原生子智能体" if mode == "native" else "基线 API"
+    a = "Native subagent" if mode == "native" else "Baseline API"
     extra = [max(0, r["elapsed_ms"] - r["a"]["ms"]) for r in rows if "a" in r]
     good = sum(r.get("b", {}).get("status") == "ok" for r in rows)
     completed = sum("b" in r for r in rows)
     tiles = (
-        card("候选独胜率", pct(counts["b"], n), f"{counts['b']} / {n} 份双路有效评审")
-        + card(
-            "候选实际采纳率",
-            pct(applied["b"], edits),
-            f"{applied['b']} / {edits} 份已决策的编辑 · 文件匹配",
+        card(
+            "Sole wins for the API",
+            pct(counts["b"], n),
+            f"{counts['b']} / {n} valid dual-arm reviews",
         )
-        + card("候选返回可用率", pct(good, completed), f"{good} / {completed} 次已记录调用")
         + card(
-            "原生提交后等待 P50" if mode == "native" else "相对 A 的等待 P50",
+            "Candidate adoption rate",
+            pct(applied["b"], edits),
+            f"{applied['b']} / {edits} decided edits · file match",
+        )
+        + card("Usable API responses", pct(good, completed), f"{good} / {completed} recorded calls")
+        + card(
+            "Native post-submit wait P50" if mode == "native" else "Wait P50 vs A",
             ms(extra, 0.5),
-            "仅含两路汇合时间，未含主模型评审",
+            "Covers only the two-arm join time, excludes main-model review",
         )
     )
     labels = {
-        "a": "A 独胜",
-        "b": "B 独胜",
-        "tie": "平局",
-        "combined": "综合",
-        "reject": "均拒绝",
+        "a": "A wins",
+        "b": "B wins",
+        "tie": "Tie",
+        "combined": "Combined",
+        "reject": "Both rejected",
     }
     bar = "".join(
         f'<span class="{k}" style="width:{100 * counts[k] / max(1, n):.3f}%"></span>'
@@ -100,7 +104,7 @@ def section(rows, mode):
         f'<span><i class="{k}"></i>{v} <b>{counts[k]}</b></span>' for k, v in labels.items()
     )
     arms = []
-    for arm, title in (("a", a), ("b", "候选 API")):
+    for arm, title in (("a", a), ("b", "Candidate API")):
         ws = [r[arm] for r in rows if arm in r]
         ok = [w["ms"] for w in ws if w["status"] == "ok"]
         usage = usage_summary(ws)
@@ -113,20 +117,20 @@ def section(rows, mode):
                 len(ws) - len(ok),
                 ms(ok, 0.5),
                 ms(ok, 0.95),
-                f"{tokens:,}  ({reported}/{len(ws)})" if reported else "未提供",
-                f"{sum(cost):.6f}  ({len(cost)}/{len(ws)})" if cost else "未提供",
+                f"{tokens:,}  ({reported}/{len(ws)})" if reported else "Not provided",
+                f"{sum(cost):.6f}  ({len(cost)}/{len(ws)})" if cost else "Not provided",
                 applied[arm],
             ]
         )
     arm_table = table(
         [
-            "执行端",
-            "不可用",
+            "Executor",
+            "Unavailable",
             "P50",
             "P95",
-            "已知 Token（覆盖）",
-            "估算 USD（覆盖）",
-            "文件匹配",
+            "Known tokens (coverage)",
+            "Est. USD (coverage)",
+            "File match",
         ],
         arms,
     )
@@ -144,26 +148,26 @@ def section(rows, mode):
         breakdown.append([kind, base, model, len(group), both, ctr["a"], ctr["b"], *adoption])
     detail = table(
         [
-            "类别",
-            "基线 A",
-            "请求策略 B",
-            "启动",
-            "双路有效",
-            "A 独胜",
-            "B 独胜",
-            "B 匹配",
-            "B 采纳率",
+            "Category",
+            "Baseline A",
+            "Requested policy B",
+            "Started",
+            "Valid pairs",
+            "A wins",
+            "B wins",
+            "B match",
+            "B adoption",
         ],
         breakdown,
     )
-    return f"""<h2>{a} <em>×</em> 候选 API</h2>
+    return f"""<h2>{a} <em>×</em> Candidate API</h2>
     <div class="cards">{tiles}</div>
-    <section><h3>匿名评审分布 <small>{n} 对可比 · {judged - n} 对已决策但未计入胜率</small></h3>
+    <section><h3>Blind review distribution <small>{n} comparable pairs · {judged - n} decided but not included in win rate</small></h3>
     <div class="bar">{bar}</div><div class="legend">{legend}</div>{arm_table}
     <p>{latency}</p>
-    <p>缺少输入一致性证据、收到额外要求或单边失败的配对仍保留实际采纳记录。平局可指定实际采用的一份。综合方案不给任一方单独记采纳。</p></section>
-    <section><h3>按任务与候选策略拆分</h3>{detail}
-    <p>其中 {sum(r["kind"] != "answer" and r.get("file_count", 1) > 1 for r in rows)} 对涉及多个文件的编辑。整组只计一次，全部文件匹配且至少一个文件有改动才记采纳。只读任务（answer）记录评审和选择，不计入文件采纳率。</p></section>"""
+    <p>Pairs with missing input consistency evidence, extra requirements received, or one-sided failure still keep adoption records. A tie may designate the copy actually used. A combined solution does not record adoption for either side alone.</p></section>
+    <section><h3>Breakdown by task and candidate policy</h3>{detail}
+    <p>Of these, {sum(r["kind"] != "answer" and r.get("file_count", 1) > 1 for r in rows)} pairs involve edits to multiple files. The whole group counts once, and adoption is recorded only when all files match and at least one file changed. Read-only tasks (answer) record review and choice, and are not counted in the file adoption rate.</p></section>"""
 
 
 CSS = """
@@ -183,11 +187,11 @@ summary{cursor:pointer;font-weight:600}details[open] summary{margin-bottom:14px}
 
 
 JUDGE_GROUPS = {
-    "neither": "评审与两路均不同",
-    "native_only": "评审仅与 A 相同",
-    "candidate_only": "评审仅与 B 相同",
-    "both": "三方同型号",
-    "unknown": "型号证据不足",
+    "neither": "Reviewer differs from both arms",
+    "native_only": "Reviewer matches A only",
+    "candidate_only": "Reviewer matches B only",
+    "both": "All three same model",
+    "unknown": "Insufficient model evidence",
 }
 
 
@@ -197,9 +201,9 @@ def judge_section(rows, summary):
     primary = groups["neither"]
     n = primary["valid"]
     headline = (
-        f"有效 {n} 对，选择 A {primary['selected']['a']} 次，选择 B {primary['selected']['b']} 次。"
+        f"{n} valid pairs, A chosen {primary['selected']['a']} times, B chosen {primary['selected']['b']} times. "
         if n
-        else "暂无符合条件的配对。暂时无法比较选择率。"
+        else "No eligible pairs yet. Choice rate cannot be compared for now."
     )
 
     def outcomes(stats):
@@ -216,19 +220,19 @@ def judge_section(rows, summary):
         ]
 
     cols = [
-        "有效",
-        "A 独胜",
-        "B 独胜",
-        "平局",
-        "综合",
-        "均拒绝",
-        "选择 A",
-        "选择 B",
-        "A 写入",
-        "B 写入",
+        "Valid",
+        "A wins",
+        "B wins",
+        "Tie",
+        "Combined",
+        "Both rejected",
+        "Chose A",
+        "Chose B",
+        "A writes",
+        "B writes",
     ]
     group_table = table(
-        ["评审与执行型号", *cols],
+        ["Reviewer and executor model", *cols],
         [[label, *outcomes(groups[key])] for key, label in JUDGE_GROUPS.items()],
     )
     buckets = {}
@@ -245,20 +249,20 @@ def judge_section(rows, summary):
         )
         buckets.setdefault(fields, []).append(row)
     detail = table(
-        ["任务", "候选策略", "原生 A", "候选 B", "评审", "分组", *cols],
+        ["Task", "Candidate strategy", "Native (A)", "API (B)", "Judge", "Group", *cols],
         [[*key, *outcomes(choice_summary(group))] for key, group in sorted(buckets.items())],
     )
-    return f"""<section><h3>主要对照 · 评审与两路执行型号均不同</h3>
-    <p>{headline} A 为客户端原生子代理，B 为候选 API。只计入三方型号可核实的有效盲评。</p>
+    return f"""<section><h3>Primary comparison · Judge model differs from both execution models</h3>
+    <p>{headline} A is the client-native subagent and B is the candidate API. Only valid blind reviews with verifiable models for all three parties are counted.</p>
     {group_table}
-    <p>各组选择率以本组全部有效盲评为分母。平局后选用计入选择，独胜另计。综合和均拒绝不归到任一路。写入只计文件回读匹配。</p>
-    <details><summary>按任务、执行模型与评审模型查看</summary>{detail}</details>
-    <p>以宿主事件和服务返回的型号为准。型号不同仍可能属于同一系列。任务难度和候选质量也会影响选择率，单凭分组差异无法确认偏好。</p></section>"""
+    <p>Choice rates use all valid blind reviews in each group as the denominator. A pick after a tie counts as a choice, and sole wins are counted separately. Merged and both-rejected outcomes are not assigned to either side. Only writes verified by file readback count.</p>
+    <details><summary>View by task, execution model, and judge model</summary>{detail}</details>
+    <p>Models are based on host events and service responses. Different models may still belong to the same family. Task difficulty and candidate quality also affect choice rates, so group differences alone cannot confirm a preference.</p></section>"""
 
 
 def experiment_section(groups):
     def distribution(counts):
-        return "、".join(f"{model} × {n}" for model, n in sorted(counts.items())) or "—"
+        return ", ".join(f"{model} × {n}" for model, n in sorted(counts.items())) or "—"
 
     def summary(label, g):
         seen = g["models_observed"]
@@ -282,20 +286,20 @@ def experiment_section(groups):
         ]
 
     head = [
-        "分组",
-        "已启动",
-        "委派参数含型号",
-        "实际换型",
-        "B 返回可用",
-        "有效",
-        "主要对照",
-        "选择 A",
-        "选择 B",
-        "A 写入",
-        "B 写入",
+        "Group",
+        "Started",
+        "Delegation args include model",
+        "Model switched",
+        "B returned usable",
+        "Valid",
+        "Primary",
+        "Choice A",
+        "Choice B",
+        "A writes",
+        "B writes",
     ]
     current, models, history, totals = [], [], [], []
-    for name, label in (("default", "默认选择"), ("encouraged", "鼓励换型")):
+    for name, label in (("default", "Default choice"), ("encouraged", "Encouraged switch")):
         group = groups[name]
         totals.append([label, group["assigned"], group["started"]])
         for policy, g in group["by_policy"].items():
@@ -320,36 +324,356 @@ def experiment_section(groups):
         table(head, current)
         + table(
             [
-                "分组",
-                "回报列表",
-                "主模型选型",
-                "委派参数型号",
-                "原生实际执行型号",
-                "选型与执行一致",
+                "Group",
+                "Report list",
+                "Main model choice",
+                "Delegation arg model",
+                "Native actual model",
+                "Choice matches run",
             ],
             models,
         )
         if current
-        else "<p>暂无自主选模样本。</p>"
+        else "<p>No self-selected model samples yet.</p>"
     )
     earlier = (
-        "<details><summary>历史选模策略（单独统计）</summary>"
-        + table(["策略版本", *head], history)
+        "<details><summary>Past model-selection policies (counted separately)</summary>"
+        + table(["Policy version", *head], history)
         + "</details>"
         if history
         else ""
     )
-    counts = table(["分组", "已分配", "已启动"], totals)
-    return f"""<section><h3>随机鼓励 · 自主选模</h3>{body}
-    <p>仅统计 {WORKER_POLICY}。每个子任务有 50% 概率提醒主模型查看当前 task.model 候选项并自主选型。两组均与 B 对照。
-    委派参数取自宿主日志，可能早于钩子补传。选型与执行一致率只统计主模型选择和实际型号均可核实的任务。
-    实际换型要求同时识别委派主模型和执行型号。未知型号不计入型号分布。
-    选择率按组内有效盲评计算，主要对照另要求评审与两路型号均不同。</p>
-    {earlier}<details><summary>全部策略的任务分配与启动</summary>{counts}
-    <p>分配后未启动的任务可能还在等待领取或授权。固定执行型号不参加随机分组。</p></details></section>"""
+    counts = table(["Group", "Assigned", "Started"], totals)
+    return f"""<section><h3>Random encouragement · Self-selected model</h3>{body}
+    <p>Counts only {WORKER_POLICY}. Each subtask has a 50% chance of prompting the main model to check the current task.model candidates and choose a model itself. Both groups are compared with B.
+    Delegation args come from host logs and may precede the hook backfill. The choice-run match rate counts only tasks where both the main model choice and the actual model are verifiable.
+    A model switch requires identifying both the delegating main model and the execution model. Unknown models are excluded from the model distribution.
+    Choice rate is computed over valid blind reviews within each group. The primary comparison also requires the judge and both execution models to differ.</p>
+    {earlier}<details><summary>Task assignment and starts for all policies</summary>{counts}
+    <p>Tasks not started after assignment may still be waiting to be claimed or authorized. Fixed execution models do not take part in random grouping.</p></details></section>"""
 
 
-def generate(store, days=30, *, since=0, paired_root=None):
+def _csv(path, head, lines):
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(head)
+        for row in lines:
+            writer.writerow(
+                [
+                    "'" + v
+                    if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                    else v
+                    for v in row
+                ]
+            )
+
+
+def _quality_table(h):
+    checks = h["edit_checks"]
+    rows = []
+    for key, title in [
+        ("all", "All"),
+        ("same", "Parent matches a worker"),
+        ("different", "Parent differs from both"),
+        ("unknown", "Model unknown"),
+    ]:
+        group = h["ratings"][key]
+        choices = group["choices_when_both_equal"]
+        rows.append(
+            [
+                title,
+                group["reviews"],
+                *[group["acceptable"].get(k, 0) for k in ("both", "a", "b", "neither", "unknown")],
+                group["quality"].get("equal", 0),
+                sum(choices.values()),
+                choices.get("a", 0),
+                choices.get("b", 0),
+            ]
+        )
+    return (
+        "<h3>Did both proposals meet the requirements?</h3>"
+        + table(
+            [
+                "Model group",
+                "Comparable reviews",
+                "Both acceptable",
+                "A only",
+                "B only",
+                "Neither",
+                "Unrated",
+                "Equal quality",
+                "Both acceptable and equal",
+                "Chose A in this subset",
+                "Chose B in this subset",
+            ],
+            rows,
+        )
+        + "<p>The parent can rate both proposals equally and still choose one. Missing ratings stay unknown. "
+        "A is the native worker and B is the candidate API.</p>"
+        + f"<p>Python cross-checks on comparable live edits: both passed {checks['pass']}, "
+        f"at least one failed {checks['fail']}, incomplete {checks['incomplete']}. "
+        "Passing the same tests alone does not establish equal quality.</p>"
+    )
+
+
+def shadow_section(summary, rows, folder):
+    from .shadow_review import parent_overlap
+
+    dash = "—"
+
+    def v(x):
+        return dash if x is None or x == "" else x
+
+    cov = summary.get("coverage")
+    stats = [
+        [
+            v(summary.get("observed")),
+            v(summary.get("started")),
+            v(summary.get("completed")),
+            v(summary.get("judged")),
+            v(summary.get("primary")),
+            dash if cov is None else f"{cov:.0%}",
+        ]
+    ]
+    verdicts = {"a": "A", "b": "B", "tie": "Tie", "neither": "Neither"}
+    keys = (
+        "status",
+        "ms",
+        "host_total_tokens",
+        "input",
+        "output",
+        "model",
+        "format_reason",
+        "format_recovered",
+    )
+
+    def arm(w):
+        w = w or {}
+        return [v(w.get(k)) for k in keys]
+
+    lines = []
+    for r in rows:
+        t = r.get("tests") or {}
+        lines.append(
+            [
+                stamp(r["ts"]),
+                v(r.get("id", "")[:12]),
+                v(r.get("source", "background")),
+                v(r.get("stage")),
+                v(r.get("handoff")),
+                v(r.get("presented_first")),
+                v(r.get("acceptable")),
+                v(r.get("quality")),
+                v(r.get("parent_vote")),
+                v(r.get("selected")),
+                v(r.get("parity")),
+                v(r.get("lead_ms")),
+                v(r.get("delivery_ms")),
+                v(r.get("parent_model")),
+                v(r.get("worker_strategy")),
+                v(r.get("worker_choice")),
+                *arm(r.get("a")),
+                *arm(r.get("b")),
+                v(r.get("judge_model")),
+                v(r.get("judge_status")),
+                v(r.get("judge_input")),
+                v(r.get("judge_output")),
+                v(r.get("comparable")),
+                v(r.get("native_used_shell")),
+                v(r.get("scope_verified")),
+                verdicts.get(r.get("verdict"), dash),
+                v(t.get("a")),
+                v(t.get("b")),
+                v(r.get("reason")),
+            ]
+        )
+    cols = [
+        "Status",
+        "Duration ms",
+        "Host total tokens",
+        "Input",
+        "Output",
+        "Model",
+        "Format error",
+        "Recovered format",
+    ]
+    head = [
+        "Time",
+        "ID",
+        "Source",
+        "Stage",
+        "Delivery",
+        "Shown first",
+        "Acceptable",
+        "Quality",
+        "Parent choice",
+        "Readback",
+        "Env match",
+        "B lead ms",
+        "Handoff ms",
+        "Main model",
+        "Selection policy",
+        "Requested model",
+    ]
+    head += ["A " + c for c in cols] + ["B " + c for c in cols]
+    head += [
+        "Judge model",
+        "Judge status",
+        "Judge input",
+        "Judge output",
+        "No known extra input",
+        "Native used terminal",
+        "Terminal readback match",
+        "Judge verdict",
+        "A tests",
+        "B tests",
+        "Reason",
+    ]
+    # Keep analysis fields in the export without making the HTML table wider.
+    extra = [
+        "Full ID",
+        "Replay source ID",
+        "Review model",
+        "Model group",
+        "Verified",
+        "B reported models",
+        "B calls",
+        "B estimated USD",
+    ]
+    exported = []
+    for line, row in zip(lines, rows):
+        candidate = row.get("b") or {}
+        exported.append(
+            line
+            + [
+                v(row.get("id")),
+                v(row.get("reference_id")),
+                v(row.get("review_model")),
+                parent_overlap(row) if row.get("handoff") == "review" else dash,
+                v(row.get("verified")),
+                v(", ".join(candidate.get("models") or [])),
+                v(candidate.get("calls")),
+                v(candidate.get("estimated_usd")),
+            ]
+        )
+    _csv(folder / "shadow.csv", head + extra, exported)
+    primary = summary["primary_verdicts"]
+    checked = summary["cross_tests"]
+    votes = table(
+        ["Samples", "Native (A)", "API (B)", "Tie", "Neither"],
+        [
+            [label, *[dist.get(k, 0) for k in verdicts]]
+            for label, dist in (
+                ("All background reviews", summary["verdicts"]),
+                ("Primary comparison", primary),
+            )
+        ],
+    )
+    top = table(["Observed", "Started", "Completed", "Reviewed", "Primary", "Coverage"], stats)
+    h = summary["handoff"]
+    detail = ""
+    if (
+        h["delegated"]
+        or summary["parent"]["attempts"]
+        or summary["replay"]["attempts"]
+        or summary["passive"]["attempts"]
+    ):
+        detail = (
+            "<h3>Live comparisons</h3>"
+            + table(
+                [
+                    "B ready at handoff",
+                    "Environment matched",
+                    "Dual delivery",
+                    "Native-only delivery",
+                    "Native adopted",
+                    "API adopted",
+                    "Unattributed",
+                    "API fallback adoption",
+                    "Median handoff ms",
+                ],
+                [
+                    [
+                        f"{h['ready']}/{h['decisions']}",
+                        f"{h['parity']}/{h['delegated']}",
+                        h["reviews"],
+                        h["paths"].get("native", 0),
+                        h["adopted"]["a"],
+                        h["adopted"]["b"],
+                        h["unattributed"],
+                        h["recovered"],
+                        v(h["delivery_ms_median"]),
+                    ]
+                ],
+            )
+            + (
+                f"<p>Adoption requires comparable inputs, both proposals and a unique match across the entire edit. "
+                f"When the parent differed from both workers, {h['primary_adopted']['a']} native and {h['primary_adopted']['b']} API edits matched. "
+                f"Of {h['late_judged']} late comparisons, the background judge preferred the API in {h['late_b_preferred']}. "
+                "Handoff time excludes startup and the parent’s review. A positive B lead means the API finished first.</p>"
+            )
+            + _quality_table(h)
+            + table(
+                [
+                    "Read-only decisions",
+                    "Native",
+                    "API",
+                    "Combined",
+                    "Tie",
+                    "Rejected",
+                    "Unconfirmed",
+                ],
+                [
+                    [
+                        label,
+                        *[h[key].get(k, 0) for k in ("a", "b", "mix", "tie", "reject")],
+                        h[key].get("unknown", 0) if key == "answer_votes" else "—",
+                    ]
+                    for key, label in (
+                        ("answer_votes", "All read-only reviews"),
+                        ("primary_answer_votes", "Distinct parent, matched inputs"),
+                    )
+                ],
+            )
+            + table(
+                [
+                    "Other evaluations",
+                    "Attempts",
+                    "A better",
+                    "B better",
+                    "Tie",
+                    "Neither chosen",
+                    "API tokens",
+                    "Review tokens",
+                ],
+                [
+                    [
+                        name,
+                        summary[k]["attempts"],
+                        *[summary[k]["verdicts"].get(vote, 0) for vote in verdicts],
+                        v(summary[k]["by_arm"]["total_tokens"]),
+                        summary[k]["judge_tokens"],
+                    ]
+                    for k, name in (
+                        ("passive", "Regular subagent with host tools"),
+                        ("parent", "Direct parent edit"),
+                        ("replay", "Replay"),
+                    )
+                ],
+            )
+        )
+    return (
+        f"<section>{detail}<h3>Background evaluation</h3>{top}{votes}"
+        f"<p>Dispatched without tracking records: {summary['unmatched']} items. Launch coverage is computed over observed Native delegations. "
+        "The primary comparison requires the judge to differ from both path models, with no extra reads observed. Host total tokens and API usage are measured differently. "
+        "Cross tests list Native and candidate test set results in order, and an identical test set runs only once.</p>"
+        f"<p>Both paths passed in {checked['pass']} items, and at least one check failed in {checked['fail']} items, "
+        f"with incomplete checks in {checked['incomplete']} items. Unscored and blind review results are recorded separately. Review used {summary['judge_tokens']:,} reported tokens.</p>"
+        f"<details open><summary>Item records {len(rows)}</summary>{table(head, lines)}</details></section>"
+    )
+
+
+def generate(store, days=30, *, since=0, paired_root=None, unified=False):
     if days < 1:
         raise ValueError("days must be positive.")
     rows, nudges = store.metrics()
@@ -366,18 +690,22 @@ def generate(store, days=30, *, since=0, paired_root=None):
         rows, nudges, assignments=store.assignments(cutoff) if paired_root else None, since=cutoff
     )
     linked = summary["requests_with_pairs"]
-    mark = "<mark>本地模拟数据 · 仅验证流程</mark>" if any(r["fixture"] for r in rows) else ""
+    mark = (
+        "<mark>Local simulated data · flow validation only</mark>"
+        if any(r["fixture"] for r in rows)
+        else ""
+    )
     note = (
-        f"本地观察 {len(nudges)} 条请求，规则初筛通过 {len(eligible)} 条。"
-        f"其中 {linked} 条启动过配对（{pct(linked, len(eligible))}），"
-        f"{summary['requests_with_valid_pairs']} 条产生有效对照。"
-        f"共启动 {len(rows)} 对，完成 {summary['blind_decisions']} 次评审，"
-        f"有效 {summary['valid_pairs']} 对。每条请求可产生多对，无法据此推算全部子任务的覆盖率。"
+        f"Observed {len(nudges)} local requests, and {len(eligible)} passed rule screening. "
+        f"Of these, {linked} launched pairs ({pct(linked, len(eligible))}), "
+        f"and {summary['requests_with_valid_pairs']} produced valid comparisons. "
+        f"Launched {len(rows)} pairs in total, completed {summary['blind_decisions']} reviews, "
+        f"with {summary['valid_pairs']} valid pairs. One request can yield multiple pairs, so coverage of all subtasks cannot be inferred from this."
         if nudges
-        else "本次没有提示钩子记录，无法推算适合委派的任务总数。"
+        else "No prompt hook records this time, so the total number of delegable tasks cannot be estimated."
     )
     if summary["session_only_pairs"]:
-        note += f" 其中 {summary['session_only_pairs']} 对仅有会话标识，计入配对结果，未计入请求覆盖率。"
+        note += f" Of these, {summary['session_only_pairs']} pairs have only a session ID and are counted in pairing results but not in request coverage."
     content = "".join(
         section([r for r in rows if r["mode"] == mode], mode)
         for mode in sorted({r["mode"] for r in rows})
@@ -385,81 +713,81 @@ def generate(store, days=30, *, since=0, paired_root=None):
     if paired_root:
         skipped = summary["skipped_requests"]
         note += (
-            f" 明确或可能禁止外发 {skipped.get('opt_out', 0)} 条，疑似敏感 {skipped.get('sensitive', 0)} 条。"
-            f"通过初筛但尚未启动对照 {len(eligible) - linked} 条。"
+            f" Explicitly or possibly opted out of external sending: {skipped.get('opt_out', 0)}. Suspected sensitive: {skipped.get('sensitive', 0)}. "
+            f"Passed screening but no comparison launched yet: {len(eligible) - linked}."
         )
         stats = summary["artifacts"]
         content = (
             judge_section(rows, summary)
             + experiment_section(summary["worker_experiment"])
-            + "<h2>全部配对 · 含同型号和型号未知</h2>"
+            + "<h2>Online pairs · including same-model and unknown-model</h2>"
             + content
         )
-        content += f"""<section><p>子代理总用量可能包含缓存，不并入 API 账单。</p>
-        <h2>生成产物</h2><p>启动 {stats["started"]} 对，检查 {stats["inspected"]} 对，有效比较 {stats["valid"]} 对，整组写入匹配 {stats["verified"]} 对。文件匹配不代表视觉或业务验收通过。</p></section>"""
+        content += f"""<section><p>Total subagent usage may include cache and is not merged into the API bill.</p>
+        <h2>Generated artifacts</h2><p>Launched {stats["started"]} pairs, inspected {stats["inspected"]} pairs, {stats["valid"]} valid comparisons, and whole-set write matches for {stats["verified"]} pairs. A file match does not mean visual or business acceptance passed.</p></section>"""
     head = [
-        "时间",
-        "配对 ID",
-        "模式",
-        "类型",
-        "A 状态",
-        "B 状态",
-        "决策",
-        "选择",
-        "文件状态",
+        "Time",
+        "Pair ID",
+        "Mode",
+        "Type",
+        "A status",
+        "B status",
+        "Decision",
+        "Choice",
+        "File status",
         "A ms",
         "B ms",
-        "A Token",
-        "B Token",
-        "评审 ms",
-        "请求 A",
-        "请求 B",
-        "服务报告 A",
-        "服务报告 B",
-        "A 输入",
-        "A 输出",
-        "B 输入",
-        "B 输出",
-        "A 估算 USD",
-        "B 估算 USD",
-        "配对耗时 ms",
-        "计入胜率",
-        "排除原因",
-        "任务字节",
-        "源码字节",
-        "共享输入 SHA256",
-        "子代理上下文",
-        "主模型核对",
-        "文件数",
-        "评审模型",
-        "A 模型来源",
-        "A 与评审同型号",
-        "A 子代理总 Token（宿主）",
-        "产物数",
-        "A 产物齐备",
-        "B 产物齐备",
-        "产物写入匹配",
-        "B 与评审同型号",
-        "评审分组",
-        "计入主要对照",
-        "原生选模分组",
-        "委派时主模型",
-        "委派时指定型号",
-        "选模策略版本",
-        "委派子代理",
-        "主模型回报可选数量",
-        "主模型选型",
-        "B 请求输出上限",
-        "B 输出上限来源",
-        "客户端",
-        "触发来源",
-        "回读结果",
+        "A tokens",
+        "B tokens",
+        "Judge ms",
+        "Request A",
+        "Request B",
+        "Service report A",
+        "Service report B",
+        "A input",
+        "A output",
+        "B input",
+        "B output",
+        "A est USD",
+        "B est USD",
+        "Pair ms",
+        "Included in win rate",
+        "Exclusion reason",
+        "Task bytes",
+        "Source bytes",
+        "Shared input SHA256",
+        "Subagent context",
+        "Primary check",
+        "Files",
+        "Judge model",
+        "A model source",
+        "A same model as judge",
+        "A subagent total tokens (host)",
+        "Artifacts",
+        "A artifacts ready",
+        "B artifacts ready",
+        "Artifact write match",
+        "B same model as judge",
+        "Judge group",
+        "In primary comparison",
+        "Native model group",
+        "Primary model at delegation",
+        "Model specified at delegation",
+        "Model policy version",
+        "Delegated subagent",
+        "Primary-reported options",
+        "Primary model choice",
+        "B output cap",
+        "B output cap source",
+        "Client",
+        "Trigger source",
+        "Readback result",
     ]
     lines = []
     for r in rows:
         a, b = r.get("a", {}), r.get("b", {})
         matches = {
-            arm: {True: "是", False: "否", None: "—"}[judge_match(r, arm)] for arm in ("a", "b")
+            arm: {True: "Yes", False: "No", None: "—"}[judge_match(r, arm)] for arm in ("a", "b")
         }
         lines.append(
             [
@@ -488,7 +816,7 @@ def generate(store, days=30, *, since=0, paired_root=None):
                 a.get("estimated_usd", "—"),
                 b.get("estimated_usd", "—"),
                 r.get("elapsed_ms", "—"),
-                "否" if exclusion(r) else "是",
+                "No" if exclusion(r) else "Yes",
                 exclusion(r) or "—",
                 r.get("task_bytes", "—"),
                 r.get("source_bytes", "—"),
@@ -506,10 +834,10 @@ def generate(store, days=30, *, since=0, paired_root=None):
                 r.get("artifacts_verified", "—"),
                 matches["b"],
                 JUDGE_GROUPS[judge_group(r)] if r["mode"] == "native" else "—",
-                "是" if primary_comparison(r) else "否",
+                "Yes" if primary_comparison(r) else "No",
                 r.get("worker_strategy", "—"),
                 a.get("dispatch_model") or "—",
-                (a["task_model"] or "未指定") if "task_model" in a else "—",
+                (a["task_model"] or "Unspecified") if "task_model" in a else "—",
                 (r.get("worker_policy") or "generic") if r.get("worker_strategy") else "—",
                 a.get("task_agent") or "—",
                 r.get("worker_options", "—"),
@@ -521,29 +849,56 @@ def generate(store, days=30, *, since=0, paired_root=None):
                 r.get("readback", "—"),
             ]
         )
-    with (store.folder / "pairs.csv").open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(head)
-        for row in lines:
-            writer.writerow(
-                [
-                    "'" + v
-                    if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
-                    else v
-                    for v in row
-                ]
+    _csv(store.folder / "pairs.csv", head, lines)
+    if paired_root:
+        from .shadow import counts, records
+        from .shadow_review import summary as background_summary
+
+        background = records(store, cutoff)
+        dispatches = counts(store, cutoff)
+        if unified:
+            stats = background_summary(background, dispatches)
+            paired_turns = {
+                r.get("opportunity")
+                for r in background
+                if r.get("started") and r.get("source") not in ("parent", "replay")
+            }
+            note = (
+                f"Observed {len(nudges)} requests locally, {len(eligible)} passed initial screening, and "
+                f"{sum(n[3] in paired_turns for n in eligible)} of them started a delegation comparison. "
+                "Direct edits and replays are separate. Adoption requires a verified file match."
             )
-    page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>ShadowGauge · 个人评测</title><style>{CSS}</style><main>
-    <header><b><em>◩</em> ShadowGauge</b><small>PERSONAL EVALUATION　/　{stamp(now)} 本地时间</small></header>
-    <nav><h1>子任务评测报告</h1>{mark}</nav>
-    <p class="hint">近 {days} 天启动 {len(rows)} 对　·　{note}</p>
-    {content}<section><details open><summary>逐项记录　{len(rows)}</summary>{table(head, lines)}</details></section>
-    <section><details><summary>口径与限制</summary>
-    <p>独胜率仅统计有共享输入摘要、两端有效且主模型确认要求完整的评审。原生子代理还需声明仅使用共享要求。旧记录和无法确认的记录不计入胜率。声明无法证明客户端没有注入额外上下文。实际采纳率以所有已决策的编辑任务为分母，仅在编辑后的文件与选中版本完全匹配时计入，统一 CRLF 和 LF。回读只证明当时的文件内容，无法证明长期保留或用户满意度。</p>
-    <p>原生模式下 A 从启动配对计到提交，包含客户端往返。B 从请求发送计到响应解析。两端执行环境不同。API 对照模式下两端共用请求逻辑。耗时分位数仅统计可用结果。评审耗时从首次取回候选到作出选择。</p>
-    <p>原生子智能体的完整 Token 账单在 MCP 中不可见。未知用量与费用保留为空，无法由此推算节省金额。评审数据可能受主模型偏好和任务分布影响。提示关联率依赖机会 ID 回传。</p></details></section>
-    <footer>本地生成 · 不含代码、原始任务或密钥<span>ShadowGauge 0.3</span></footer></main></html>"""
+            content = shadow_section(stats, background, store.folder)
+            if summary["artifacts"]["started"]:
+                content += table(
+                    ["Artifact start", "Check", "Valid reviews", "Group write"],
+                    [
+                        [
+                            summary["artifacts"][k]
+                            for k in ("started", "inspected", "valid", "verified")
+                        ]
+                    ],
+                )
+        elif background or dispatches or (store.folder / "shadow.csv").is_file():
+            content = (
+                shadow_section(background_summary(background, dispatches), background, store.folder)
+                + content
+            )
+    prefix = "Unified handoff" if unified else f"{len(rows)} live pairs started"
+    page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>ShadowGauge · Personal Evaluation</title><style>{CSS}</style><main>
+    <header><b><em>◩</em> ShadowGauge</b><small>PERSONAL EVALUATION / {stamp(now)} local time</small></header>
+    <nav><h1>Subtask Evaluation Report</h1>{mark}</nav>
+    <p class="hint">Last {days} days: {prefix} · {note}</p>
+    {content}"""
+    if not unified:
+        page += f"""<section><details open><summary>Item records {len(rows)}</summary>{table(head, lines)}</details></section>
+    <section><details><summary>Scope and limitations</summary>
+    <p>Win rate counts only reviews that have a shared input digest, valid results on both sides, and a main-model confirmation that the requirements were complete. Native subagents must also declare that they used only the shared requirements. Legacy records and unconfirmable records are excluded from the win rate. A declaration cannot prove that the client did not inject extra context. The actual adoption rate uses all decided edit tasks as the denominator and counts a task only when the edited file exactly matches the selected version, with CRLF and LF normalized. Readback proves only the file content at that time and cannot prove long-term retention or user satisfaction.</p>
+    <p>In Native mode, A is timed from launch pairing to submission, including client round trips. B is timed from request send to response parse. The two sides run in different environments. In API comparison mode, both sides share request logic. Duration percentiles use only available results. Review duration runs from the first candidate retrieval to the moment a choice is made.</p>
+    <p>The full token bill for native subagents is not visible in MCP. Unknown usage and cost are left blank, so savings cannot be inferred from them. Review data may be affected by main-model preference and task distribution. The hint correlation rate depends on opportunity ID echo-back.</p></details></section>
+    """
+    page += """<footer>Generated locally · Contains no code, raw tasks, or secrets<span>ShadowGauge 0.3</span></footer></main></html>"""
     target = store.folder / "report.html"
     target.write_text(page, encoding="utf-8")
     return target

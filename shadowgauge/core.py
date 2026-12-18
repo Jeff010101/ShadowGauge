@@ -279,6 +279,8 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS nudges (id TEXT PRIMARY KEY, ts REAL, reason TEXT, paired INTEGER)"
             )
             db.execute("CREATE TABLE IF NOT EXISTS worker_assignments (ts REAL, strategy TEXT)")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='units'").fetchone():
+                db.execute("DELETE FROM units WHERE ts<?", (time.time() - TTL,))
             for rid, raw in db.execute(
                 "SELECT id,data FROM runs WHERE ts < ? AND json_extract(data,'$.payload') IS NOT NULL",
                 (time.time() - TTL,),
@@ -395,14 +397,22 @@ class Store:
                 }
         return {"next": "No retry available. Continue normally. Do not create another ticket."}
 
-    def reserve(self, run, limit):
+    @staticmethod
+    def used_today(db):
+        """All online and background reservations share the user's optional daily limit."""
         now = dt.datetime.now(dt.timezone.utc)
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        used = db.execute("SELECT COUNT(*) FROM runs WHERE ts>=?", (midnight,)).fetchone()[0]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='shadows'").fetchone():
+            used += db.execute(
+                "SELECT COUNT(*) FROM shadows WHERE ts>=? AND json_extract(data,'$.reserved')=1",
+                (midnight,),
+            ).fetchone()[0]
+        return used
+
+    def reserve(self, run, limit):
         with self.db() as db:
-            if limit != 0 and (
-                db.execute("SELECT COUNT(*) FROM runs WHERE ts>=?", (midnight,)).fetchone()[0]
-                >= limit
-            ):
+            if limit and self.used_today(db) >= limit:
                 raise ValueError("Daily pair budget reached. Continue normally.")
             tag = run.get("opportunity")
             if tag:
@@ -537,6 +547,10 @@ class Engine:
             from .continuous import current_turn
 
             opportunity = current_turn(self.store, self.cfg, opportunity, task)
+        if self.cfg.get("unified") and kind != "artifact":
+            raise ValueError(
+                "Use ordinary delegation. MCP pairing is only for generated artifacts."
+            )
         plan = None
         if kind == "artifact" and self.cfg.get("paired"):
             from .artifacts import freeze, instructions

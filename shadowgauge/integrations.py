@@ -92,7 +92,23 @@ COPILOT_BACKGROUND = (
 )
 
 
+PARALLEL = (
+    "\nOrdinary independent tasks can run together using native background agents. "
+    "Prefer parallel delegation for independent units. Put self-contained requirements and "
+    "workspace-relative source paths in each task. ShadowGauge compares these automatically. "
+    "Never prepare or repeat a delegated unit for measurement, wait for a shadow result, "
+    "or ask an ordinary agent to run evaluation tools. Collect the normal native results. "
+    "For a parallel request this includes your own unit. Work on it directly without calling "
+    "sg_prepare, even after all workers finish. Do not wait for agents before doing your part. "
+    "Use the online workflow only on separate non-parallel requests.\n"
+)
+
+
 def parent_rules(cfg):
+    if cfg.get("unified"):
+        from .handoff import CHOICE, GUIDE
+
+        return GUIDE if cfg.get("worker_model") else GUIDE + "\n" + CHOICE
     broad = cfg.get("all_tasks") or cfg.get("paired")
     inputs = (
         "kind, paths (all change paths for edits, optional existing context paths for answer)"
@@ -168,8 +184,8 @@ def parent_rules(cfg):
         scope = (
             COPILOT_ELIGIBILITY
             + "\n"
-            + COPILOT_BACKGROUND
-            + "\nFor eligible work only, apply the following workflow.\n"
+            + (PARALLEL if cfg.get("shadow") else COPILOT_BACKGROUND)
+            + "\nFor eligible online work only, apply the following workflow.\n"
             + scope
         )
     return PARENT.format(
@@ -189,6 +205,16 @@ def session_start(folder, event, followup=False, *, tool=False):
         from .hosts import host_event
 
         return host_event(Path(folder), cfg, event, followup, tool)
+    if cfg.get("unified") and tool and event.get("agentId") and "stopReason" in event:
+        from .handoff import deliver
+
+        if (
+            event.get("cwd")
+            and Path(event["cwd"]).resolve() == Path(cfg["root"])
+            and not (Path(folder) / "paused").exists()
+        ):
+            return deliver(Path(folder), cfg, event)
+        return {}
     if any(
         event.get(k)
         for k in (
@@ -481,6 +507,10 @@ def render(cfg, folder, entry, old, hook):
             raise ValueError("Existing ShadowGauge instructions detected.")
         files[path] = content + ("\n\n" if content else "") + body
 
+    if cfg.get("unified") and (
+        client != "vscode" or not cfg.get("paired") or not cfg.get("shadow") or not hook
+    ):
+        raise ValueError("Unified M1 needs local VS Code Copilot hooks.")
     if cfg.get("paired") and client != "vscode":
         from .hosts import install_hooks
 
@@ -566,7 +596,19 @@ def render(cfg, folder, entry, old, hook):
                 "Respect opt-outs and skip sensitive content. "
                 "Send only the task and necessary project text. Continue normally if unavailable.\n"
             )
-        if cfg.get("paired"):
+        if cfg.get("unified"):
+            from .continuous import hooks
+            from .handoff import GUIDE
+
+            body = "## ShadowGauge · parent agent only\n" + GUIDE + "\n"
+            files[".github/hooks/shadowgauge.json"] = dump(hooks(base, folder, unified=True))
+            files[".github/agents/sg-developer.agent.md"] = (
+                "---\nname: sg-developer\ndescription: Isolated implementation and analysis proposals for SG_FILES tasks.\n"
+                "user-invocable: false\ntools: []\n"
+                + (f"model: {model_line}\nmodel-policy: required\n" if requested else "")
+                + "---\nUse the provided frozen workspace and JSON instructions. Return the proposal only.\n"
+            )
+        elif cfg.get("paired"):
             from .continuous import hooks
 
             body = (
@@ -579,6 +621,13 @@ def render(cfg, folder, entry, old, hook):
                 "and sg_choose. Confirm only applied edits with sg_confirm. Respect opt-outs, "
                 "sensitive data and permissions. If unavailable, continue normally.\n"
             )
+            if cfg.get("shadow"):
+                body = (
+                    "## ShadowGauge · parent agent only\n"
+                    + COPILOT_ELIGIBILITY
+                    + PARALLEL
+                    + "For online work follow the session workflow. Always respect opt-outs.\n"
+                )
             files[".github/hooks/shadowgauge.json"] = dump(hooks(base, folder))
         instructions(".github/copilot-instructions.md")
         if hook and not cfg.get("paired"):
@@ -751,6 +800,8 @@ def install_worktree(base, entry, client, source, target, preview):
     keys = (
         "client",
         "paired",
+        "shadow",
+        "unified",
         "b",
         "allow",
         "all_tasks",

@@ -38,7 +38,7 @@ class PilotReportTest(unittest.TestCase):
         self.assertEqual(total["sessions"], 3)
         self.assertEqual(total["trace_missing"], 2)
         self.assertEqual(len(data["rows"]), 3)
-        self.assertIn("共 3 个会话", html)
+        self.assertIn("3 sessions in total", html)
 
     def test_candidates_vs_copilot_usage(self):
         row = {
@@ -75,7 +75,7 @@ class PilotReportTest(unittest.TestCase):
                 }
             ]
         )
-        self.assertIn("后台处理中", html)
+        self.assertIn("Processing in background", html)
         total = data["aggregates"]["total"]
         self.assertEqual(
             (total["completed"], total["subagents"], total["linked_worktree_writes"]), (0, 1, 4)
@@ -137,7 +137,7 @@ class PilotReportTest(unittest.TestCase):
             [c["group"] for c in data["incidents"]],
             ["rate_limit", "upstream", "unknown", "local", "response"],
         )
-        self.assertIn("限流", html)
+        self.assertIn("Rate limited", html)
         self.assertIn("router/software", html)
         self.assertIn("2023-11-", html)
         total = data["aggregates"]["total"]

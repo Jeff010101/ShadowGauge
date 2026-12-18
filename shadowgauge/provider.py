@@ -254,7 +254,13 @@ def request(s, brief):
         result["output_budget"] = budget
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     system = GROUP_SYSTEM if "files" in brief else SYSTEM
-    if brief.get("mode") == "answer":
+    if brief.get("mode") == "unit":
+        from .shadow_agent import CONTRACT as system
+    elif brief.get("mode") == "shadow":
+        from .shadow_agent import SYSTEM as system
+    elif brief.get("mode") == "blind":
+        from .shadow_review import SYSTEM as system
+    elif brief.get("mode") == "answer":
         system = ANSWER_SYSTEM
     elif brief.get("mode") == "locate":
         system = LOCATE_SYSTEM
@@ -304,8 +310,16 @@ def request(s, brief):
             return dict(result, status="output_limit")
         if choice.get("finish_reason") not in (None, "stop"):
             return dict(result, status="incomplete")
-        answer = choice["message"]["content"]
-        if brief.get("mode") == "work" and isinstance(answer, str):
+        answer = choice["message"].get("content")
+        if brief.get("mode") == "unit":
+            from .shadow_agent import decode_action
+
+            payload, reason = decode_action(answer, brief.get("task", ""))
+            if payload is None:
+                return dict(result, status="invalid", format_reason=reason)
+            if reason:
+                result["format_recovered"] = reason
+        elif brief.get("mode") == "work" and isinstance(answer, str):
             try:
                 payload = parse_work(answer)
             except ValueError:
@@ -317,8 +331,29 @@ def request(s, brief):
                 else:
                     reason = "invalid_markers"
                 return dict(result, status=reason)
+        elif brief.get("mode") in ("shadow", "blind") and isinstance(answer, str):
+            value = answer.strip()
+            fenced = re.fullmatch(
+                r"```(?:json)?\s*\n(.*?)\n\s*```", value, re.IGNORECASE | re.DOTALL
+            )
+            if fenced:
+                value = fenced.group(1).strip()
+            if brief["mode"] == "blind" and value.casefold() in ("x", "y", "tie", "neither"):
+                payload = {"content": value}
+            else:
+                payload = json.loads(value)
+            if brief["mode"] == "blind" and (
+                not isinstance(payload, dict) or set(payload) != {"content"}
+            ):
+                return dict(result, status="invalid_schema")
         else:
             payload = json.loads(answer)
+        if brief.get("mode") in ("shadow", "unit"):
+            if not isinstance(payload, dict):
+                return dict(result, status="invalid", format_reason="wrong_type")
+            if token in json.dumps(payload, ensure_ascii=False):
+                return dict(result, status="invalid")
+            return dict(result, status="ok", content=payload)
         if brief.get("mode") == "work":
             if (
                 not isinstance(payload, dict)

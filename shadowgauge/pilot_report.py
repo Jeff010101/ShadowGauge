@@ -21,15 +21,15 @@ CSS = (
     "@media(max-width:600px){body{padding:8px}td,th{padding:3px}}"
 )
 CAVEATS = (
-    "样本为本地日志的隐私摘要，只有同期 compare 分组可作随机对照。质量证据或样本不足时请继续观察。",
-    "缺少消息记录的会话计为“轨迹缺失”，其指标不完整。",
-    "耗时中位数仅统计已完成会话，读取令牌中位数仅统计令牌数完整的会话。",
-    "文件读取、历史查询和终端工具分别统计。结果令牌反映工具返回量，不计入 API 或主模型用量。记录不完整时该项留空。",
-    "主会话的消息、轮次和用时排除嵌入式子代理。工具用量包含子代理。当前与关联工作树分别统计可定位的成功写操作，不含终端命令。",
-    "原生子代理的用量和耗时来自完成事件。总令牌可能包含缓存或重复上下文，不能当作新增计费量，不与主模型相加。",
-    "提交起算包含首条消息入账前的钩子开销，仅统计可匹配的提交事件。常规完成耗时与首轮等待从用户消息事件起算。不同计时有重叠，请勿相加。",
-    "质量来自可选的外部反馈，缺失时计为未知，不等同于失败。",
-    "API 用量按实际返回值汇总，主模型单列。检查记录仅代表识别到的测试或静态检查命令退出码，回读匹配也不能证明业务验收通过。",
+    "Samples are privacy summaries of local logs. Only concurrent compare groups can serve as randomized controls. If quality evidence or samples are insufficient, keep observing.",
+    "Sessions with no message records are counted as “Trace missing” and their metrics are incomplete.",
+    "Median duration counts only completed sessions. Median read tokens counts only sessions with complete token counts.",
+    "File reads, history queries and terminal tools are counted separately. Result tokens reflect tool output volume and are not included in API or main model usage. Leave the field blank when records are incomplete.",
+    "Main session messages, turns and time exclude embedded subagents. Tool usage includes subagents. The current and linked worktrees each count locatable successful writes, excluding terminal commands.",
+    "Native subagent usage and duration come from completion events. Total tokens may include cache or repeated context, so do not treat them as newly billed volume and do not add them to the main model.",
+    "Commit timing starts with hook overhead before the first message is recorded and counts only matchable commit events. Normal completion duration and first-turn wait start from the user message event. Timings overlap, so do not add them together.",
+    "Quality comes from optional external feedback. When missing, it is counted as unknown, which is not the same as failure.",
+    "API usage is summed from actual returned values, with the main model listed separately. Check records only represent exit codes of recognized test or static check commands, and a matching read-back cannot prove business acceptance passed.",
 )
 
 
@@ -56,13 +56,13 @@ def _arm(row):
 
 
 GROUPS = {
-    "rate_limit": "限流",
-    "upstream": "上游 5xx",
-    "http": "其他 HTTP",
-    "transport": "连接或超时",
-    "response": "输出或校验",
-    "local": "本地限制或文件变化",
-    "unknown": "待确认",
+    "rate_limit": "Rate limited",
+    "upstream": "Upstream 5xx",
+    "http": "Other HTTP",
+    "transport": "Connection or timeout",
+    "response": "Output or validation",
+    "local": "Local limit or file change",
+    "unknown": "Unconfirmed",
 }
 STATUSES = {
     "rate_limit": {"http_429"},
@@ -121,10 +121,19 @@ def incidents(rows):
 
 def _incident_table(events):
     if not events:
-        return "<p>台账中没有失败或待确认的调用。</p>"
+        return "<p>No failed or unconfirmed calls in the ledger.</p>"
     recent = sorted(events, key=lambda e: e.get("started", 0), reverse=True)[:30]
     return _table(
-        ("本机时间", "会话", "任务", "观察类别", "状态", "耗时毫秒", "请求模型", "返回模型"),
+        (
+            "Local time",
+            "Session",
+            "Task",
+            "Category",
+            "Status",
+            "Duration ms",
+            "Requested model",
+            "Returned model",
+        ),
         [
             [
                 datetime.fromtimestamp(e["started"], tz=UTC)
@@ -235,56 +244,56 @@ def _group(rows, with_category):
 
 
 COLS = (
-    ("会话", "sessions"),
-    ("轨迹缺失", "trace_missing"),
-    ("完成", "completed"),
-    ("收到提示", "packets"),
-    ("候选失败", "candidate_failures"),
-    ("独立验收", "independent"),
-    ("生成测试", "generated"),
-    ("提交至完成P50秒", "p50_submit_to_done_s"),
-    ("提交至首轮P50毫秒", "p50_submit_to_first_turn_ms"),
-    ("完成耗时P50秒", "p50_wall_s"),
-    ("已完成会话 nanoAIU P50", "p50_copilot_nano_aiu"),
-    ("nanoAIU 样本", "copilot_nano_aiu_samples"),
-    ("读取令牌P50", "p50_read_tokens"),
-    ("历史查询次数P50", "p50_history_queries"),
-    ("历史结果令牌P50", "p50_history_tokens"),
-    ("终端调用次数P50", "p50_shell_calls"),
-    ("终端结果令牌P50", "p50_shell_tokens"),
-    ("原生子代理启动", "subagents"),
-    ("子代理完成", "subagent_completions"),
-    ("子代理失败", "subagent_failures"),
-    ("子代理轮次", "subagent_turns"),
-    ("子代理令牌P50", "p50_subagent_tokens"),
-    ("子代理耗时P50毫秒", "p50_subagent_ms"),
-    ("已完成子代理令牌覆盖", "subagent_token_coverage"),
-    ("当前工作树写入", "workspace_writes"),
-    ("关联工作树写入", "linked_worktree_writes"),
-    ("提问", "questions"),
-    ("检查通过", "checks_pass"),
-    ("检查失败", "checks_fail"),
-    ("质量通过", "quality_pass"),
-    ("质量失败", "quality_fail"),
-    ("质量未知", "quality_unknown"),
-    ("自动回读匹配", "matched_disk"),
-    ("主动核对匹配", "verified_patches"),
-    ("API输入", "api_input"),
-    ("API输出", "api_output"),
-    ("API覆盖", "api_coverage"),
-    ("主模型输入P50", "p50_copilot_input"),
-    ("主模型输出P50", "p50_copilot_output"),
-    ("主模型覆盖", "copilot_coverage"),
-    ("首轮等待P50毫秒", "p50_first_turn_wait_ms"),
-    ("Pilot内部P50毫秒", "p50_hook_ms"),
-    ("补丁数", "candidates"),
-    ("读取覆盖", "read_coverage"),
-    ("错误", "errors"),
-    ("中断", "interruptions"),
-    ("状态", "status"),
-    ("调用", "calls"),
-    ("候选模型", "models"),
-    ("主模型", "main_models"),
+    ("Sessions", "sessions"),
+    ("Trace missing", "trace_missing"),
+    ("Completed", "completed"),
+    ("Hints received", "packets"),
+    ("Candidate failures", "candidate_failures"),
+    ("Independent checks", "independent"),
+    ("Generated tests", "generated"),
+    ("Submit to done P50 s", "p50_submit_to_done_s"),
+    ("Submit to first turn P50 ms", "p50_submit_to_first_turn_ms"),
+    ("Wall time P50 s", "p50_wall_s"),
+    ("Completed sessions nanoAIU P50", "p50_copilot_nano_aiu"),
+    ("nanoAIU samples", "copilot_nano_aiu_samples"),
+    ("Read tokens P50", "p50_read_tokens"),
+    ("History queries P50", "p50_history_queries"),
+    ("History result tokens P50", "p50_history_tokens"),
+    ("Shell calls P50", "p50_shell_calls"),
+    ("Shell result tokens P50", "p50_shell_tokens"),
+    ("Native subagent starts", "subagents"),
+    ("Subagent completions", "subagent_completions"),
+    ("Subagent failures", "subagent_failures"),
+    ("Subagent turns", "subagent_turns"),
+    ("Subagent tokens P50", "p50_subagent_tokens"),
+    ("Subagent time P50 ms", "p50_subagent_ms"),
+    ("Completed subagent token coverage", "subagent_token_coverage"),
+    ("Current worktree writes", "workspace_writes"),
+    ("Linked worktree writes", "linked_worktree_writes"),
+    ("Questions", "questions"),
+    ("Checks passed", "checks_pass"),
+    ("Checks failed", "checks_fail"),
+    ("Quality pass", "quality_pass"),
+    ("Quality fail", "quality_fail"),
+    ("Quality unknown", "quality_unknown"),
+    ("Auto readback matches", "matched_disk"),
+    ("Active check matches", "verified_patches"),
+    ("API input", "api_input"),
+    ("API output", "api_output"),
+    ("API coverage", "api_coverage"),
+    ("Main model input P50", "p50_copilot_input"),
+    ("Main model output P50", "p50_copilot_output"),
+    ("Main model coverage", "copilot_coverage"),
+    ("First turn wait P50 ms", "p50_first_turn_wait_ms"),
+    ("Pilot internal P50 ms", "p50_hook_ms"),
+    ("Patches", "candidates"),
+    ("Read coverage", "read_coverage"),
+    ("Errors", "errors"),
+    ("Interruptions", "interruptions"),
+    ("Status", "status"),
+    ("Calls", "calls"),
+    ("Candidate models", "models"),
+    ("Main models", "main_models"),
 )
 
 
@@ -303,8 +312,8 @@ def _table(heads, rows):
 
 
 def _agg_table(aggs, with_category):
-    keys = [("模式", "mode"), ("策略", "policy"), ("分组", "arm")] + (
-        [("类别", "category")] if with_category else []
+    keys = [("Mode", "mode"), ("Policy", "policy"), ("Group", "arm")] + (
+        [("Category", "category")] if with_category else []
     )
     cols = keys + list(COLS)
     return _table([c[0] for c in cols], [[a.get(c[1]) for c in cols] for a in aggs])
@@ -336,19 +345,19 @@ def _offload_table(groups):
             ]
         )
     if not body:
-        return "<p>尚无 Hybrid 会话。</p>"
+        return "<p>No Hybrid sessions yet.</p>"
     return _table(
         (
-            "模式",
-            "策略",
-            "Hybrid 会话",
-            "请求",
-            "单元回执",
-            "收到至少一份的会话",
-            "多单元会话",
-            "后续委派会话",
-            "整份补丁回读匹配",
-            "新增行重合",
+            "Mode",
+            "Policy",
+            "Hybrid sessions",
+            "Requests",
+            "Unit receipts",
+            "Sessions with at least one receipt",
+            "Multi-unit sessions",
+            "Follow-up delegation sessions",
+            "Full patch readback matches",
+            "New line overlap",
         ),
         body,
     )
@@ -357,16 +366,16 @@ def _offload_table(groups):
 def _recent(rows, limit=30):
     ordered = sorted(rows, key=lambda r: _num(r.get("started")) or 0, reverse=True)[:limit]
     heads = (
-        "会话",
-        "模式",
-        "策略",
-        "分组",
-        "类别",
-        "状态",
-        "完成",
-        "耗时秒",
-        "质量",
-        "调用数",
+        "Session",
+        "Mode",
+        "Policy",
+        "Group",
+        "Category",
+        "Status",
+        "Done",
+        "Time s",
+        "Quality",
+        "Calls",
     )
     return _table(
         heads,
@@ -378,11 +387,11 @@ def _recent(rows, limit=30):
                 _arm(r),
                 r.get("category"),
                 r.get("status") or "unknown",
-                "后台处理中"
+                "Processing in background"
                 if r.get("state") == "background"
-                else "是"
+                else "Yes"
                 if r.get("complete") is True
-                else "否",
+                else "No",
                 r.get("wall_s"),
                 r.get("quality") or "unknown",
                 len(_calls(r)),
@@ -413,14 +422,14 @@ def make_report(rows, folder):
     totals = data["aggregates"]["total"]
     stats = _table(
         [
-            "会话",
-            "完成",
-            "未关联宿主日志",
-            "收到提示",
-            "候选失败",
-            "产出补丁",
-            "自动回读匹配",
-            "独立验收",
+            "Session",
+            "Done",
+            "Unlinked host logs",
+            "Hints received",
+            "Candidate failures",
+            "Patches produced",
+            "Auto readback matches",
+            "Independent checks",
         ],
         [
             [
@@ -439,22 +448,22 @@ def make_report(rows, folder):
         ],
     )
     page = (
-        "<!doctype html><html lang=zh-CN><head><meta charset=utf-8>"
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
-        f"<title>ShadowGauge 试点报告</title><style>{CSS}</style></head><body>"
-        f"<h1>ShadowGauge 试点报告</h1><p>共 {len(rows)} 个会话，含失败与轨迹缺失的会话。</p>"
+        f"<title>ShadowGauge Pilot Report</title><style>{CSS}</style></head><body>"
+        f"<h1>ShadowGauge Pilot Report</h1><p>{len(rows)} sessions in total, including failed sessions and sessions with missing traces.</p>"
         f"{stats}"
-        f"<div class=note><strong>证据说明</strong><ul>{notes}</ul></div>"
-        f"<h2>Hybrid 工作卸载</h2>{_offload_table(by_arm)}"
-        "<p>回执来自宿主钩子。多单元要求同一会话至少两份回执，后续委派要求首轮之后收到结果。"
-        "新增行重合只比较可观测编辑与先前候选在同文件的去重行，忽略首尾空白及不足 8 字符的行。"
-        "重合和回读匹配不能证明采纳、任务正确或节省费用。无可测样本时显示横线。</p>"
-        "<h2>异常与待确认调用</h2>"
-        "<p>最近 30 条。started 可能仍在执行。超时、输出校验或本地限制均不能单独证明服务故障。</p>"
+        f"<div class=note><strong>Evidence notes</strong><ul>{notes}</ul></div>"
+        f"<h2>Hybrid work offloading</h2>{_offload_table(by_arm)}"
+        "<p>Receipts come from the host hook. Multi-unit requires at least two receipts in the same session, and follow-up delegation requires a result received after the first turn. "
+        "New line overlap only compares observable edits against deduplicated lines from earlier candidates in the same file, ignoring leading and trailing whitespace and lines shorter than 8 characters. "
+        "Overlap and readback matches do not prove adoption, task correctness, or cost savings. A dash is shown when no measurable sample exists.</p>"
+        "<h2>Anomalous and pending calls</h2>"
+        "<p>Latest 30. A started call may still be running. Timeouts, output validation failures, or local limits alone do not prove a service fault.</p>"
         f"{_incident_table(data['incidents'])}"
-        f"<h2>按模式、策略与分组</h2>{_agg_table(by_arm, False)}"
-        f"<h2>按类别细分</h2>{_agg_table(by_cat, True)}"
-        f"<h2>近期会话</h2>{_recent(rows)}</body></html>"
+        f"<h2>By mode, policy, and group</h2>{_agg_table(by_arm, False)}"
+        f"<h2>Breakdown by category</h2>{_agg_table(by_cat, True)}"
+        f"<h2>Recent sessions</h2>{_recent(rows)}</body></html>"
     )
     path = out / "pilot.html"
     path.write_text(page, encoding="utf-8")

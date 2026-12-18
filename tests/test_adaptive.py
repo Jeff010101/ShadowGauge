@@ -113,7 +113,7 @@ class AdaptiveTest(unittest.TestCase):
         self.assertTrue(all(c["received"] for c in rows[0]["calls"]))
         self.assertEqual(offload(rows)["followup_received"], 1)
         report = make_report(rows, self.tmp / "reports")
-        self.assertIn("多单元", report.read_text("utf8"))
+        self.assertIn("Multi-unit", report.read_text("utf8"))
         for secret in ("private child", SID, "calc.py", "calculate", "private raw log"):
             self.assertNotIn(secret, json.dumps(rows))
 

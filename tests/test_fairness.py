@@ -347,7 +347,9 @@ class TicketFlow(unittest.TestCase):
         with (self.store / "pairs.csv").open(encoding="utf-8-sig") as file:
             data = list(csv.DictReader(file))
         self.assertEqual(len(data), 4)
-        self.assertTrue(all(r["计入胜率"] == "否" and r["文件状态"] == "verified" for r in data))
+        self.assertTrue(
+            all(r["Included in win rate"] == "No" and r["File status"] == "verified" for r in data)
+        )
 
     def test_user_budgets_reject_without_shortening(self):
         self.cfg.update(max_task_bytes=len(QUOTA.encode()) - 1)

@@ -1,0 +1,753 @@
+"""Integration tests for shadowgauge.handoff delivery and checkpoint. No network."""
+
+import datetime as dt
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from shadowgauge import handoff
+from shadowgauge.continuous import _init, invalidate, on_event, revoke
+from shadowgauge.core import Store, digest
+
+ACTION = json.dumps({"action": "finish", "files": {"a.py": "x=2"}})
+
+
+class HandoffFlow(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / "source"
+        self.root.mkdir()
+        (self.root / "a.py").write_text("x=1", encoding="utf8")
+        self.store = Store(self.home / "profile")
+        self.cfg = {
+            "root": str(self.root),
+            "unified": True,
+            "limit": 0,
+            "backup": "install",
+            "b": {},
+            "paired": True,
+            "allow": ["*"],
+        }
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.sid = "example"
+        self.s = digest(self.sid)
+        with self.store.db() as db:
+            _init(db)
+            db.execute("INSERT INTO nudges VALUES('tag',?,'eligible',0)", (time.time() - 1,))
+            db.execute("INSERT INTO pair_sessions VALUES(?,'test','tag',NULL,0)", (self.s,))
+        base = {"a.py": "x=1"}
+        self.rid = "r1"
+        unit = {
+            "source": "delegate",
+            "task": "t",
+            "base": base,
+            "seed": digest(base),
+            "child": "c1",
+            "backup": "install",
+        }
+        self.assertTrue(handoff.save(self.store, self.rid, self.s, "tag", unit))
+
+    def event(self, ts=None, response=ACTION):
+        ev = {"agentId": "c1", "sessionId": self.sid, "response": response}
+        if ts is not None:
+            ev["timestamp"] = ts
+        return ev
+
+    def publish_b(self):
+        cand = {"status": "ok", "content": {"files": {"a.py": "x=3"}, "answer": ""}}
+        handoff.publish(self.store, self.rid, cand)
+
+    def deliver(self, **kw):
+        return handoff.deliver(self.store.folder, self.cfg, self.event(**kw))
+
+    def log(self, *events):
+        """Write a tiny synthetic JSONL log. Events: (type, ts, data, child_or_None, id)."""
+        path = self.home / "synthetic" / "events.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        lines = [
+            json.dumps(
+                {
+                    "type": k,
+                    "timestamp": dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(),
+                    "data": d,
+                    "agentId": c,
+                    "id": i,
+                }
+            )
+            for k, t, d, c, i in events
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf8")
+        self.enterContext(patch.object(handoff, "_session", return_value=path))
+
+    def turn(self):
+        return self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,))[0][0]
+
+    def steer(self, content, t, mid="m1", child=None, eid="e1"):
+        data = {"delivery": "steering", "content": content, "messageId": mid}
+        return ("user.message", t, data, child, eid)
+
+    def test_sync_steering_eligible_duplicate_and_stale(self):
+        now = time.time()
+        steer = self.steer(TASK, now)
+        self.log(
+            self.steer(TASK, now - 50, "old", eid="e0"),
+            steer,
+            steer,
+            self.steer(TASK, now, "m1", eid="e2"),
+            self.steer(TASK, now + 1, "c", "kid", "e3"),
+        )
+        nudges = len(self.rows("SELECT id FROM nudges"))
+        handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        turn = self.turn()
+        self.assertNotIn(turn, (None, "tag"))
+        self.assertEqual(
+            self.rows("SELECT reason FROM nudges WHERE id=?", (turn,)), [("eligible",)]
+        )
+        self.assertEqual(len(self.rows("SELECT id FROM nudges")), nudges + 1)
+        self.assertIsNotNone(handoff.get(self.store, self.rid))
+
+    def test_sync_steering_ignores_earlier_and_purges_on_opt_out(self):
+        self.log(self.steer("Do not share this code.", time.time() - 50))
+        handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        self.assertEqual(self.turn(), "tag")
+        self.log(self.steer("Do not share this code.", time.time()))
+        handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        self.assertIsNone(self.turn())
+        self.assertIsNone(handoff.get(self.store, self.rid))
+
+    def vote_setup(self, *messages):
+        from shadowgauge.shadow import _claim
+
+        _claim(self.store, {"id": self.rid, "stage": "captured", "ts": time.time()}, 0)
+        unit = {"order": ["b", "a"], "cutoff": time.time() - 5, "read_only": True}
+        self.log(
+            *[
+                (
+                    "assistant.message",
+                    time.time(),
+                    {"content": f"Done.\n\n[sg-{'ab' * 8}]: #{v}"},
+                    c,
+                    f"v{i}",
+                )
+                for i, (v, c) in enumerate(messages)
+            ]
+        )
+        handoff._votes(self.store, self.cfg, self.s, {"ab" * 8: (self.rid, unit)})
+        vote = self.rows(
+            "SELECT json_extract(data,'$.parent_vote') FROM shadows WHERE id=?", (self.rid,)
+        )
+        self.assertEqual((self.root / "a.py").read_text(encoding="utf8"), "x=1")
+        return vote[0][0], handoff.get(self.store, self.rid).get("settled")
+
+    def test_votes_parent_counts_child_ignored(self):
+        self.assertEqual(self.vote_setup(("X", None), ("Y", "kid")), ("b", 1))
+
+    def test_ratings_follow_blind_order_and_do_not_decide_adoption(self):
+        from shadowgauge.shadow import _claim, records
+        from shadowgauge.shadow_review import handoffs
+
+        self.publish_b()
+        with patch("shadowgauge.handoff.secrets.randbits", return_value=1):
+            self.deliver()
+        unit = handoff.get(self.store, self.rid)
+        r = {
+            "id": self.rid,
+            "stage": "offered",
+            "source": "delegate",
+            "ts": time.time(),
+            "handoff": "review",
+            "parity": True,
+            "parent_model": "m1",
+            "a": {"model": "m1"},
+            "b": {"model": "m2"},
+            "tests": {"a": "pass/pass", "b": "pass/pass"},
+        }
+        _claim(self.store, r, 0)
+        answer = f"Done.\n\n[sg-{unit['receipt']}]: #X-both-equal"
+        self.log(("assistant.message", time.time(), {"content": answer}, None, "v1"))
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        first = records(self.store, 0)[0]
+        self.assertEqual(
+            (first["parent_vote"], first["acceptable"], first["quality"]), ("b", "both", "equal")
+        )
+        self.assertFalse(first["verified"])
+        (self.root / "a.py").write_text("x=2", encoding="utf8")
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        h = handoffs(records(self.store, 0))
+        self.assertEqual(h["adopted"], {"a": 1, "b": 0})
+        self.assertEqual(h["ratings"]["same"]["choices_when_both_equal"], {"b": 1})
+        self.assertEqual(h["ratings"]["different"]["reviews"], 0)
+        self.assertEqual(h["edit_checks"]["pass"], 1)
+
+    def test_review_model_can_differ_from_dispatch_and_is_exported(self):
+        import csv
+
+        from shadowgauge.report import shadow_section
+        from shadowgauge.shadow import _claim, records
+        from shadowgauge.shadow_review import summary
+
+        self.publish_b()
+        self.deliver()
+        unit = handoff.get(self.store, self.rid)
+        _claim(
+            self.store,
+            {
+                "id": self.rid,
+                "stage": "offered",
+                "source": "delegate",
+                "ts": time.time(),
+                "handoff": "review",
+                "parity": True,
+                "parent_model": "m1",
+                "a": {"model": "m1"},
+                "b": {"model": "m2", "models": ["m2", "m3"], "calls": 2},
+            },
+            0,
+        )
+        message = {"content": f"Private.\n\n[sg-{unit['receipt']}]: #X-both-equal", "model": "m4"}
+        self.log(("assistant.message", time.time(), message, None, "vote"))
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        rows = records(self.store, 0)
+        stats = summary(rows)
+        self.assertEqual(stats["handoff"]["ratings"]["different"]["reviews"], 1)
+        shadow_section(stats, rows, self.store.folder)
+        with (self.store.folder / "shadow.csv").open(encoding="utf-8-sig", newline="") as f:
+            row = next(csv.DictReader(f))
+        self.assertEqual(row["Main model"], "m1")
+        self.assertEqual(row["Review model"], "m4")
+        self.assertEqual(row["Model group"], "different")
+        self.assertEqual(row["B reported models"], "m2, m3")
+        self.assertEqual(row["B calls"], "2")
+        self.assertEqual(row["Quality"], "equal")
+        self.assertEqual(row["Verified"], "False")
+        self.assertNotIn("Private", str(row))
+
+    def test_ratings_are_optional_and_remapped(self):
+        from shadowgauge.shadow import records
+
+        self.assertEqual(self.vote_setup(("Y-X-X", None)), ("a", 1))
+        row = records(self.store, 0)[0]
+        self.assertEqual((row["acceptable"], row["quality"]), ("b", "b"))
+
+    def test_votes_conflict_fails_closed(self):
+        self.assertEqual(self.vote_setup(("X", None), ("Y", None)), (None, None))
+
+    def test_offered_adoptions_stay_attributable_after_later_turn(self):
+        (self.root / "b.py").write_text("b=1", encoding="utf8")
+        (self.root / "c.py").write_text("c=1", encoding="utf8")
+        (self.root / "d.py").write_text("d=1", encoding="utf8")
+        for rid, child, out in (("t1", "k1", "b.py"), ("t2", "k2", "c.py")):
+            base = {"a.py": "x=1", out: out[0] + "=1"}
+            unit = {
+                "source": "delegate",
+                "task": "t",
+                "base": base,
+                "seed": digest(base),
+                "child": child,
+                "backup": "install",
+            }
+            self.assertTrue(handoff.save(self.store, rid, self.s, "tag", unit))
+            handoff.publish(
+                self.store,
+                rid,
+                {"status": "ok", "content": {"files": {out: out[0] + "=3"}, "answer": ""}},
+            )
+            ev = {
+                "agentId": child,
+                "sessionId": self.sid,
+                "timestamp": (time.time() + 5) * 1000,
+                "response": json.dumps({"action": "finish", "files": {out: out[0] + "=2"}}),
+            }
+            self.assertIn("modifiedResponse", handoff.deliver(self.store.folder, self.cfg, ev))
+        self.prompt(f"{TASK} Also update d.py.")
+        ((turn,),) = self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,))
+        later = {"a.py": "x=1", "e.py": None}
+        handoff.save(
+            self.store,
+            "t3",
+            self.s,
+            turn,
+            {
+                "source": "delegate",
+                "task": "t",
+                "base": later,
+                "seed": digest(later),
+                "backup": "install",
+            },
+        )
+        note = {"d.py": "d=1"}
+        handoff.save(
+            self.store,
+            digest(turn + "\0parent"),
+            self.s,
+            turn,
+            {
+                "source": "parent",
+                "task": TASK,
+                "base": note,
+                "seed": digest(note),
+                "backup": "install",
+            },
+        )
+        (self.root / "b.py").write_text("b=3", encoding="utf8")
+        (self.root / "c.py").write_text("c=2", encoding="utf8")
+        (self.root / "d.py").write_text("d=2", encoding="utf8")
+        with patch("shadowgauge.handoff.record_readback") as rb, patch("shadowgauge.shadow.spawn"):
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        seen = {c.args[1]: c.args[3] for c in rb.call_args_list}
+        self.assertEqual(seen.get("t1"), {"a.py": "x=1", "b.py": "b=3"})
+        self.assertEqual(seen.get("t2"), {"a.py": "x=1", "c.py": "c=2"})
+        for rid in ("t1", "t2"):
+            self.assertFalse(handoff.get(self.store, rid).get("settled"))
+
+    def test_new_parent_capture_after_abandoned_proposal(self):
+        (self.root / "b.py").write_text("b=1", encoding="utf8")
+        base = {"a.py": "x=1", "b.py": "b=1"}
+        unit = {
+            "source": "delegate",
+            "task": "t",
+            "base": base,
+            "seed": digest(base),
+            "child": "k1",
+            "backup": "install",
+        }
+        self.assertTrue(handoff.save(self.store, "t1", self.s, "tag", unit))
+        ev = {
+            "agentId": "k1",
+            "sessionId": self.sid,
+            "response": json.dumps({"action": "finish", "files": {"b.py": "b=2"}}),
+        }
+        self.assertIn("modifiedResponse", handoff.deliver(self.store.folder, self.cfg, ev))
+        request = "Change b.py so that b holds 5 instead."
+        self.prompt(request)
+        ((turn,),) = self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,))
+        edit = {"sessionId": self.sid, "toolArgs": json.dumps({"path": "b.py"})}
+        with (
+            patch.object(handoff, "_session", return_value=self.home / "events.jsonl"),
+            patch.object(handoff, "_request", return_value=request),
+        ):
+            handoff.capture(self.store.folder, self.cfg, self.s, edit)
+        parent = handoff.get(self.store, digest(turn + "\0parent"))
+        self.assertIsNotNone(parent)
+        self.assertEqual(parent["source"], "parent")
+        self.assertIn("b.py", parent["base"])
+
+    def test_expanded_followup_refreezes_sources(self):
+        def enroll(doc):
+            args = {
+                "agent_type": "sg-developer",
+                "prompt": handoff.CONTRACT + "\n" + json.dumps(doc),
+            }
+            with (
+                patch.object(handoff, "_session", return_value=True),
+                patch.object(handoff, "_call", return_value=("fresh", "main")),
+            ):
+                return handoff.enroll(self.store.folder, self.cfg, self.s, args)
+
+        brief = handoff.brief("Implement a.py", {"a.py": "stale copy"}, {})
+        self.assertEqual(enroll(dict(brief, history=["old"])), {})
+        self.assertEqual(enroll(dict(brief, changes={"a.py": "new"})), {})
+        self.assertEqual(enroll(dict(brief, task="do not upload")), {})
+        with self.assertRaises(ValueError):
+            enroll(dict(brief, sources={"../outside.py": None}))
+        result = enroll(brief)["modifiedArgs"]["prompt"]
+        self.assertNotIn("stale copy", result)
+        self.assertIn("x=1", result)
+        unit = handoff.get(self.store, digest(self.s + "\0fresh"))
+        self.assertEqual((unit["base"], unit["task"]), ({"a.py": "x=1"}, "Implement a.py"))
+
+    def test_invalid_sg_dispatch_never_enters_ordinary_monitor(self):
+        cfg = {**self.cfg, "shadow": True, "client": "vscode"}
+        ev = {
+            "sessionId": self.sid,
+            "toolName": "task",
+            "toolArgs": {"agent_type": "sg-developer", "prompt": "Missing file list"},
+        }
+        with patch("shadowgauge.shadow.launch") as launched:
+            self.assertEqual(on_event(self.store.folder, cfg, ev, False, True), {})
+            launched.assert_not_called()
+
+    def test_ready_offers_anonymous_x_and_y(self):
+        self.publish_b()
+        out = self.deliver(ts=(time.time() + 5) * 1000)
+        body = out["modifiedResponse"]
+        choices = json.loads(body[body.index("{") :])
+        self.assertEqual(set(choices), {"X", "Y"})
+        self.assertEqual({c["files"]["a.py"] for c in choices.values()}, {"x=2", "x=3"})
+        for word in ("native", "candidate", "provider", "model"):
+            self.assertNotIn(word, body.lower())
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["handoff"], "review")
+        self.assertTrue(unit["ready"])
+        self.assertEqual(self.deliver(), {})  # one decision per delegation
+
+    def test_late_b_delivers_native_only(self):
+        hook = (time.time() - 100) * 1000
+        self.publish_b()
+        body = self.deliver(ts=hook)["modifiedResponse"]
+        choices = json.loads(body[body.index("{") :])
+        self.assertEqual(list(choices), ["X"])
+        self.assertEqual(choices["X"]["files"]["a.py"], "x=2")
+        self.assertNotIn("x=3", body)
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual((unit["handoff"], unit["order"]), ("native", ["a"]))
+
+    def test_stale_scope_rejected(self):
+        self.publish_b()
+        (self.root / "a.py").write_text("x=changed", encoding="utf8")
+        out = self.deliver()
+        self.assertIn("Inputs changed", out["modifiedResponse"])
+        self.assertNotIn("x=3", out["modifiedResponse"])
+        self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "stale")
+
+    def test_non_finish_action_is_vetoed(self):
+        out = self.deliver(response=json.dumps({"action": "search", "query": "x"}))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("No host tools", out["reason"])
+        unit = handoff.get(self.store, self.rid)
+        self.assertNotIn("handoff", unit)
+        self.assertTrue(unit["state"]["history"])
+
+    def test_checkpoint_after_chosen_adoption(self):
+        self.publish_b()
+        self.deliver(ts=(time.time() + 5) * 1000)
+        (self.root / "a.py").write_text("x=3", encoding="utf8")
+        with patch("shadowgauge.handoff.record_readback") as rb:
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        rb.assert_called_once()
+        _, rid, unit, current = rb.call_args.args
+        self.assertEqual(rid, self.rid)
+        self.assertEqual(current, {"a.py": "x=3"})
+        a, b = unit["a"]["files"], unit["b"]["files"]
+        self.assertEqual(handoff.match(unit["base"], a, b, current, unit["order"]), "b")
+
+    def test_bad_native_only_offers_b_when_ready(self):
+        self.publish_b()
+        self.assertIn("x=3", self.deliver(response="invalid")["modifiedResponse"])
+        self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "recover")
+
+    def test_parent_context_uses_initial_sources_not_written_solutions(self):
+        note = {"README.md": "old"}
+        handoff.put(self.store, self.rid, a={"files": {"a.py": "secret solution"}})
+        handoff.save(
+            self.store,
+            "doc",
+            self.s,
+            "tag",
+            {
+                "base": note,
+                "source": "parent",
+                "task": "Describe a.py in README.md.",
+                "seed": digest(note),
+            },
+        )
+        (self.root / "README.md").write_text("new", encoding="utf8")
+        with patch("shadowgauge.shadow.spawn") as run:
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        run.assert_called_once()
+        unit = handoff.get(self.store, "doc")
+        self.assertEqual(unit["base"], {"a.py": "x=1", "README.md": "old"})
+        self.assertEqual(unit["outputs"], ["README.md"])
+        self.assertEqual(unit["a"]["files"], {"README.md": "new"})
+        with (
+            patch("shadowgauge.shadow_agent.paired_checks") as tests,
+            patch("shadowgauge.shadow_review.blind", return_value={"verdict": "a"}),
+        ):
+            row = {}
+            handoff.evaluate(
+                self.cfg, row, {**unit, "b": {"files": {"README.md": "other"}}}, lambda: True
+            )
+            tests.assert_not_called()
+            self.assertEqual(row["stage"], "judged")
+
+    def prompt(self, text, sid=None):
+        cfg = {**self.cfg, "client": "vscode"}
+        ev = {"sessionId": sid or self.sid, "prompt": text}
+        return on_event(self.store.folder, cfg, ev, True, False)
+
+    def rows(self, sql, args=()):
+        with self.store.db() as db:
+            return db.execute(sql, args).fetchall()
+
+    def test_across_turn_updates_session_and_nudge(self):
+        self.prompt(TASK)
+        (turn,) = self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,))[0]
+        self.assertNotIn(turn, (None, "tag"))
+        self.assertEqual(
+            self.rows("SELECT reason FROM nudges WHERE id=?", (turn,)), [("eligible",)]
+        )
+        self.assertEqual(handoff._units(self.store, self.s, turn), {})
+
+    def test_same_session_and_distinct_sessions_isolated(self):
+        other = digest("other")
+        self.rows("INSERT INTO pair_sessions VALUES(?,'h2','tag',NULL,0)", (other,))
+        unit = {"source": "delegate", "task": "t", "base": {"a.py": "x=1"}, "child": "c1"}
+        self.assertTrue(handoff.save(self.store, "r2", other, "tag", unit))
+        self.assertFalse(handoff.save(self.store, self.rid, self.s, "tag", unit))
+        invalidate(self.store.folder, "other")
+        self.assertEqual(
+            self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,)), [("tag",)]
+        )
+        self.publish_b()
+        self.assertIn("modifiedResponse", self.deliver(ts=(time.time() + 5) * 1000))
+        self.assertNotIn("handoff", handoff.get(self.store, "r2"))
+        self.assertIn("handoff", handoff.get(self.store, self.rid))
+
+    def test_opt_out_purges_session_units(self):
+        self.prompt("Do not share this code.")
+        self.assertEqual(
+            self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,)), [(None,)]
+        )
+        self.assertIsNone(handoff.get(self.store, self.rid))
+        self.assertEqual(self.deliver(), {})
+
+    def test_pause_revokes_everything(self):
+        (self.store.folder / "paused").touch()
+        revoke(self.store.folder)
+        self.assertEqual(self.rows("SELECT * FROM pair_sessions"), [])
+        self.assertEqual(self.rows("SELECT * FROM units"), [])
+        self.assertEqual(self.deliver(), {})
+
+    def test_long_sequence_of_prompts(self):
+        for i in range(40):
+            self.prompt(f"{TASK} Variant {i}.")
+        nudges = self.rows("SELECT id FROM nudges ORDER BY rowid")
+        self.assertEqual(len(nudges), 41)
+        rows = self.rows("SELECT handle,turn FROM pair_sessions WHERE session=?", (self.s,))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0], ("test", nudges[-1][0]))
+        self.assertEqual(len({n[0] for n in nudges}), 41)
+
+    def test_delivery_after_followups_keeps_original_turn(self):
+        from shadowgauge.shadow import _claim, records
+
+        self.publish_b()
+        self.prompt("Also document a separate function")
+        self.deliver()
+        _claim(
+            self.store,
+            {"id": self.rid, "ts": time.time(), "opportunity": "tag", "stage": "captured"},
+            0,
+        )
+        self.prompt("Please continue")
+        edit = {"sessionId": self.sid, "toolArgs": {"path": "a.py"}}
+        with (
+            patch.object(handoff, "_session", return_value=True),
+            patch.object(handoff, "_request", return_value="Please continue"),
+        ):
+            handoff.capture(self.store.folder, self.cfg, self.s, edit)
+        (self.root / "a.py").write_text("x=3", encoding="utf8")
+        with patch("shadowgauge.shadow.spawn") as spawn:
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+            spawn.assert_not_called()
+        row = records(self.store, 0)[0]
+        self.assertEqual((row["selected"], row["opportunity"]), ("b", "tag"))
+
+    def test_pause_and_changed_install(self):
+        pause = self.store.folder / "paused"
+        pause.touch()
+        self.assertEqual(self.deliver(), {})
+        pause.unlink()
+        self.cfg["backup"] = "other"
+        self.assertEqual(self.deliver(), {})
+
+    def test_adoption_is_stable(self):
+        from shadowgauge.shadow import _claim, records
+
+        self.publish_b()
+        self.deliver()
+        _claim(self.store, {"id": self.rid, "stage": "captured", "ts": time.time()}, 0)
+        for value in ["x=3", "x=4"]:
+            (self.root / "a.py").write_text(value, encoding="utf8")
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        self.assertEqual(records(self.store, 0)[0]["selected"], "b")
+
+
+TASK = "Fix the bug in m.py so that x holds the correct value."
+CFG = {"unified": True, "backup": "current", "limit": 0, "b": {"model": "m", "url": "u"}}
+BASE = {"m.py": "x=1\n"}
+
+
+class RunUnitTest(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(handoff._reason(TASK), "eligible")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.store = Store(self.folder)
+        self.session, self.turn = digest("sid"), "t" * 16
+        with self.store.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS pair_sessions(session TEXT, turn TEXT)")
+            db.execute("INSERT INTO pair_sessions VALUES(?,?)", (self.session, self.turn))
+            db.execute("INSERT INTO nudges VALUES(?,?,?,0)", (self.turn, time.time(), "eligible"))
+        load = patch("shadowgauge.integrations.load", return_value=dict(CFG))
+        self.load = load.start()
+        self.addCleanup(load.stop)
+        agent = patch("shadowgauge.shadow_agent.agent", return_value={"status": "timeout"})
+        self.agent = agent.start()
+        self.addCleanup(agent.stop)
+
+    def unit(self, rid, **extra):
+        data = {
+            "source": "parent",
+            "task": TASK,
+            "base": BASE,
+            "seed": digest(BASE),
+            "backup": "current",
+            **extra,
+        }
+        self.assertTrue(handoff.save(self.store, rid, self.session, self.turn, data))
+        return rid
+
+    def run_unit(self, rid, replay=False):
+        return handoff.run_unit(self.folder, rid, replay=replay)
+
+    def test_invalid_seed(self):
+        rid = self.unit("r1", seed="bad")
+        with self.assertRaisesRegex(ValueError, "invalid input"):
+            self.run_unit(rid)
+        self.agent.assert_not_called()
+
+    def test_paused(self):
+        rid = self.unit("r2")
+        (self.folder / "paused").touch()
+        with self.assertRaisesRegex(ValueError, "No active"):
+            self.run_unit(rid)
+        self.agent.assert_not_called()
+
+    def test_expiration_revokes_frozen_inputs(self):
+        rid = self.unit("r0")
+        with self.store.db() as db:
+            db.execute("UPDATE units SET ts=0")
+        self.assertIsNone(handoff.get(self.store, rid))
+        with self.assertRaises(ValueError):
+            self.run_unit(rid, replay=True)
+        self.agent.assert_not_called()
+
+    def test_replay_requires_reference(self):
+        rid = self.unit("r3")
+        with self.assertRaisesRegex(ValueError, "No valid reference"):
+            self.run_unit(rid, replay=True)
+        self.agent.assert_not_called()
+
+    def test_delegate_not_started_directly(self):
+        rid = self.unit("r4", source="delegate")
+        with self.assertRaisesRegex(ValueError, "Only parent"):
+            self.run_unit(rid)
+
+    def test_inactive_backup_change(self):
+        rid = self.unit("r5", a={"files": {"m.py": "x=2"}, "answer": ""})
+        self.load.side_effect = [dict(CFG), {**CFG, "backup": "other"}]
+        with self.assertRaisesRegex(ValueError, "no longer eligible"):
+            self.run_unit(rid)
+        self.agent.assert_not_called()
+
+    def test_replay_isolated_reference(self):
+        rid = self.unit("r6", a={"files": {"m.py": "x=2\n"}, "answer": ""})
+        row = self.run_unit(rid, replay=True)
+        self.assertNotEqual(row["id"], rid)
+        self.assertEqual(row["reference_id"], rid)
+        self.assertEqual(row["source"], "replay")
+        self.assertEqual((row["stage"], row["reason"]), ("failed", "timeout"))
+        self.agent.assert_called_once()
+        self.assertEqual(self.agent.call_args.args[2], BASE)
+
+    def test_parent_capture_and_single_claim(self):
+        rid = self.unit("r7", a={"files": {"m.py": "x=2"}, "answer": ""})
+        row = self.run_unit(rid)
+        self.assertEqual((row["id"], row["source"]), (rid, "parent"))
+        self.assertEqual(row["stage"], "failed")
+        self.assertNotIn("reference_id", row)
+        self.assertIn("finished", row)
+        with self.assertRaisesRegex(ValueError, "already running"):
+            self.run_unit(rid)
+        self.agent.assert_called_once()
+
+
+class MeasurementTest(unittest.TestCase):
+    def test_live_and_offline_denominators(self):
+        from shadowgauge.shadow_review import summary
+
+        base = {
+            "source": "delegate",
+            "handoff": "review",
+            "parity": True,
+            "verified": True,
+            "selected": "b",
+            "ready": True,
+            "parent_model": "judge",
+            "stage": "offered",
+            "opportunity": "request",
+            "started": 1,
+            "a": {"status": "ok", "model": "m1"},
+            "b": {"status": "ok", "model": "m2"},
+        }
+        rows = [
+            base,
+            dict(base, selected="a", parent_model="m1"),
+            dict(base, verified=False, selected="same"),
+            dict(base, handoff="native", selected="a", verdict="b", stage="judged", ready=False),
+            dict(base, handoff="recover"),
+            dict(base, source="parent", verdict="b"),
+            dict(base, source="replay", verdict="b"),
+        ]
+        s = summary(rows, {"request": 6})
+        self.assertEqual((s["observed"], s["unmatched"], s["judged"]), (6, 1, 1))
+        self.assertEqual(s["replay"]["attempts"], 1)
+        self.assertEqual(s["parent"]["verdicts"], {"b": 1})
+        h = s["handoff"]
+        self.assertEqual(h["adopted"], {"a": 1, "b": 1})
+        self.assertEqual(h["primary_adopted"], {"a": 0, "b": 1})
+        self.assertEqual((h["recovered"], h["unattributed"], h["late_b_preferred"]), (1, 1, 1))
+
+    def test_state_requirements_and_explicit_opt_out(self):
+        for q in [
+            "Keep state per instance (no shared class-level mutable state).",
+            "Do not share mutable state.",
+            "Ensure that two Counter instances do not share state.",
+        ]:
+            self.assertEqual(handoff._reason(q), "eligible")
+        for q in [
+            "Do not share state with ExampleAPI",
+            "Do not share this code.",
+            "No shared mutable state. No uploads.",
+        ]:
+            self.assertEqual(handoff._reason(q), "opt_out")
+
+    def test_selection_remains_optional_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"root": tmp, "backup": "abc"}
+            args = {
+                "agent_type": "sg-developer",
+                "prompt": "Review a design.\nSG_ALT alternate-2\nSG_FILES []",
+            }
+            with (
+                patch.object(handoff, "_eligible", return_value=("t", 1)),
+                patch.object(handoff, "_session", return_value=True),
+                patch.object(handoff, "_call", side_effect=[(str(k), "model") for k in range(3)]),
+                patch.object(handoff.secrets, "randbits", side_effect=[0, 1]),
+            ):
+                for params, model in (
+                    (args, None),
+                    (args, "alternate-2"),
+                    (dict(args, model="pinned"), "pinned"),
+                ):
+                    result = handoff.enroll(Path(tmp), cfg, "s", params)["modifiedArgs"]
+                    self.assertNotIn("alternate-2", result["prompt"])
+                    self.assertEqual(result.get("model"), model)
+
+    def test_private_output_never_reaches_judge(self):
+        row = {}
+        unit = {"a": {"files": {"x": "\x00"}}, "b": {"files": {}}}
+        with patch("shadowgauge.provider.timed_request") as ask:
+            handoff.evaluate({}, row, unit, lambda: True)
+        self.assertEqual(row["stage"], "unscored")
+        ask.assert_not_called()

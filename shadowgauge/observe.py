@@ -31,10 +31,34 @@ def _label(value):
     return _SAFE.sub("", value)[:100] or None if isinstance(value, str) else None
 
 
-def _events(path, *, lifecycle_only=False):
+def _seek_recent(stream, since):
+    """Start at a whole record before the time window in a chronological Copilot log."""
+    offset = stream.seek(0, 2)
+    while offset:
+        offset = max(0, offset - 131072)
+        stream.seek(offset)
+        if not offset:
+            return
+        stream.readline()  # possibly partial line
+        pos = stream.tell()
+        try:
+            stamp = dt.datetime.fromisoformat(json.loads(stream.readline())["timestamp"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if stamp.timestamp() < since:
+            stream.seek(pos)
+            return
+
+
+def _events(path, *, lifecycle_only=False, contains=(), since=None):
     seen = set()
-    with path.open(encoding="utf-8-sig", errors="replace") as stream:
-        for line in stream:
+    with path.open("rb") as stream:
+        if since is not None:
+            _seek_recent(stream, since)
+        for raw in stream:
+            line = raw.decode("utf-8-sig", errors="replace")
+            if contains and not any(token in line for token in contains):
+                continue
             if lifecycle_only and not any(
                 token in line for token in ('"subagent.', '"abort"', '"session.shutdown"')
             ):

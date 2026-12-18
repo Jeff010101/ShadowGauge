@@ -395,7 +395,7 @@ class JudgeComparisonTests(unittest.TestCase):
         self.assertEqual(current["executed_models"], {"first": 1, "parent": 1, "third": 1})
         self.assertEqual(current["different_model"], 2)
         self.assertEqual(current["started"], 3)
-        main, history = experiment_section(groups).split("历史选模策略")
+        main, history = experiment_section(groups).split("Past model-selection policies")
         self.assertNotIn("free_choice", main)
         self.assertIn("intent × 1", main)
         self.assertIn("second × 1", main)
