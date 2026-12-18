@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -146,15 +147,19 @@ def endpoint(url):
 
 def check_service(s):
     endpoint(s["url"])
-    if type(s.get("max_tokens", 0)) is not int or s.get("max_tokens", 0) < 0:
-        raise ValueError("Output token budget must be a nonnegative integer.")
+    budget = s.get("max_tokens", 0)
+    if budget == "auto":
+        if s.get("key_source") != "exampleapi":
+            raise ValueError("Automatic output budget discovery requires --exampleapi.")
+    elif type(budget) is not int or budget < 0:
+        raise ValueError("Use a nonnegative output token budget or auto with ExampleAPI.")
     if s.get("key_source") == "exampleapi":
         if s["url"] != EXAMPLEAPI_URL or "key_env" in s:
             raise ValueError("The ExampleAPI credential is restricted to the ExampleAPI endpoint.")
     elif "key_source" in s or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s.get("key_env", "")):
         raise ValueError("Use an environment variable name, never a key value.")
-    if not s["model"].strip() or not 1 <= s["timeout"] <= 90:
-        raise ValueError("Set a model and timeout of 1–90 seconds.")
+    if not s["model"].strip() or not 1 <= s["timeout"] <= threading.TIMEOUT_MAX:
+        raise ValueError("Set a model and a supported timeout of at least one second.")
     if "price" in s and (
         len(s["price"]) != 2 or any(not math.isfinite(n) or not 0 <= n <= 1e6 for n in s["price"])
     ):
@@ -211,11 +216,40 @@ def proposed_files(files, paths):
     return {path: result[path] for path in paths}
 
 
+def _exampleapi_output_limit(model, token, timeout):
+    """Read the selected route's output limit. Never send the brief or follow redirects."""
+    conn = http.client.HTTPSConnection(endpoint(EXAMPLEAPI_URL).hostname, timeout=min(5, timeout))
+    try:
+        conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + token})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            return None
+        data = json.loads(raw)
+        routes = data.get("data") if isinstance(data, dict) else None
+        if isinstance(routes, list):
+            for route in routes:
+                if isinstance(route, dict) and route.get("id") == model:
+                    limit = route.get("max_output_tokens")
+                    return limit if type(limit) is int and limit > 0 else None
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        pass
+    return None
+
+
 def request(s, brief):
     token = api_key(s)
     u = endpoint(s["url"])
     if not token:
         return {"status": "missing_key"}
+    budget = s.get("max_tokens", 0)
+    result = {}
+    if budget == "auto":
+        budget = _exampleapi_output_limit(s["model"], token, s["timeout"])
+        result["budget_source"] = "exampleapi_catalog" if budget else "catalog_unavailable"
+        result["output_budget"] = budget
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     system = GROUP_SYSTEM if "files" in brief else SYSTEM
     if brief.get("mode") == "answer":
@@ -231,7 +265,7 @@ def request(s, brief):
         {
             "model": s["model"],
             "stream": False,
-            **({"max_tokens": s["max_tokens"]} if s.get("max_tokens") else {}),
+            **({"max_tokens": budget} if budget else {}),
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(brief, ensure_ascii=False)},
@@ -240,20 +274,20 @@ def request(s, brief):
     )
     connect = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
     conn = connect(u.hostname, u.port, timeout=s["timeout"])
-    result = {}
     try:
         # Redirects are never followed. Do not include error bodies or tokens in telemetry.
         conn.request("POST", u.path, body.encode(), headers)
         response = conn.getresponse()
         if response.status != 200:
             return {
+                **result,
                 "status": "request_too_large"
                 if response.status == 413
-                else f"http_{response.status}"
+                else f"http_{response.status}",
             }
         raw = response.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
-            return {"status": "oversized"}
+            return dict(result, status="oversized")
         data = json.loads(raw)
         usage = data.get("usage") or {}
         for key, field in [("prompt_tokens", "input"), ("completion_tokens", "output")]:
@@ -308,9 +342,9 @@ def request(s, brief):
             return dict(result, status="invalid")
         return dict(result, status="ok", content=text)
     except TimeoutError:
-        return {"status": "timeout"}
+        return dict(result, status="timeout")
     except (OSError, http.client.HTTPException):
-        return {"status": "connection_error"}
+        return dict(result, status="connection_error")
     except (
         ValueError,
         KeyError,

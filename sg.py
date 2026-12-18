@@ -17,6 +17,10 @@ from shadowgauge.integrations import (
 )
 
 
+def _output_budget(value):
+    return "auto" if value == "auto" else int(value)
+
+
 def parser():
     p = argparse.ArgumentParser(prog="shadowgauge")
     p.add_argument("--data", type=Path, default=Path(sys.argv[0]).resolve().parent / ".shadowgauge")
@@ -175,9 +179,9 @@ def parser():
             )
             cmd.add_argument(
                 "--max-output-tokens",
-                type=int,
+                type=_output_budget,
                 default=0,
-                help="0 uses the provider default",
+                help="auto requests the ExampleAPI route's output limit. 0 uses the provider default.",
             )
             cmd.add_argument(
                 "--verbose",
@@ -352,7 +356,7 @@ def main():
                 "url": args.baseline_url,
                 "model": args.baseline_model,
                 "key_env": args.baseline_key_env,
-                "max_tokens": args.max_output_tokens,
+                "max_tokens": 0 if args.max_output_tokens == "auto" else args.max_output_tokens,
                 "timeout": args.timeout,
             }
             if args.baseline_price:

@@ -26,8 +26,16 @@ Send this JSON to the configured ExampleAPI `POST /v1/chat/completions` endpoint
 }
 ```
 
+## Checking the route limit
+
+On the same day, the authenticated `GET /v1/models` entry for `exampleapi/code` listed `max_output_tokens=65536` and `context_window=1000000`. The first value applies to generated output. We sent it as `max_tokens`. The 8-line and 1,130-line variants of the synthetic prompt above finished with `stop` at 73 and 10,398 tokens respectively. The longer one took 49.1 seconds.
+
+We also tested automatic lookup through the ShadowGauge request and collection code, outside the IDE. The input was a 2,200-line Python fixture using the same numbering pattern, with a final newline. We asked the worker to return the entire file verbatim in the usual JSON envelope. The resolved model was `claude-sonnet-5-5`. The decoded file matched byte for byte. The call used 25,591 input tokens and 25,546 output tokens in 119.4 seconds, beyond the former 90-second local timeout ceiling.
+
+These observations show that 4,096 was not a hard route limit. They do not establish which service layer selects the default or whether it is intentional. A route's advertised output limit can also exceed what a particular request can use.
+
 ## Questions for the ExampleAPI team
 
 Is the observed 4,096-token default intentional for this route? Which layer sets the effective budget when the client omits the field? Please confirm the recommended output budget for multi-file code generation. The results above apply to the tested route and model. Server-side traces are needed to locate the default.
 
-In ShadowGauge, `--max-output-tokens 0` omits the field. An explicit budget can help with long proposals and may increase cost or latency. See the [user guide](user-guide.md#排查候选输出截断).
+In ShadowGauge, `--max-output-tokens auto` requests the selected ExampleAPI route's advertised limit. If discovery fails, the request omits the field and records `catalog_unavailable`. The existing `--max-output-tokens 0` option always omits it. See the [user guide](user-guide.md#排查候选输出截断).

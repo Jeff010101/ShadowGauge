@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sg
 from shadowgauge.integrations import load, profile, uninstall
@@ -115,3 +115,73 @@ class ExampleAPICredentialTests(unittest.TestCase):
             self.assertNotIn(self.secret.encode(), data)
             self.assertEqual(json.loads(data)["model"], EXAMPLEAPI_MODEL)
             conn.close.assert_called_once()
+
+    def test_auto_uses_selected_route_output_limit_and_preserves_truncation(self):
+        self.install("--paired", "--max-output-tokens", "auto", "--timeout", "600")
+        service = load(profile(self.data, self.ws, "vscode"))["b"]
+        catalog = Mock(status=200)
+        catalog.read.return_value = json.dumps(
+            {
+                "data": [
+                    {"id": "other", "max_output_tokens": 30},
+                    {"id": EXAMPLEAPI_MODEL, "context_window": 1000000, "max_output_tokens": 43000},
+                ]
+            }
+        ).encode()
+        reply = Mock(status=200)
+        reply.read.return_value = b'{"choices":[{"finish_reason":"length"}]}'
+        with patch("http.client.HTTPSConnection") as https:
+            conn = https.return_value
+            conn.getresponse.side_effect = [catalog, reply]
+            result = request(service, {"task": "private"})
+            get, post = conn.request.call_args_list
+            self.assertEqual(get.args, ("GET", "/v1/models"))
+            self.assertEqual(get.kwargs, {"headers": {"Authorization": "Bearer " + self.secret}})
+            self.assertEqual(post.args[:2], ("POST", "/v1/chat/completions"))
+            self.assertEqual(json.loads(post.args[2])["max_tokens"], 43000)
+            self.assertEqual(https.call_args.kwargs["timeout"], 600)
+            self.assertEqual(result["status"], "output_limit")
+            self.assertEqual(result["output_budget"], 43000)
+            self.assertEqual(result["budget_source"], "exampleapi_catalog")
+
+    def test_auto_falls_back_without_retry_or_guessing_a_budget(self):
+        service = dict(self.service, max_tokens="auto")
+        reply = Mock(status=200)
+        reply.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": json.dumps({"content": "ok"})}}]}
+        ).encode()
+        bad = Mock(status=200)
+        bad.read.return_value = b"bad json"
+        for catalog in (
+            TimeoutError(),
+            Mock(status=302),
+            bad,
+            *[
+                Mock(status=200, read=Mock(return_value=json.dumps({"data": [entry]}).encode()))
+                for entry in (
+                    {"id": "other", "max_output_tokens": 100},
+                    {"id": EXAMPLEAPI_MODEL, "context_window": 1000000},
+                    {"id": EXAMPLEAPI_MODEL, "max_output_tokens": True},
+                    {"id": EXAMPLEAPI_MODEL, "max_output_tokens": -1},
+                )
+            ],
+        ):
+            with self.subTest(catalog=catalog), patch("http.client.HTTPSConnection") as https:
+                conn = https.return_value
+                conn.getresponse.side_effect = [catalog, reply]
+                result = request(service, {})
+                self.assertEqual(conn.request.call_count, 2)
+                self.assertNotIn("max_tokens", json.loads(conn.request.call_args.args[2]))
+                self.assertEqual(result["budget_source"], "catalog_unavailable")
+                self.assertIsNone(result["output_budget"])
+                self.assertEqual(result["content"], "ok")
+
+    def test_auto_requires_verified_exampleapi_endpoint(self):
+        custom = dict(self.service, max_tokens="auto", url="https://other.invalid/chat/completions")
+        with patch("http.client.HTTPSConnection") as https:
+            with self.assertRaises(ValueError):
+                request(custom, {})
+            del custom["key_source"]
+            with self.assertRaises(ValueError):
+                request(dict(custom, key_env="OTHER_KEY"), {})
+            https.assert_not_called()

@@ -321,6 +321,8 @@ def manage_paired(folder, cfg, action):
             "native_model": r.get("a", {}).get("model"),
             "native_selection": r.get("a", {}).get("selection_source"),
             "candidate_model": r.get("b", {}).get("model"),
+            "candidate_output_budget": r.get("b", {}).get("output_budget"),
+            "candidate_budget_source": r.get("b", {}).get("budget_source"),
             "native_host_total_tokens": r.get("a", {}).get("host_total_tokens"),
         }
         for r in runs[:5]
@@ -331,6 +333,8 @@ def manage_paired(folder, cfg, action):
                 "mode": "paired",
                 "paused": paused.exists(),
                 "key_available": bool(api_key(cfg["b"])),
+                "max_output_tokens": cfg["b"].get("max_tokens", 0),
+                "api_timeout_seconds": cfg["b"]["timeout"],
                 "daily_limit": cfg["limit"] or "unlimited",
                 "scope": cfg["allow"],
                 "since": since,

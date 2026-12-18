@@ -447,6 +447,8 @@ def generate(store, days=30, *, since=0, paired_root=None):
         "委派子代理",
         "主模型回报可选数量",
         "主模型选型",
+        "B 请求输出上限",
+        "B 输出上限来源",
     ]
     lines = []
     for r in rows:
@@ -507,6 +509,8 @@ def generate(store, days=30, *, since=0, paired_root=None):
                 a.get("task_agent") or "—",
                 r.get("worker_options", "—"),
                 r.get("worker_choice") or "—",
+                b.get("output_budget") or "—",
+                b.get("budget_source") or "—",
             ]
         )
     with (store.folder / "pairs.csv").open("w", encoding="utf-8-sig", newline="") as f:
