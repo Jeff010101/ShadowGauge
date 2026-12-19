@@ -96,6 +96,11 @@ def parser():
                 help="Copilot native and API proposals, no wait at delivery. Includes scoped self-edits and local replay inputs.",
             )
             cmd.add_argument(
+                "--include-worktrees",
+                action="store_true",
+                help="Unified: include explicitly targeted files in registered Git worktrees of this project.",
+            )
+            cmd.add_argument(
                 "--shadow",
                 action="store_true",
                 help="Also evaluate ordinary Copilot delegations asynchronously. Sends the delegated prompt, scoped sources and both outputs to the configured API for blind judging.",
@@ -147,7 +152,7 @@ def parser():
             scope.add_argument(
                 "--all-tasks",
                 action="store_true",
-                help="Request pairing for every unit, including answers and workspace-wide UTF-8 text edits. Sends the task and selected file contents.",
+                help="Pair every task. Continuous pairing can send selected UTF-8 project files even if hidden or ignored by Git.",
             )
             cmd.add_argument(
                 "--context-first",
@@ -351,6 +356,8 @@ def main():
 
         if args.unified:
             args.paired = args.shadow = True
+        if args.include_worktrees and not args.unified:
+            raise ValueError("--include-worktrees requires --unified.")
         if args.limit is None:
             args.limit = 0 if args.paired else 12
         local = args.pilot in ("observe", "native")
@@ -387,6 +394,11 @@ def main():
                 "timeout": args.timeout,
             },
         }
+        if args.include_worktrees:
+            cfg["include_worktrees"] = True
+            print(
+                "Registered Git worktrees share the project's file scope for explicitly targeted tasks."
+            )
         if args.judge_model or args.judge_url or args.judge_key_env:
             if (
                 not args.unified
@@ -519,7 +531,9 @@ def main():
             )
         if args.all_tasks:
             print(
-                "All tasks: questions and small edits included. Eligible text across the workspace may be shared."
+                "Continuous pairing can share selected hidden and Git-ignored project text."
+                if cfg.get("paired")
+                else "All tasks include answers and eligible project text."
             )
         print(
             "Daily context request limit (UTC):"

@@ -184,12 +184,16 @@ def _find(events, fingerprint, launch_ts, since, bound_session=None):
             # Copilot can batch tool calls long before preToolUse runs. The hook
             # already bound this snapshot to a unique call in this session.
             if (
-                kind == "subagent.started"
-                and agent
-                and isinstance(key, str)
-                and sha((bound_session + "\0" + key).encode()) == fingerprint
+                not isinstance(key, str)
+                or sha((bound_session + "\0" + key).encode()) != fingerprint
             ):
+                continue
+            if kind == "subagent.started" and agent:
                 yield key, agent, ts, None
+                return
+            if kind in ("subagent.failed", "subagent.aborted", "subagent.cancelled") or (
+                kind == "tool.execution_complete" and data.get("success") is False
+            ):
                 return
             continue
         if kind == "tool.execution_start" and not agent and data.get("toolName") == "task":
@@ -243,6 +247,11 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
     unit = get(store, row["id"]) if cfg.get("unified") else None
     try:
         if unit:
+            if unit.get("tree") or unit.get("mounts"):
+                from .checkouts import Checkouts
+
+                Checkouts(cfg).verify(unit)
+                row["linked_worktree"] = True
             base = unit["base"]
             prompt = unit["task"]
             put(store, row["id"], child=child)
@@ -375,7 +384,9 @@ def run(folder, session, fingerprint, launch_ts, *, enrolled=False):
 
         if time.time() - path.stat().st_mtime > TTL:
             return False
-        return active() and (time.time() - launch_ts < 60 if searching else True)
+        # A queued parallel task can wait behind other agents. A bound call ID
+        # stays unambiguous even when the original turn has already moved on.
+        return active() and (enrolled or not searching or time.time() - launch_ts < 60)
 
     with closing(_events(path, following, launch_ts - 10)) as events:
         for key, child, ts, prompt in _find(
@@ -402,7 +413,7 @@ def run(folder, session, fingerprint, launch_ts, *, enrolled=False):
                     row["opportunity"] = unit.get("opportunity", tag)
                 elif enrolled or since > launch_ts:
                     continue  # No proof the earlier dispatch was eligible.
-            reason = delegation_reason(task, self_contained=bool(unit and unit["base"] == {}))
+            reason = delegation_reason(task, frozen=bool(unit and unit.get("source") == "delegate"))
             if reason != "eligible" or (
                 cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]
             ):

@@ -322,7 +322,7 @@ When needed, instead request one virtual action and await its result:
 Respect any instruction not to test. Prefer finishing directly when possible."""
 
 
-_REVIEW = re.compile(r"^\s*(?:read[ -]only\b|只读(?:审查|评审|分析|检查))", re.IGNORECASE)
+_REVIEW = re.compile(r"^\s*(?:read[ -]only\b|analysis only\b|只读|仅分析)", re.IGNORECASE)
 
 
 def decode_action(text, task):
@@ -341,7 +341,7 @@ def decode_action(text, task):
         if (
             _REVIEW.match(task)
             and value
-            and not re.search(r"[{}]|^<|^diff --git|^--- ", value, re.MULTILINE)
+            and not re.search(r"^<|^diff --git|^--- ", value, re.MULTILINE)
         ):
             return {"action": "finish", "files": {}, "answer": value}, "read_only_text"
         return None, "non_json"

@@ -46,7 +46,7 @@ EVERY = """On every user request automatically pair every independently reviewab
 including small edits, documentation, configuration, questions, reviews and plans. Pair before
 editing or answering. Revisit dependent units when ready. Do not pair tool calls or the pairing
 procedure itself. Respect user opt-outs, permissions and project rules. Skip sensitive material.
-Select only necessary workspace UTF-8 text. Never send credentials, ignored files or binaries.
+Select only necessary workspace UTF-8 text. Never send credentials or raw binaries.
 Use fix/feature/test/refactor or edit for changes, including new files. Use answer for read-only
 work or advice on operations such as renames. Only the parent performs authorized operations.
 Do not send a transcript, paste file contents into task or invent edits to get a comparison."""
@@ -106,9 +106,10 @@ PARALLEL = (
 
 def parent_rules(cfg):
     if cfg.get("unified"):
-        from .handoff import CHOICE, GUIDE
+        from .handoff import CHOICE, GUIDE, WORKTREE_HINT
 
-        return GUIDE if cfg.get("worker_model") else GUIDE + "\n" + CHOICE
+        guide = GUIDE + (WORKTREE_HINT if cfg.get("include_worktrees") else "")
+        return guide if cfg.get("worker_model") else guide + "\n" + CHOICE
     broad = cfg.get("all_tasks") or cfg.get("paired")
     inputs = (
         "kind, paths (all change paths for edits, optional existing context paths for answer)"
@@ -158,7 +159,9 @@ def parent_rules(cfg):
             dispatch += "\nIf the named worker is missing, use a fresh general-purpose subagent with exactly worker_message."
     scope = EVERY if broad else SCOPED.format(allow=", ".join(cfg["allow"]))
     if cfg.get("paired"):
-        if not cfg.get("all_tasks"):
+        if cfg.get("all_tasks"):
+            scope += "\nNamed project text can include ignored and hidden files."
+        else:
             scope += "\nRestrict all context and target files to: " + ", ".join(cfg["allow"])
         dispatch = dispatch.replace(
             "optional opportunity ID", "the current ShadowGauge opportunity ID"

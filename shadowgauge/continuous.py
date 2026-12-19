@@ -8,8 +8,8 @@ from contextlib import closing
 
 from .integrations import (
     COPILOT_BACKGROUND,
+    OPT_OUT,
     PARALLEL,
-    classify,
     load,
     parent_rules,
     sha,
@@ -132,36 +132,51 @@ def check_turn(store, cfg, tag):
         )
 
 
+# Keep the pairing decision independent of the pilot's task and offload policies.
+# A topic (e.g. password validation or a network driver) is not an opt-out.
+_NO_TRANSFER = re.compile(
+    r"\blocal[- ]only\b|\b(?:do not|don't|never) use [^.!?\n]*,\s*(?:the )?network\b|"
+    r"\b(?:do not|don't|never|skip|disable|avoid|without|no)\s+"
+    r"(?:(?:use|using|send to|call)\s+)?(?:shadowgauge|exampleapi|offload(?:ing)?|uploads?|"
+    r"sending|send|sharing|share(?! (?:mutable |instance |class-level )?state\b(?! with ))|"
+    r"external (?:access|services?|APIs?|actions?|assets?|tools?|calls?|requests?|sharing|providers?)|"
+    r"network(?:ing)?(?! (?:driver|adapter|dependency|dependencies|interfaces?)\b))\b"
+    r"|(?:不要|禁止|别|不用|跳过|不允许|不能|无需).{0,12}(?:发送|上传|联网|外发|外传|分享|传给|exampleapi|shadowgauge)"
+    r"|仅限?本地",
+    re.IGNORECASE,
+)
+
+
 def _reason(text):
-    from .context import SKIP
     from .core import PRIVATE_VALUE, SENSITIVE
-    from .pilot import DENY
 
     if not text.strip():
         return "empty"
-    # Requirements about independent object state are not transfer requests.
-    screened = re.sub(
-        r"(?i)\b(?:(?:instances|objects) do not share |no shared (?:class-level |instance-level )?(?:mutable )?|do not share (?:mutable |instance |class-level ))state\b(?=\s*(?:[.,;)]|$))",
-        "",
-        text,
-    )
-    if SKIP.search(text) or DENY.search(screened):
+    if OPT_OUT.search(text) or _NO_TRANSFER.search(text):
         return "opt_out"
-    if "\0" in text or SENSITIVE.search(text) or PRIVATE_VALUE.search(text):
+    if (
+        "\0" in text
+        or SENSITIVE.search(text)
+        or PRIVATE_VALUE.search(text)
+        or re.search(r"(?i)\bmy (?:password|credentials?|secrets?)\b|我的(?:密码|凭据|密钥)", text)
+    ):
         return "sensitive"
-    return classify(text, all_tasks=True)
+    return "eligible"
 
 
-def delegation_reason(prompt, *, self_contained=False):
-    # A read-only worker can be told to avoid side effects. Only screen out
-    # this execution constraint for explicit, file-free units. The parent
-    # request and the actual instructions sent to both workers stay intact.
-    if self_contained:
-        prompt = re.sub(
-            r"(?i)\bno external actions,\s*(?:code or data,\s*)?no writes(?=\s*[.;!]|$)",
-            "",
-            prompt,
-        )
+_OFFLINE_TOOLS = re.compile(
+    r"\b(?:no|do not use|don't use|without) (?:external (?:actions|assets|tools)|(?:the )?network(?: (?:access|calls|requests))?)"
+    r"(?=[ \t]*(?:[.,;!)]|\r?$|and no\b))",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def delegation_reason(prompt, *, frozen=False):
+    # A frozen worker has no host network or external tools. Only mask these
+    # execution constraints for screening. Both workers still receive them.
+    # The user's own prompt and ordinary delegations never use this exception.
+    if frozen:
+        prompt = _OFFLINE_TOOLS.sub("", prompt)
     # A parent's "do not recurse" instruction is local to the child. Never apply
     # this exception to user messages, transfer restrictions or general opt-outs.
     return _reason(
@@ -267,6 +282,24 @@ def _before_task(folder, session, raw):
     return {"modifiedArgs": {**args, "model": row[0]}} if row and row[0] else {}
 
 
+def _capture_event(folder, cfg, session, source, handler, *args):
+    """Keep the native tool running even if a comparison is out of scope."""
+    from .core import IgnoredFile
+    from .followup import skipped
+
+    try:
+        result = handler(folder, cfg, session, *args)
+    except IgnoredFile:
+        skipped(folder, session, source, "git_ignored")
+    except (OSError, ValueError):
+        skipped(folder, session, source, "unavailable_or_out_of_scope")
+    else:
+        if source == "delegate" and not result:
+            skipped(folder, session, source, "not_enrolled")
+        return result or {}
+    return {}
+
+
 def on_event(folder, cfg, event, followup, tool):
     from .integrations import START
 
@@ -286,7 +319,7 @@ def on_event(folder, cfg, event, followup, tool):
             from .handoff import EDIT_TOOLS, capture, checkpoint
 
             if name in EDIT_TOOLS and "toolResult" not in event:
-                capture(folder, cfg, session, event)
+                return _capture_event(folder, cfg, session, "edit", capture, event)
             elif not name and "stopReason" in event:
                 checkpoint(folder, cfg, session, sid)
             return {}
@@ -327,8 +360,22 @@ def on_event(folder, cfg, event, followup, tool):
                     try:
                         if cfg.get("unified") and args.get("agent_type") == "sg-developer":
                             from .handoff import enroll
+                            from .shadow_agent import CONTRACT
 
-                            return enroll(folder, cfg, session, args, sid)
+                            prompt = args.get("prompt") or ""
+                            if (
+                                cfg.get("all_tasks")
+                                and isinstance(prompt, str)
+                                and "SG_FILES" not in prompt
+                                and not prompt.startswith(CONTRACT)
+                            ):
+                                # Use the existing passive observer when a worker has
+                                # no file manifest. Never rewrite the native request.
+                                launch(folder, cfg, session, args)
+                                return {}
+                            return _capture_event(
+                                folder, cfg, session, "delegate", enroll, args, sid
+                            )
                         launch(folder, cfg, session, args)
                         if cfg.get("unified"):
                             return {}
@@ -437,12 +484,15 @@ def on_event(folder, cfg, event, followup, tool):
             (folder / "session-started").touch()
             return {"additionalContext": _reminder(handle, 1)}
         if followup and reason == "eligible" and cfg.get("unified"):
+            from .handoff import WORKTREE_HINT
+
             return {
                 "additionalContext": (
                     "For this follow-up, delegate fresh independent work to sg-developer in parallel "
                     "before starting it yourself. End each prompt with SG_FILES and a JSON path array. "
                     "Include related tests. Keep integration in the parent. Respect opt-outs, "
                     "never repeat existing work or wait for extra results."
+                    + (WORKTREE_HINT if cfg.get("include_worktrees") else "")
                 )
             }
         if followup or reason not in ("eligible", "empty"):
@@ -512,8 +562,9 @@ def manage_paired(folder, cfg, action):
         dispatched = counts(store, since)
         stats["shadow"] = {**summary(background, dispatched), "latest": background[:5]}
         if cfg.get("unified"):
-            from .followup import activities
+            from .followup import activities, skip_counts
 
+            stats["shadow"]["hook_skips"] = skip_counts(store, since)
             stats["shadow"]["requests"] = funnel(
                 background, dispatched, nudges, activities(store, since)
             )
@@ -599,6 +650,7 @@ def manage_paired(folder, cfg, action):
                 "api_timeout_seconds": cfg["b"]["timeout"],
                 "daily_limit": cfg["limit"] or "unlimited",
                 "scope": cfg["allow"],
+                "include_worktrees": bool(cfg.get("include_worktrees")),
                 "since": since,
                 "worker_model": cfg.get("worker_model") or "client default",
                 **stats,

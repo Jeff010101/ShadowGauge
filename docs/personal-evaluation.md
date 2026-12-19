@@ -17,6 +17,8 @@ In unified mode **A** is the native subagent and **B** is the candidate API. Eac
 
 Ordinary subagents may have additional tools. Their background evaluations, direct parent edits and replays are separate from live reviews. A background judge can assess two completed answers but cannot say what the parent would have chosen.
 
+In `shadow.csv`, `Linked worktree` flags comparisons that included a linked Git checkout. One delegation can span multiple checkouts. Direct edits in the same request are grouped separately for each checkout.
+
 ## Separate four observations
 
 The parent assesses each proposal against the request before choosing. ShadowGauge maps the anonymous labels back to A and B. Look at these fields together in `shadow.csv`.
@@ -52,6 +54,7 @@ Use `Full ID` to join records and `Replay source ID` to link retries. Keep failu
 
 - **Requests.** `shadow.requests.coverage` divides the number of eligible requests with a started delegation comparison by all eligible requests. Multiple launches in a turn count once. Direct-only comparisons and requests with no launch are separate. A request in progress can change categories. Unmeasured reasons reflect observed activity. A terminal command alone gives no safe basis for reconstructing the original files.
 - **Delegations.** `shadow.coverage` divides started delegation comparisons by observed delegations. The denominator includes observed dispatches without tracking records. Direct edits and replays stay outside this rate. A missing denominator gives no rate.
+- **Skipped events.** `shadow.hook_skips` groups skipped edits and delegations by reason. One request can generate several skips and still start a comparison. Skips count toward neither API failures nor quality votes.
 - **Quality.** In `shadow.handoff.preference`, divide `b_at_least_as_good` by `quality_known` to measure how often B matched or beat A among explicit quality ratings on comparable live reviews. Both can be unacceptable. The `by_model` and `by_first` choice counts include only explicit, acceptable ties. Compare the two splits to check for reviewer overlap and presentation effects.
 - **Review agreement.** `shadow.handoff.audits` compares a [second opinion](user-guide.md#optional-second-opinion) with the parent's quality rating. Agreement requires matching conditions, a reported model distinct from both workers and the parent, and a comparable outcome on both sides. A verdict of neither does not establish equality. The CSV distinguishes a different endpoint from a different model. Late results get a background verdict only. They never become live votes.
 - **Follow-up.** After a verified match, ShadowGauge keeps local hashes of changed paths, original and adopted text. At later eligible turn boundaries it checks observed editor writes against the latest adoption per path. A change to any tracked file can flag a revision or a restoration of that file. A recognized validation command with an exit code in the same chat is associated with the latest adopted turn. A failing check could concern unrelated work. Manual edits, changes made solely through the shell and missing events may go unseen. Missing observations are unknown, even if the original proposal passed every test.

@@ -603,6 +603,11 @@ class ContinuousPairingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.worker(ticket)
         (self.root / ".gitignore").write_text("input.dat\n", encoding="utf8")
+        # All-task pairing accepts an explicitly named ignored asset. It stays local.
+        live = self.engine.prepare(**args, assets=["input.dat"])
+        self.assertIn("ticket", live)
+        self.assertNotIn("changed", str(live))
+        self.engine.cfg["all_tasks"] = False
         with self.assertRaises(ValueError):
             self.engine.prepare(**args, assets=["input.dat"])
 

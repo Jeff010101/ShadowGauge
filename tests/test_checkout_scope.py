@@ -1,0 +1,311 @@
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from shadowgauge import handoff
+from shadowgauge.checkouts import Checkouts
+from shadowgauge.continuous import _init
+from shadowgauge.core import Store, digest
+from shadowgauge.shadow import _claim, records
+from shadowgauge.shadow_agent import CONTRACT
+
+
+class CheckoutTests(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = home / "main"
+        self.link = home / "other checkout"
+        self.root.mkdir()
+        self.link.mkdir()
+        self.main = self.root / "a.py"
+        self.other = self.link / "a.py"
+        self.main.write_text("main", encoding="utf8")
+        self.other.write_text("linked", encoding="utf8")
+        self.store = Store(home / "profile")
+        self.folder = self.store.folder
+        self.cfg = {
+            "root": str(self.root),
+            "unified": True,
+            "paired": True,
+            "allow": ["*.py"],
+            "include_worktrees": True,
+            "backup": "install",
+            "limit": 0,
+        }
+        self.sid = "test"
+        self.session = digest(self.sid)
+        with self.store.db() as db:
+            _init(db)
+            db.execute("INSERT INTO nudges VALUES('tag',?,'eligible',0)", (time.time() - 1,))
+            db.execute("INSERT INTO pair_sessions VALUES(?,'test','tag',NULL,0)", (self.session,))
+        self.registry = self.enterContext(
+            patch("shadowgauge.observe._linked_worktrees", return_value=(self.link,))
+        )
+        self.common = self.enterContext(
+            patch("shadowgauge.checkouts._common", return_value=self.root / ".git")
+        )
+        events = home / "events.jsonl"
+        events.touch()
+        self.enterContext(patch.object(handoff, "_session", return_value=events))
+        self.enterContext(patch.object(handoff, "_request", return_value="Edit the module"))
+        self.spawn = self.enterContext(patch("shadowgauge.shadow.spawn"))
+
+    def edit(self, target):
+        handoff.capture(
+            self.folder,
+            self.cfg,
+            self.session,
+            {"sessionId": self.sid, "toolName": "edit", "toolArgs": {"path": str(target)}},
+        )
+
+    def checkpoint(self):
+        handoff.checkpoint(self.folder, self.cfg, self.session)
+
+    def enroll(
+        self,
+        paths,
+        guard="No external actions. No network access and no writes. No external assets.",
+    ):
+        args = {
+            "agent_type": "sg-developer",
+            "prompt": "Update the function. "
+            + guard
+            + "\nSG_FILES "
+            + json.dumps([str(p) for p in paths]),
+        }
+        with patch.object(handoff, "_call", return_value=("call", "parent")):
+            return handoff.enroll(self.folder, self.cfg, self.session, args)
+
+    def test_direct_edits_split_same_name_and_keep_first_base(self):
+        self.edit(self.main)
+        self.edit(self.other)
+        self.other.write_text("middle", encoding="utf8")
+        self.edit(self.other)
+        self.main.write_text("main 2", encoding="utf8")
+        self.other.write_text("linked 2", encoding="utf8")
+        self.checkpoint()
+        self.checkpoint()
+        self.assertEqual(self.spawn.call_count, 2)
+        units = handoff._units(self.store, self.session, "tag")
+        self.assertEqual(len(units), 2)
+        self.assertEqual(
+            {unit["base"]["a.py"]: unit["a"]["files"]["a.py"] for unit in units.values()},
+            {"main": "main 2", "linked": "linked 2"},
+        )
+        self.assertNotIn(str(self.link), json.dumps(units))
+
+    def test_linked_delegation_delivery_and_exact_readback(self):
+        result = self.enroll([self.other])
+        brief = json.loads(result["modifiedArgs"]["prompt"][len(CONTRACT) :])
+        self.assertEqual(brief["sources"], {"a.py": "linked"})
+        self.assertIn("No network access", brief["task"])
+        rid = digest(self.session + "\0call")
+        handoff.put(self.store, rid, child="worker")
+        handoff.publish(
+            self.store,
+            rid,
+            {"status": "ok", "content": {"files": {"a.py": "proposed"}, "answer": ""}},
+        )
+        self.main.write_text("different", encoding="utf8")
+        response = handoff.deliver(
+            self.folder,
+            self.cfg,
+            {
+                "sessionId": self.sid,
+                "agentId": "worker",
+                "response": json.dumps({"action": "finish", "files": {"a.py": "native"}}),
+            },
+        )
+        self.assertIn("Compare X and Y", response["modifiedResponse"])
+        _claim(self.store, {"id": rid, "ts": time.time(), "stage": "offered"}, 0)
+        self.edit(self.other)
+        self.edit(self.main)
+        self.main.write_text("native", encoding="utf8")
+        self.other.write_text("proposed", encoding="utf8")
+        self.checkpoint()
+        row = records(self.store, 0)[0]
+        self.assertEqual((row["selected"], row["verified"]), ("b", True))
+        self.spawn.assert_called_once()
+        parent = handoff.get(self.store, digest("tag\0parent"))
+        self.assertEqual(parent["a"]["files"], {"a.py": "native"})
+
+    def test_unregistered_moved_and_other_repository_do_not_cross_scope(self):
+        with self.assertRaises(ValueError):
+            Checkouts({**self.cfg, "include_worktrees": False}).group([str(self.other)])
+        with self.assertRaises(ValueError):
+            self.edit(self.root.parent / "elsewhere" / "a.py")
+        self.edit(self.link / ".." / "private.py")
+        self.assertFalse(handoff._units(self.store, self.session, "tag"))
+        self.edit(self.other)
+        self.other.write_text("new", encoding="utf8")
+        self.registry.return_value = ()
+        self.checkpoint()
+        self.registry.return_value = (self.link,)
+        self.common.side_effect = lambda root: root / ".git"
+        self.checkpoint()
+        self.spawn.assert_not_called()
+
+    def test_no_opt_out_bypass(self):
+        self.assertFalse(self.enroll([self.other], "No network. Do not send the file."))
+        self.assertFalse(self.enroll([self.other], "No external actions. Local only."))
+        with self.store.db() as db:
+            db.execute("UPDATE pair_sessions SET turn=NULL")
+        self.assertFalse(self.enroll([self.other]))
+        self.edit(self.other)
+        self.assertFalse(handoff._units(self.store, self.session, "tag"))
+
+    def test_mixed_checkouts_share_one_proposal_and_one_verified_vote(self):
+        msg = self.enroll([self.main, self.other, self.main])
+        brief = json.loads(msg["modifiedArgs"]["prompt"][len(CONTRACT) :])
+        one, two = "checkout1/a.py", "checkout2/a.py"
+        self.assertEqual(brief["sources"], {one: "main", two: "linked"})
+        self.assertNotIn(str(self.root.parent), str(brief))
+        rid = digest(self.session + "\0call")
+        handoff.put(
+            self.store,
+            rid,
+            child="worker",
+            b={"files": {one: "B1", two: "B2"}, "answer": ""},
+            b_time=time.time() - 1,
+        )
+        delivery = handoff.deliver(
+            self.folder,
+            self.cfg,
+            {
+                "sessionId": self.sid,
+                "agentId": "worker",
+                "response": json.dumps({"action": "finish", "files": {one: "A1", two: "A2"}}),
+            },
+        )
+        self.assertIn("Compare X and Y", delivery["modifiedResponse"])
+        _claim(self.store, {"id": rid, "ts": time.time(), "stage": "offered"}, 0)
+        self.edit(self.main)
+        self.edit(self.other)
+        self.main.write_text("B1", encoding="utf8")
+        self.other.write_text("B2", encoding="utf8")
+        self.checkpoint()
+        row = records(self.store, 0)[0]
+        self.assertEqual((row["selected"], row["verified"]), ("b", True))
+        from shadowgauge.followup import _name
+
+        key = next(k for k in Checkouts(self.cfg).roots if k)
+        with self.store.db() as db:
+            paths = {r[0] for r in db.execute("SELECT path FROM adopted_files")}
+        self.assertEqual(paths, {_name("a.py"), _name("a.py", key)})
+        self.spawn.assert_not_called()
+
+    def test_workspace_text_ignores_git_visibility_only_in_all_tasks_pairing(self):
+        import subprocess
+
+        from shadowgauge.core import IgnoredFile, snapshot
+
+        subprocess.run(["git", "init", "-q"], cwd=self.link, check=True)
+        (self.link / ".gitignore").write_text("drafts/\n.local-planning/\n", encoding="utf8")
+        paths = [".local-planning/draft.md", "drafts/demo.txt", ".other/notes.rst"]
+        for file in paths:
+            target = self.link / file
+            target.parent.mkdir(exist_ok=True)
+            target.write_text("data", encoding="utf8")
+        self.cfg.update(allow=["*"])
+        with self.assertRaises(IgnoredFile):
+            self.enroll([self.link / paths[0]])
+        self.cfg["all_tasks"] = True
+        result = self.enroll([self.link / file for file in paths])
+        brief = json.loads(result["modifiedArgs"]["prompt"][len(CONTRACT) :])
+        self.assertEqual(brief["sources"], dict.fromkeys(paths, "data"))
+        self.edit(self.link / ".local-planning/fresh.md")
+        self.assertEqual(len(handoff._units(self.store, self.session, "tag")), 2)
+        scoped = {**self.cfg, "root": str(self.link)}
+        for blocked in (
+            ".git/config",
+            ".env",
+            ".ssh/id_rsa",
+            ".config/exampleapi/key",
+            ".npmrc",
+            ".shadowgauge/session.json",
+            "../../out",
+            "secrets.yaml",
+        ):
+            with self.subTest(blocked=blocked), self.assertRaises(ValueError):
+                snapshot(scoped, [blocked])
+        (self.link / paths[0]).write_text("api_key: example-value", encoding="utf8")
+        with self.assertRaises(ValueError):
+            snapshot(scoped, [paths[0]])
+        with self.assertRaises(ValueError):
+            snapshot({**scoped, "allow": ["*.py"]}, paths[1:])
+
+    def test_batch_does_not_drop_independent_text_edit(self):
+        self.cfg.update(allow=["*"], all_tasks=True)
+        blocked = self.root / ".env"
+        event = {
+            "sessionId": self.sid,
+            "toolName": "multi_replace_string_in_file",
+            "toolArgs": {
+                "replacements": [
+                    {"filePath": str(p)}
+                    for p in (blocked, self.main, self.root.parent / "unrelated")
+                ]
+            },
+        }
+        handoff.capture(self.folder, self.cfg, self.session, event)
+        unit = handoff.get(self.store, digest("tag\0parent"))
+        self.assertEqual(unit["base"], {"a.py": "main"})
+        self.main.write_text("updated", encoding="utf8")
+        self.checkpoint()
+        self.spawn.assert_called_once()
+
+    def test_unannotated_delegation_keeps_native_tools_and_starts_passive_observer(self):
+        from shadowgauge.continuous import on_event
+
+        cfg = {**self.cfg, "all_tasks": True, "client": "vscode", "shadow": True}
+        args = {"agent_type": "sg-developer", "prompt": "Review the design with the project tools"}
+        event = {"sessionId": self.sid, "toolName": "task", "toolArgs": args}
+        with patch.object(handoff, "sync_steering"):
+            self.assertEqual(on_event(self.folder, cfg, event, False, True), {})
+        self.spawn.assert_called_once()
+
+    def test_scope_filter_and_budget_follow_actual_checkout(self):
+        with self.assertRaises(ValueError):
+            self.edit(self.link / "readme.md")
+        self.cfg["max_source_bytes"] = 4
+        with self.assertRaises(ValueError):
+            self.edit(self.other)
+        self.edit(self.main)
+        self.assertEqual(len(handoff._units(self.store, self.session, "tag")), 1)
+
+    def test_nested_checkout_gets_its_own_scope(self):
+        nested = self.root / "nested"
+        self.registry.return_value = (nested,)
+        trees = Checkouts(self.cfg)
+        groups = trees.group(["nested/a.py", "a.py"])
+        key = next(k for k in groups if k)
+        self.assertEqual(Path(trees.scope(key)["root"]), nested)
+        self.assertEqual(groups, {"": ["a.py"], key: ["a.py"]})
+
+    def test_filtered_events_store_counts_only(self):
+        from shadowgauge.continuous import on_event
+        from shadowgauge.core import IgnoredFile
+        from shadowgauge.followup import skip_counts
+
+        cfg = {**self.cfg, "client": "vscode", "shadow": True}
+        event = {"sessionId": self.sid, "toolName": "edit", "toolArgs": {"path": str(self.other)}}
+        with (
+            patch.object(handoff, "sync_steering"),
+            patch.object(handoff, "snapshot", side_effect=IgnoredFile("private")),
+        ):
+            for _ in range(2):
+                self.assertEqual(on_event(self.folder, cfg, event, False, True), {})
+            rejected = dict(
+                event,
+                toolName="task",
+                toolArgs={"agent_type": "sg-developer", "prompt": "Local only.\nSG_FILES []"},
+            )
+            self.assertEqual(on_event(self.folder, cfg, rejected, False, True), {})
+        self.assertEqual(
+            skip_counts(self.store, 0), {"edit_git_ignored": 2, "delegate_not_enrolled": 1}
+        )
+        self.assertEqual(records(self.store, 0), [])
+        self.spawn.assert_not_called()

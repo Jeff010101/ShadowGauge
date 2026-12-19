@@ -68,6 +68,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
                 "defer_validation",
                 "shadow",
                 "unified",
+                "include_worktrees",
                 "judge",
             )
         )

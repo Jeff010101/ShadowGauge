@@ -111,29 +111,70 @@ class ShadowFlow(unittest.TestCase):
         ):
             self.assertEqual(delegation_reason(task + " " + refusal), "opt_out")
 
+    def test_topic_alone_does_not_exclude_a_task(self):
+        from shadowgauge.continuous import _reason, delegation_reason
+
+        for prompt in (
+            "Discuss password validation",
+            "改进令牌过期测试，不要修改代码",
+            "Plan offline tests with no external dependencies.",
+            "No shared state. Analyze credentials handling.",
+        ):
+            self.assertEqual(_reason(prompt), "eligible")
+        for prompt in ("No network.", "不要外发源码", "Skip pairing", "Never upload the source."):
+            self.assertEqual(_reason(prompt), "opt_out")
+        for prompt in (
+            "Read-only. Do not use the network.",
+            "No external tools. Check the report.",
+        ):
+            self.assertEqual(delegation_reason(prompt, frozen=True), "eligible")
+
+    def test_cancelled_bound_worker_ends_observation_before_a_later_start(self):
+        from shadowgauge.core import digest
+        from shadowgauge.shadow import _find
+
+        events = [
+            ("tool.execution_complete", 1, {"toolCallId": "c", "success": False}, None),
+            ("subagent.started", 121, {"toolCallId": "c"}, "child"),
+        ]
+        self.assertFalse(list(_find(events, digest("session\0c"), 0, 0, "session")))
+        self.assertEqual(
+            list(_find(events[1:], digest("session\0c"), 0, 0, "session")),
+            [("c", "child", 121, None)],
+        )
+
     def test_worker_side_effect_guard_does_not_relax_parent_or_transfer_rules(self):
         from shadowgauge.continuous import _reason, delegation_reason
 
         for guard in (
             "No external actions, no writes.",
             "No external actions, code or data, no writes.",
+            "No external actions.",
+            "No network.",
+            "No network access and no writes. No external assets.",
+            "No external actions. No network calls, no writes.",
         ):
             task = "Compare two designs. " + guard
-            self.assertEqual(delegation_reason(task, self_contained=True), "eligible")
+            self.assertEqual(delegation_reason(task, frozen=True), "eligible")
             self.assertEqual(delegation_reason(task), "opt_out")
             self.assertEqual(_reason(task), "opt_out")
             for veto in (
                 "No external services.",
                 "No uploads.",
-                "No network.",
+                "No network transfer to providers.",
+                "No external APIs.",
+                "Local only.",
+                "Do not use ShadowGauge.",
+                "Do not send these files.",
                 "不要外发",
                 "Skip pairing.",
             ):
-                self.assertEqual(
-                    delegation_reason(task + " " + veto, self_contained=True), "opt_out"
-                )
+                self.assertEqual(delegation_reason(task + " " + veto, frozen=True), "opt_out")
             self.assertEqual(
-                delegation_reason(task + " password", self_contained=True), "sensitive"
+                delegation_reason(task + " password validation", frozen=True), "eligible"
+            )
+            self.assertEqual(
+                delegation_reason(task + " password: example-value", frozen=True), "sensitive"
             )
 
     def test_delayed_batch_binds_each_enrolled_call_and_excludes_native_failures(self):
@@ -148,8 +189,8 @@ class ShadowFlow(unittest.TestCase):
         self.add("session.start", sessionId=self.sid, context={"cwd": str(self.root)})
         calls = {}
         for key, guard in (
-            ("one", "no external actions, no writes"),
-            ("two", "No external actions, code or data, no writes"),
+            ("one", "no external actions"),
+            ("two", "No external actions. No network access and no writes. No external assets"),
         ):
             args = {
                 "agent_type": "sg-developer",

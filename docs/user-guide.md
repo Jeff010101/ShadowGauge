@@ -84,7 +84,8 @@ After checking the preview, run
 ### Choose the scope
 
 - Repeat `--allow` for relative paths or patterns. Quote patterns so your shell leaves them intact. Use forward slashes. A `*` can match across subdirectories. The scope filters file access, **not the contents of a prompt**. Read-only tasks can include the whole request.
-- To include eligible text throughout the workspace, replace all `--allow` arguments with `--all-tasks`. Ignored files, links, restricted paths and detected secrets are still excluded. Screening cannot recognize every secret. Reserve this option for projects approved for sharing.
+- In unified mode, a worker can be instructed to work offline. Phrases like `No external actions`, `No network access` and `No external assets` constrain the worker's tools. Both workers receive the original constraints. Your own local-only or no-network request still disables comparison. Explicit restrictions on uploading, sharing or using the evaluation service also take precedence.
+- In continuous pairing, `--all-tasks` includes project text selected for the task, **including hidden and Git-ignored files**. It does not scan or upload the whole checkout. Credential stores, repository internals, detected secrets, links and raw binaries remain excluded. Use `--allow` instead for a narrower scope that respects Git exclusions. Screening cannot recognize every secret.
 - `--unified` implies continuous pairing. The default has no per-session or daily start cap. Set `--limit N` for an optional daily limit in UTC. `--limit 0` removes it. One comparison can use multiple API calls.
 - `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget.
 
@@ -117,6 +118,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `hook_seen` | The client has started a session with this installation. It can be false before the first request. |
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
 | `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
+| `shadow.hook_skips` | Skipped edits or delegations by reason. Repeated edits are separate events. |
 | `shadow.handoff.audits` | Background opinions on live reviews, model overlap and agreement. |
 | `shadow.handoff.followup` | Later observed edits, reversions and validation outcomes after adoption. |
 | `shadow.handoff.reviews` | Both proposals were offered to the parent. |
@@ -164,7 +166,11 @@ Use the same PowerShell variables as above. Run only the command you need.
 
 Requests already in flight can complete. Pause before starting confidential work. Reload the window and start a new session after changing the setup. A changed installation keeps a rollback copy. Keep the previous executable available. If you edited a managed file, reconcile your changes first. ShadowGauge refuses to overwrite it.
 
-For a linked Git worktree, preview `& $py -I $sg install-worktree vscode $project ../my-feature --dry-run`. Remove `--dry-run` to install an independent profile in that worktree.
+### Linked Git worktrees
+
+Add `--include-worktrees` to a unified install to include targeted paths in registered Git worktrees of the same repository. Use absolute paths for linked files. One delegation can span several checkouts. Both workers see the same relative paths with a distinct prefix per checkout. The parent gets the path mapping for integration. Repeated direct edits share one comparison per request per checkout.
+
+If you open the linked checkout in its own VS Code window, preview `& $py -I $sg install-worktree vscode $project ../my-feature --dry-run`. Remove `--dry-run` to install an independent profile there.
 
 ## Troubleshooting
 
@@ -172,7 +178,7 @@ For a linked Git worktree, preview `& $py -I $sg install-worktree vscode $projec
 | --- | --- |
 | No report yet | Run a task first. Reporting needs a local metrics database. |
 | No hook activity | Check the workspace root, project trust and hook paths. Reload and start a new agent chat. |
-| Hooks run but no pair starts | Check the scope, `paused`, `skipped_requests`, agent selection and the actual delegated paths. Parent-only discussion can produce no comparison. |
+| Hooks run but no pair starts | Check `paused`, `skipped_requests` and `shadow.hook_skips`. A parent-only discussion may have no comparison. In unified all-task mode a worker without a file list can run with native tools and a background comparison. Only verified shared inputs qualify for live blind review. |
 | Native subagent fails | Check the actual model in the client's task details. A custom endpoint may serve the native worker too. Compare the client's error with the A and B statuses before attributing an outage to either service. |
 | Agent appears stuck | Inspect `last_request.pending_tools`, `pending_other_permissions`, `active_subagents` and `session_lock_timeouts`. Resolve pending client prompts. A slow native worker can still delay its own result. |
 | Candidate fails | Check the endpoint, model ID, credential in the client environment and `B status` in the report. See [failure labels](personal-evaluation.md#failure-labels). |

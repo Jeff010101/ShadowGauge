@@ -139,6 +139,12 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 self.assertEqual(out["format_recovered"], "read_only_text")
                 self.assertEqual(out["content"]["files"], {})
                 self.assertEqual(out["content"]["action"], "finish")
+            self.unit_reply(
+                https, "The response should include **status** as in " + '{"status":"ok"}.'
+            )
+            out = request(self.service, brief("Analysis only. Review an example.", {}, {}))
+            self.assertEqual(out["format_recovered"], "read_only_text")
+            self.assertEqual(out["content"]["files"], {})
             for text in (
                 "",
                 '{"action":"finish"',

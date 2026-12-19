@@ -642,6 +642,7 @@ def shadow_section(summary, rows, folder):
         "Later validation",
         "Any later failure",
         "Accepted despite failed checks",
+        "Linked worktree",
     ]
     exported = []
     for line, row in zip(lines, rows):
@@ -678,6 +679,7 @@ def shadow_section(summary, rows, folder):
                     )
                 ],
                 v(", ".join(test_conflicts(row))),
+                v(row.get("linked_worktree")),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -694,6 +696,12 @@ def shadow_section(summary, rows, folder):
         ],
     )
     top = table(["Observed", "Started", "Completed", "Reviewed", "Primary", "Coverage"], stats)
+    if skips := summary.get("hook_skips"):
+        top += table(
+            ["Skipped hook event", "Count"],
+            [[k.replace("_", " "), v] for k, v in sorted(skips.items())],
+        )
+        top += "<p>Repeated edits can produce several events in one request. Skips do not count as API failures or votes.</p>"
     if requests := summary.get("requests"):
         missing = ", ".join(
             f"{k.replace('_', ' ')} ({n})" for k, n in sorted(requests["reasons"].items())
@@ -1101,10 +1109,11 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
         background = records(store, cutoff)
         dispatches = counts(store, cutoff)
         if unified:
-            from .followup import activities
+            from .followup import activities, skip_counts
             from .shadow_review import funnel
 
             stats = background_summary(background, dispatches)
+            stats["hook_skips"] = skip_counts(store, cutoff)
             stats["requests"] = funnel(background, dispatches, nudges, activities(store, cutoff))
             paired_turns = {
                 r.get("opportunity")

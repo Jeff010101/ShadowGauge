@@ -57,6 +57,27 @@ PROJECT_DOTFILES = {
     ".dockerignore",
     ".editorconfig",
 }
+# These are repository internals or local credential stores, not project sources.
+LOCAL_STATE = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".shadowgauge",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".authinfo",
+    ".docker/config.json",
+    ".config/gh",
+    ".config/exampleapi",
+}
 PRIVATE_NAME = re.compile(
     r"(?i)(?:^|[-_.])(?:secrets?|credentials?|passwords?|tokens?|id_rsa|id_ed25519|private[_-]?key|env)(?:$|[-_.])"
     r"|\.(?:key|pem|pfx|p12|kdbx|keystore|sqlite3?|db)$"
@@ -115,8 +136,30 @@ def service_label(cfg, arm):
     return service["model"] + " · " + digest(service["url"])[:8]
 
 
+class IgnoredFile(ValueError):
+    """Git excluded at least one path from the comparison."""
+
+
+def all_project_text(cfg):
+    """Continuous all-task profiles evaluate named files regardless of Git tracking."""
+    return cfg.get("paired") and cfg.get("all_tasks")
+
+
+def _private_path(parts, project_text):
+    if project_text:
+        path = "/" + "/".join(parts).casefold() + "/"
+        if any(f"/{key}/" in path for key in LOCAL_STATE):
+            return True
+        # Code about credentials is common. Its contents still get the same scan.
+        if Path(parts[-1]).suffix.lower() in EXTENSIONS and not parts[-1].startswith("."):
+            parts = parts[:-1]
+    return any(PRIVATE_NAME.search(part) for part in parts)
+
+
 def _check_ignored(cfg, paths):
-    """Do not let a workspace-wide opt-in pick up ignored local files."""
+    """Scoped and legacy installations retain their original Git exclusions."""
+    if all_project_text(cfg):
+        return
     root = Path(cfg["root"])
     if not paths or not (cfg.get("paired") or cfg.get("all_tasks")) or not (root / ".git").exists():
         return
@@ -135,21 +178,25 @@ def _check_ignored(cfg, paths):
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("Could not verify Git exclusions.") from exc
+    if check.returncode == 0:
+        raise IgnoredFile("Ignored file. Skip pairing.")
     if check.returncode != 1:
-        raise ValueError("Ignored file or Git exclusion check failed. Skip pairing.")
+        raise ValueError("Git exclusion check failed. Skip pairing.")
 
 
 def workspace_file(cfg, path):
     """Resolve only an approved regular file, or an explicitly scoped future file."""
     parts = path.split("/")
     broad = cfg.get("all_tasks") or cfg.get("paired")
+    project_text = all_project_text(cfg)
     if (
         not path
-        or (not cfg.get("paired") and len(path) > 300)
+        or (not broad and len(path) > 300)
+        or (broad and _private_path(parts, project_text))
         or any(
-            not p
-            or (p.startswith(".") and not (broad and p in PROJECT_DOTFILES))
-            or (broad and (PRIVATE_NAME.search(p) or p.lower() in {"node_modules", "__pycache__"}))
+            p in ("", ".", "..")
+            or (not project_text and p.startswith(".") and not (broad and p in PROJECT_DOTFILES))
+            or (broad and not project_text and p.lower() in {"node_modules", "__pycache__"})
             or re.search(r'[\\:*?"<>|\x00-\x1f]', p)
             or p.endswith((" ", "."))
             or (

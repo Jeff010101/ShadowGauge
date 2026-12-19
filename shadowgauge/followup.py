@@ -2,21 +2,56 @@
 
 import os
 from collections import Counter
-from pathlib import Path
 
+from .checkouts import Checkouts, location
 from .core import digest, snapshot
 from .tool_info import arguments, exit_code, validation
 
 
-def _name(path):
-    return digest(os.path.normcase(path))
+def skipped(folder, session, source, reason):
+    """Count skipped hook events without creating a comparison or keeping a path."""
+    import sqlite3
+    from contextlib import closing
+
+    path = folder / "metrics.sqlite"
+    if not path.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(path, timeout=0.1)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS hook_skips(
+                turn TEXT, source TEXT, reason TEXT, count INTEGER, PRIMARY KEY(turn,source,reason))""")
+            db.execute(
+                """INSERT INTO hook_skips SELECT turn,?,?,1 FROM pair_sessions
+                WHERE session=? AND turn IS NOT NULL
+                ON CONFLICT(turn,source,reason) DO UPDATE SET count=count+1""",
+                (source, reason, session),
+            )
+    except sqlite3.Error:
+        pass
+
+
+def skip_counts(store, since):
+    with store.db() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_skips'").fetchone():
+            return {}
+        return dict(
+            db.execute(
+                """SELECT s.source||'_'||s.reason,sum(s.count) FROM hook_skips s
+                   JOIN nudges n ON s.turn=n.id WHERE n.ts>=? GROUP BY s.source,s.reason""",
+                (since,),
+            )
+        )
+
+
+def _name(path, tree=""):
+    return digest((tree + "\0" if tree else "") + os.path.normcase(path))
 
 
 def _text(value):
     return digest(value.replace("\r\n", "\n") if value is not None else None)
 
 
-def register(db, rid, base, chosen):
+def register(db, rid, base, chosen, unit=None):
     """Keep only the most recent verified adoption per path, outside the replay cache."""
     owner = db.execute("SELECT session,turn FROM units WHERE id=?", (rid,)).fetchone()
     if not owner:
@@ -27,14 +62,15 @@ def register(db, rid, base, chosen):
     db.executemany(
         "INSERT OR REPLACE INTO adopted_files VALUES(?,?,?,?,?,?)",
         [
-            (_name(name), _text(base.get(name)), _text(text), rid, *owner)
+            (_name(path, key), _text(base.get(name)), _text(text), rid, *owner)
             for name, text in chosen.items()
+            for key, path in [location(unit or {}, name)]
             if _text(base.get(name)) != _text(text)
         ],
     )
 
 
-def _activity(events, since, root):
+def _activity(events, since, trees):
     from .handoff import EDIT_TOOLS, edit_paths
 
     paths, commands, checks = set(), set(), []
@@ -48,7 +84,8 @@ def _activity(events, since, root):
             if name in EDIT_TOOLS:
                 kind = "editor_change"
                 try:
-                    paths.update(edit_paths(data, root))
+                    for tree, names in trees.group(edit_paths(data)).items():
+                        paths.update((tree, name) for name in names)
                 except ValueError:
                     continue
             elif name in ("powershell", "bash"):
@@ -76,7 +113,8 @@ def observe(store, cfg, session, turn, since, path):
     events = _events(
         path, since=since, contains=('"tool.execution_start"', '"tool.execution_complete"')
     )
-    kind, paths, checks = _activity(events, since, Path(cfg["root"]))
+    trees = Checkouts(cfg)
+    kind, paths, checks = _activity(events, since, trees)
     with store.db() as db:
         db.execute("CREATE TABLE IF NOT EXISTS turn_activity(turn TEXT PRIMARY KEY, kind TEXT)")
         db.execute("INSERT OR REPLACE INTO turn_activity VALUES (?,?)", (turn, kind))
@@ -100,24 +138,28 @@ def observe(store, cfg, session, turn, since, path):
                 ),
             )
         tracked = {
-            name: info
-            for name in paths
+            (tree, name): info
+            for tree, name in paths
             if (
                 info := db.execute(
                     "SELECT unit, original, accepted FROM adopted_files WHERE path=? AND turn<>?",
-                    (_name(name), turn),
+                    (_name(name, tree), turn),
                 ).fetchone()
             )
         }
     if not tracked:
         return
     # All paths were previously adopted. Recheck current scope before reading again.
-    after = snapshot(cfg, list(tracked), verification=True)
+    after = {}
+    for tree in {key for key, _ in tracked}:
+        names = [name for key, name in tracked if key == tree]
+        current = snapshot(trees.scope(tree), names, verification=True)
+        after.update({(tree, name): value for name, value in current.items()})
     with store.db() as db:
-        for name, (rid, original, accepted) in tracked.items():
-            now = _text(after[name])
+        for (tree, name), (rid, original, accepted) in tracked.items():
+            now = _text(after[tree, name])
             if not db.execute(
-                "SELECT 1 FROM adopted_files WHERE path=? AND unit=?", (_name(name), rid)
+                "SELECT 1 FROM adopted_files WHERE path=? AND unit=?", (_name(name, tree), rid)
             ).fetchone():
                 continue
             db.execute(
