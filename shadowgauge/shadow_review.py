@@ -45,6 +45,7 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         "neither": "neither",
     }
     attempts = []
+    evidence = {}
     for retry in (False, True):
         try:
             reply = ask(payload)
@@ -62,6 +63,7 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         if retry or status not in ("unparsed", "invalid_schema", "invalid") or not active():
             break
         # One formatting retry with the same assignment. Do not feed rejected text back.
+        evidence["judge_retry_reason"] = status
         payload = {
             **payload,
             "prompt": payload["prompt"] + " No reasoning, commentary or markdown.",
@@ -72,7 +74,12 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         return sum(counts) if None not in counts else None
 
     model = reply.get("model")
+    if len(attempts) > 1:
+        evidence["judge_retry_ms"] = _count(reply.get("ms"))
+    if reply.get("failure"):
+        evidence["judge_failure"] = reply["failure"]
     return {
+        **evidence,
         "verdict": verdict,
         "judge_model": model if isinstance(model, str) else None,
         "judge_status": status,
@@ -81,6 +88,36 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         "judge_input": total("input"),
         "judge_output": total("output"),
     }
+
+
+def judge_pair(cfg, row, task, sources, native, candidate, active):
+    """Run off the delivery path. An optional second opinion never replaces the parent."""
+    from .provider import timed_request
+
+    live = row.get("handoff") == "review"
+    service = cfg.get("judge")
+    if live and not service:
+        return
+    if not active():
+        if not live:
+            row["stage"] = "cancelled"
+        return
+    service = service or cfg["b"]
+    scope = "candidate"
+    if cfg.get("judge"):
+        scope = "same_endpoint" if service["url"] == cfg["b"]["url"] else "other_endpoint"
+
+    def ask(payload):
+        return timed_request(service, {"mode": "blind", "prompt": payload["prompt"]})
+
+    result = blind(task, sources, native, candidate, ask, active=active)
+    result["judge_route"] = service.get("model")
+    result["judge_source"] = scope
+    if live:
+        row.update({"audit_" + k.removeprefix("judge_"): v for k, v in result.items()})
+    else:
+        row.update(result)
+        row["stage"] = "judged" if row.get("verdict") else "review_failed"
 
 
 def _tokens(arm):
@@ -148,6 +185,120 @@ def check_summary(rows):
     return out
 
 
+def funnel(rows, dispatches, nudges, activity=None):
+    """One opportunity per screened request, even with parallel work and retries."""
+    activity = activity or {}
+    eligible = {turn for _, reason, _, turn in nudges if reason == "eligible"}
+    started, direct, live, skipped = set(), set(), set(), {}
+    for r in rows:
+        turn = r.get("opportunity")
+        if turn not in eligible or r.get("source") == "replay":
+            continue
+        if r.get("started"):
+            (direct if r.get("source") == "parent" else started).add(turn)
+        elif r.get("reason"):
+            skipped.setdefault(turn, r["reason"])
+        if r.get("handoff") == "review":
+            live.add(turn)
+    missing = eligible - started - direct
+    reasons = Counter(
+        skipped.get(t)
+        or (
+            "untracked_dispatch" if dispatches.get(t) else activity.get(t, "no_observed_delegation")
+        )
+        for t in missing
+    )
+    return {
+        "eligible": len(eligible),
+        "launched": len(started),
+        "direct_only": len(direct - started),
+        "unmeasured": len(missing),
+        "live": len(live),
+        "coverage": len(started) / len(eligible) if eligible else None,
+        "reasons": dict(reasons),
+    }
+
+
+def parent_group(row):
+    """Compare the reviewer's reported identity with each worker, including all B routes."""
+    parent = model_key(row.get("review_model") or row.get("parent_model"))
+    a = model_key((row.get("a") or {}).get("model"))
+    b = row.get("b") or {}
+    routes = {model_key(m) for m in [b.get("model"), *b.get("models", [])]}
+    if parent is None or a is None or None in routes:
+        return "unknown"
+    if parent == a:
+        return "both" if parent in routes else "native_only"
+    return "candidate_only" if parent in routes else "neither"
+
+
+def preference(reviews):
+    """Separate quality from selection. Compare choices only on acceptable ties."""
+    rated = [r for r in reviews if r.get("quality") in ("a", "b", "equal")]
+    equal = [r for r in rated if r["quality"] == "equal" and r.get("acceptable") == "both"]
+    by_model = {
+        k: Counter() for k in ("native_only", "candidate_only", "both", "neither", "unknown")
+    }
+    by_first = {k: Counter() for k in ("a", "b", "unknown")}
+    for row in equal:
+        vote = row.get("parent_vote")
+        if vote not in ("a", "b", "mix", "tie", "reject"):
+            vote = "unknown"
+        by_model[parent_group(row)][vote] += 1
+        by_first[row.get("presented_first") or "unknown"][vote] += 1
+    return {
+        "quality_known": len(rated),
+        "b_at_least_as_good": sum(r["quality"] in ("b", "equal") for r in rated),
+        "by_model": by_model,
+        "by_first": by_first,
+    }
+
+
+def audit_group(row):
+    """Only a known model distinct from both workers and the parent counts as distinct."""
+    match = _overlap(row, "audit_model")
+    parent = model_key(row.get("review_model") or row.get("parent_model"))
+    if match != "different" or not parent:
+        return match if match != "different" else "unknown"
+    return "same" if parent == model_key(row["audit_model"]) else "different"
+
+
+def audits(reviews):
+    rows = [r for r in reviews if r.get("audit_status")]
+    valid = [r for r in rows if r.get("audit_verdict") in VERDICTS]
+    matched = [
+        r
+        for r in valid
+        if r.get("parity")
+        and audit_group(r) == "different"
+        and r.get("quality") in ("a", "b", "equal")
+        and r["audit_verdict"] != "neither"
+    ]
+    return {
+        "attempted": len(rows),
+        "completed": len(valid),
+        "models": dict(Counter(audit_group(r) for r in valid)),
+        "verdicts": dict(Counter(r["audit_verdict"] for r in valid)),
+        "compared": len(matched),
+        "agreed": sum(
+            ("equal" if r["audit_verdict"] == "tie" else r["audit_verdict"]) == r["quality"]
+            for r in matched
+        ),
+        "tokens": sum((r.get("audit_input") or 0) + (r.get("audit_output") or 0) for r in rows),
+    }
+
+
+def test_conflicts(row):
+    """An explicit acceptance can disagree with a failing suite on the same arm."""
+    tests = row.get("tests") or {}
+    return [
+        arm
+        for arm in ("a", "b")
+        if row.get("acceptable") in (arm, "both")
+        and {"fail", "syntax_error"}.intersection((tests.get(arm) or "").split("/"))
+    ]
+
+
 def review_outcomes(reviews):
     """Grade, choice and file adoption are separate evidence, including on a tie."""
     eligible = [r for r in reviews if r.get("parity") is True]
@@ -168,6 +319,8 @@ def review_outcomes(reviews):
 
 def handoffs(rows):
     """A handoff is an opportunity to choose. Readback is the only evidence of adoption."""
+    from .followup import outcomes
+
     live = [r for r in rows if r.get("source") == "delegate"]
     reviews = [r for r in live if r.get("handoff") == "review"]
     answers = [r for r in reviews if r.get("read_only")]
@@ -192,6 +345,12 @@ def handoffs(rows):
         "unattributed": len(edits) - len(matched),
         "read_only": len(answers),
         "ratings": review_outcomes(reviews),
+        "preference": preference([r for r in reviews if r.get("parity")]),
+        "audits": audits(reviews),
+        "followup": outcomes(matched),
+        "test_conflicts": dict(
+            Counter(k for r in edits if r.get("parity") for k in test_conflicts(r))
+        ),
         "edit_checks": check_summary(r for r in edits if r.get("parity") and r.get("tests")),
         "answer_votes": dict(votes_by_parent),
         "primary_answer_votes": dict(
@@ -210,6 +369,10 @@ def handoffs(rows):
             for r in live
         ),
         "late_judged": len(late),
+        "late_model_overlap": dict(Counter(_overlap(r) for r in late)),
+        "late_distinct": dict(
+            Counter(r["verdict"] for r in late if r.get("parity") and _overlap(r) == "different")
+        ),
         "late_b_preferred": sum(r["verdict"] == "b" for r in late),
         "delivery_ms_median": _median(
             [r["delivery_ms"] for r in live if _count(r.get("delivery_ms")) is not None]

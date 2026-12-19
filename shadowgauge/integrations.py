@@ -691,6 +691,10 @@ def install(folder, entry, cfg, hook=False, preview=False):
             strategy=cfg.get("strategy", "inline"),
         )
     check_service(cfg["b"])
+    if "judge" in cfg:
+        if not cfg.get("unified"):
+            raise ValueError("Background review requires --unified.")
+        check_service(cfg["judge"])
     if "a" in cfg:
         check_service(cfg["a"])
     if (
@@ -802,6 +806,7 @@ def install_worktree(base, entry, client, source, target, preview):
         "paired",
         "shadow",
         "unified",
+        "judge",
         "b",
         "allow",
         "all_tasks",
@@ -818,6 +823,8 @@ def install_worktree(base, entry, client, source, target, preview):
     print("Preview only" if preview else "Installed independent M1 profile", target)
     print("Scope", config["allow"], "Candidate", config["b"]["model"], "at", config["b"]["url"])
     print("Eligible tasks and selected text from this worktree may be sent when delegated.")
+    if "judge" in config:
+        print("The reviewer also receives both proposals at", config["judge"]["url"])
     print(*paths, sep="\n")
 
 

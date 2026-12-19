@@ -416,8 +416,95 @@ def _quality_table(h):
     )
 
 
+def _evidence(h):
+    pref, audit = h["preference"], h["audits"]
+    n, d = pref["b_at_least_as_good"], pref["quality_known"]
+    labels = {
+        "native_only": "Native only",
+        "candidate_only": "API only",
+        "both": "Both",
+        "neither": "Neither",
+        "unknown": "Unknown",
+        "a": "Native first",
+        "b": "API first",
+    }
+    choices = [
+        [
+            name,
+            labels[key],
+            sum(counts.values()),
+            *[counts.get(k, 0) for k in ("a", "b", "mix", "tie", "reject", "unknown")],
+        ]
+        for name, groups in [("Parent matches", pref["by_model"]), ("Order", pref["by_first"])]
+        for key, counts in groups.items()
+        if counts
+    ]
+    body = (
+        f"<p>Candidate rated equal or better in {n}/{d} explicit quality ratings ({pct(n, d)}). Check acceptability separately.</p>"
+        if d
+        else "<p>No explicit quality ratings yet.</p>"
+    )
+    if conflicts := h.get("test_conflicts"):
+        body += (
+            f"<p>Rated acceptable despite a failed check: Native {conflicts.get('a', 0)}, "
+            f"API {conflicts.get('b', 0)}. Inspect the failing suite before attributing a defect.</p>"
+        )
+    if h["late_judged"]:
+        late = h["late_distinct"]
+        body += (
+            f"<p>Late results with matching conditions and a judge distinct from both workers: "
+            f"{sum(late.values())}/{h['late_judged']}. The judge preferred B in {late.get('b', 0)} of these.</p>"
+        )
+    if choices:
+        body += "<h3>Choices when both were acceptable and equal</h3>" + table(
+            ["Split", "Group", "Total", "Native", "API", "Mix", "Tie", "Reject", "Unknown"], choices
+        )
+    if audit["attempted"]:
+        body += (
+            "<h3>Second opinions</h3>"
+            f"<p>{audit['completed']}/{audit['attempted']} returned a verdict. "
+            f"{audit['models'].get('different', 0)} reported a model distinct from both workers and the parent. "
+            f"Agreement with the parent's quality rating on comparable distinct reviews was {audit['agreed']}/{audit['compared']}. "
+            f"Reported review tokens: {audit['tokens']:,}. A different model can share the same provider.</p>"
+        )
+    if any(h["followup"].values()):
+        body += (
+            "<h3>After verified adoption</h3>"
+            + table(
+                [
+                    "Worker",
+                    "Verified",
+                    "Observed again",
+                    "Changed",
+                    "Original restored",
+                    "Later validation",
+                    "Any failure",
+                ],
+                [
+                    [
+                        label,
+                        *[
+                            h["followup"][k].get(key, 0)
+                            for key in (
+                                "verified",
+                                "followup_seen",
+                                "later_changed",
+                                "later_restored",
+                                "later_validation",
+                                "later_failure",
+                            )
+                        ],
+                    ]
+                    for k, label in [("a", "Native"), ("b", "API")]
+                ],
+            )
+            + "<p>Later edits and validation failures are signals. They can concern unrelated work. Unobserved outcomes remain unknown.</p>"
+        )
+    return body
+
+
 def shadow_section(summary, rows, folder):
-    from .shadow_review import parent_overlap
+    from .shadow_review import audit_group, parent_group, parent_overlap, test_conflicts
 
     dash = "—"
 
@@ -539,6 +626,22 @@ def shadow_section(summary, rows, folder):
         "B reported models",
         "B calls",
         "B estimated USD",
+        "Parent matches",
+        "Judge source",
+        "Audit source",
+        "Audit model",
+        "Audit overlap",
+        "Audit status",
+        "Audit verdict",
+        "Audit input",
+        "Audit output",
+        "Audit ms",
+        "Observed again",
+        "Later change",
+        "Original restored",
+        "Later validation",
+        "Any later failure",
+        "Accepted despite failed checks",
     ]
     exported = []
     for line, row in zip(lines, rows):
@@ -554,6 +657,27 @@ def shadow_section(summary, rows, folder):
                 v(", ".join(candidate.get("models") or [])),
                 v(candidate.get("calls")),
                 v(candidate.get("estimated_usd")),
+                parent_group(row) if row.get("handoff") == "review" else dash,
+                v(row.get("judge_source")),
+                v(row.get("audit_source")),
+                v(row.get("audit_model")),
+                audit_group(row) if row.get("audit_status") else dash,
+                *[
+                    v(row.get(k))
+                    for k in (
+                        "audit_status",
+                        "audit_verdict",
+                        "audit_input",
+                        "audit_output",
+                        "audit_ms",
+                        "followup_seen",
+                        "later_changed",
+                        "later_restored",
+                        "later_validation",
+                        "later_failure",
+                    )
+                ],
+                v(", ".join(test_conflicts(row))),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -570,6 +694,16 @@ def shadow_section(summary, rows, folder):
         ],
     )
     top = table(["Observed", "Started", "Completed", "Reviewed", "Primary", "Coverage"], stats)
+    if requests := summary.get("requests"):
+        missing = ", ".join(
+            f"{k.replace('_', ' ')} ({n})" for k, n in sorted(requests["reasons"].items())
+        )
+        top += table(
+            ["Eligible requests", "Delegated A/B", "Direct only", "No launch", "Live review"],
+            [[requests[k] for k in ("eligible", "launched", "direct_only", "unmeasured", "live")]],
+        )
+        if missing:
+            top += f"<p>No launch observed so far: {esc(missing)}.</p>"
     h = summary["handoff"]
     detail = ""
     if (
@@ -613,6 +747,7 @@ def shadow_section(summary, rows, folder):
                 "Handoff time excludes startup and the parent’s review. A positive B lead means the API finished first.</p>"
             )
             + _quality_table(h)
+            + _evidence(h)
             + table(
                 [
                     "Read-only decisions",
@@ -671,6 +806,114 @@ def shadow_section(summary, rows, folder):
         f"with incomplete checks in {checked['incomplete']} items. Unscored and blind review results are recorded separately. Review used {summary['judge_tokens']:,} reported tokens.</p>"
         f"<details open><summary>Item records {len(rows)}</summary>{table(head, lines)}</details></section>"
     )
+
+
+def reliability_section(rows, folder):
+    from .reliability import summarize
+
+    columns = (
+        "actor",
+        "route",
+        "model",
+        "status",
+        "group",
+        "reason",
+        "parameter",
+        "http",
+        "outer_http",
+        "ms",
+        "calls",
+        "retries",
+        "retry_wait_ms",
+        "retry_ms",
+        "retry_reason",
+        "redispatches",
+    )
+    _csv(
+        folder / "reliability.csv",
+        ["time", *columns],
+        (
+            [dt.datetime.fromtimestamp(r["ts"]).astimezone().isoformat(), *(r[k] for k in columns)]
+            for r in rows
+        ),
+    )
+    if not rows:
+        return ""
+
+    def show(value):
+        return "—" if value is None else value
+
+    totals = table(
+        [
+            "Role",
+            "Succeeded",
+            "Failed",
+            "Compatibility",
+            "Interrupted",
+            "Known retries",
+            "Wait (ms)",
+            "Retry calls (ms)",
+            "Failed work (ms)",
+        ],
+        [
+            [
+                actor,
+                *(
+                    show(data[key])
+                    for key in (
+                        "successes",
+                        "failures",
+                        "compatibility",
+                        "interrupted",
+                        "retries",
+                        "retry_wait_ms",
+                        "retry_ms",
+                        "failed_ms",
+                    )
+                ),
+            ]
+            for actor, data in summarize(rows).items()
+        ],
+    )
+    failures = [
+        [
+            stamp(r["ts"]),
+            r["actor"],
+            r["route"] or r["model"] or "—",
+            r["reason"] or r["retry_reason"],
+            show(r["parameter"]),
+            show(r["outer_http"]),
+            show(r["http"]),
+            show(r["retries"]),
+            show(r["retry_wait_ms"]),
+        ]
+        for r in rows
+        if r["reason"] or r["retry_reason"]
+    ]
+    detail = (
+        table(
+            [
+                "Local time",
+                "Role",
+                "Route or model",
+                "Reason",
+                "Parameter",
+                "Outer HTTP",
+                "HTTP",
+                "Retries",
+                "Wait (ms)",
+            ],
+            failures,
+        )
+        if failures
+        else ""
+    )
+    return f"""<section><h2>API compatibility and execution reliability</h2>
+    {totals}<p>Each role counts terminal executions. Compatibility failures are included in failures.
+    Host rows cover observed errors only. No host success rate can be inferred.
+    Retry waits, repeated calls and failed work can overlap. Their sums do not measure time added to your session.
+    Missing measurements appear as a dash. See reliability.csv for individual records.</p>
+    {detail}</section>"""
 
 
 def generate(store, days=30, *, since=0, paired_root=None, unified=False):
@@ -850,6 +1093,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
             ]
         )
     _csv(store.folder / "pairs.csv", head, lines)
+    background = []
     if paired_root:
         from .shadow import counts, records
         from .shadow_review import summary as background_summary
@@ -857,7 +1101,11 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
         background = records(store, cutoff)
         dispatches = counts(store, cutoff)
         if unified:
+            from .followup import activities
+            from .shadow_review import funnel
+
             stats = background_summary(background, dispatches)
+            stats["requests"] = funnel(background, dispatches, nudges, activities(store, cutoff))
             paired_turns = {
                 r.get("opportunity")
                 for r in background
@@ -884,6 +1132,10 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
                 shadow_section(background_summary(background, dispatches), background, store.folder)
                 + content
             )
+    from .reliability import collect_host, executions
+
+    host = collect_host(store, paired_root, cutoff) if unified and paired_root else {}
+    content += reliability_section(executions(rows, background, host), store.folder)
     prefix = "Unified handoff" if unified else f"{len(rows)} live pairs started"
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>ShadowGauge · Personal Evaluation</title><style>{CSS}</style><main>

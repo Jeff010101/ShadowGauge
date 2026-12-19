@@ -88,6 +88,14 @@ After checking the preview, run
 - `--unified` implies continuous pairing. The default has no per-session or daily start cap. Set `--limit N` for an optional daily limit in UTC. `--limit 0` removes it. One comparison can use multiple API calls.
 - `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget.
 
+### Optional second opinion
+
+In unified mode add `--judge-model your-review-model` to the install command for a second, randomized blind review. This uses the candidate endpoint and credential by default. For a separate provider, also set `--judge-url https://review.example.com/v1/chat/completions` and provide its credential in `SHADOWGAUGE_JUDGE_KEY` or name another variable with `--judge-key-env`. The candidate key is never copied to a separately configured URL.
+
+Check the endpoint in the preview. **The reviewer receives the task, original sources and both proposals.** Enable it only where that transfer is allowed. It runs in the background and uses additional tokens. A reviewer can share a model with a worker. Inspect the returned IDs in the report.
+
+With no reviewer configured, live evaluations use only the parent. Background evaluations still use the candidate service to judge completed proposals.
+
 ## 3. Start a development session
 
 Open the exact project root. Review the project hooks and any trust prompts. In VS Code run **Developer: Reload Window** and start a **new Copilot Agent chat**. Use your usual parent model.
@@ -108,12 +116,16 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `key_available` | This CLI process can read a credential. Endpoint access still needs a real request. |
 | `hook_seen` | The client has started a session with this installation. It can be false before the first request. |
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
+| `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
+| `shadow.handoff.audits` | Background opinions on live reviews, model overlap and agreement. |
+| `shadow.handoff.followup` | Later observed edits, reversions and validation outcomes after adoption. |
 | `shadow.handoff.reviews` | Both proposals were offered to the parent. |
 | `shadow.handoff.ratings` | Explicit assessments of acceptability and quality, grouped by model overlap. |
 | `shadow.handoff.adopted` | Entire edits that matched one proposal on disk. |
 | `shadow.parent` and `shadow.passive` | Background results for direct edits and regular subagents. |
+| `reliability` | Delivery failures, API compatibility, observed retries and time by role. |
 
-The report command prints a local HTML path. See [how to read the evidence](personal-evaluation.md) for CSV columns, missing values and adoption rules.
+The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules.
 
 ## Other clients
 
@@ -161,6 +173,7 @@ For a linked Git worktree, preview `& $py -I $sg install-worktree vscode $projec
 | No report yet | Run a task first. Reporting needs a local metrics database. |
 | No hook activity | Check the workspace root, project trust and hook paths. Reload and start a new agent chat. |
 | Hooks run but no pair starts | Check the scope, `paused`, `skipped_requests`, agent selection and the actual delegated paths. Parent-only discussion can produce no comparison. |
+| Native subagent fails | Check the actual model in the client's task details. A custom endpoint may serve the native worker too. Compare the client's error with the A and B statuses before attributing an outage to either service. |
 | Agent appears stuck | Inspect `last_request.pending_tools`, `pending_other_permissions`, `active_subagents` and `session_lock_timeouts`. Resolve pending client prompts. A slow native worker can still delay its own result. |
 | Candidate fails | Check the endpoint, model ID, credential in the client environment and `B status` in the report. See [failure labels](personal-evaluation.md#failure-labels). |
 | Configuration already exists | Use the original archive and profile path. Preview `--replace` and resolve any conflicting files first. |

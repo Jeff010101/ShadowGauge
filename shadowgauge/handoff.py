@@ -8,10 +8,11 @@ from pathlib import Path
 
 from .continuous import _reason, delegation_reason
 from .core import TTL, Store, digest, snapshot
-from .shadow import _eligible, _session
+from .shadow import _eligible, _session, launch
 from .shadow_agent import CONTRACT, brief, decode_action, safe, step
 
-GUIDE = """For independent, self-contained work, delegate each complete unit as a normal
+GUIDE = """At the start of each request and follow-up, identify independently checkable implementation,
+review, research, test or debugging work. Before doing it yourself, delegate each complete unit as a normal
 parallel background task to sg-developer. Keep related files in one task.
 Include full requirements and end its prompt with one line as in
 SG_FILES ["path/to/module.py","tests/test_module.py"]
@@ -31,7 +32,7 @@ For generated binary deliverables only, use the artifact workflow below instead 
 These lines are input to a pre-dispatch hook. In the task history you will see the expanded
 JSON with frozen sources. Never copy that expanded JSON into a new task. Always write
 fresh requirements followed by SG_FILES, including on follow-ups. Report genuine failures. Always check the resulting proposals.
-For independent read-only reviews or design questions, delegate each review using the same
+For independent read-only reviews or design questions, start the task with Read-only and use the same
 SG_FILES format even if no edits are requested. If unavailable, finish normally yourself."""
 
 ARTIFACT = """For generated images, PDF, Office or other binary deliverables, if the artifact tools
@@ -141,7 +142,10 @@ def enroll(folder, cfg, session, args, sid=None):
         task = prompt[: marker.start()].rstrip()
     else:
         return {}
-    if not isinstance(task, str) or delegation_reason(task) != "eligible":
+    if (
+        not isinstance(task, str)
+        or delegation_reason(task, self_contained=paths == []) != "eligible"
+    ):
         return {}
     alternate = ALT.search(task)
     if alternate and alternate.end() == len(task):
@@ -191,6 +195,8 @@ def enroll(folder, cfg, session, args, sid=None):
     if not save(store, rid, session, eligible[0], unit):
         return {}
     wrapped = CONTRACT + "\n" + json.dumps(brief(task, base, {}), ensure_ascii=False)
+    if cfg.get("shadow"):
+        launch(folder, cfg, session, args, unit_id=rid)
     return {"modifiedArgs": {**args, "prompt": wrapped}}
 
 
@@ -307,10 +313,9 @@ def deliver(folder, cfg, event):
 
 
 def evaluate(cfg, row, unit, active):
-    """Run identical tests. Only request an independent vote for non-live comparisons."""
-    from .provider import timed_request
+    """Run identical checks and optional blind review outside the delivery hook."""
     from .shadow_agent import paired_checks
-    from .shadow_review import blind
+    from .shadow_review import judge_pair
 
     a, b = unit.get("a"), unit.get("b")
     if not a or not b:
@@ -323,16 +328,7 @@ def evaluate(cfg, row, unit, active):
         row["tests"] = paired_checks(unit["base"], a["files"], b["files"])
     if row.get("handoff") == "review":
         row["stage"] = "offered"
-        return
-    if not active():
-        row["stage"] = "cancelled"
-        return
-
-    def judge(payload):
-        return timed_request(cfg["b"], {"mode": "blind", "prompt": payload["prompt"]})
-
-    row.update(blind(unit["task"], unit["base"], a, b, judge, active=active))
-    row["stage"] = "judged" if row.get("verdict") else "review_failed"
+    judge_pair(cfg, row, unit["task"], unit["base"], a, b, active)
 
 
 def finish(store, cfg, row, trace, active):
@@ -361,6 +357,12 @@ def finish(store, cfg, row, trace, active):
         row["a"]["format_recovered" if unit.get("a") else "format_reason"] = unit["native_format"]
     if not unit.get("a"):
         row["a"]["status"] = "invalid"
+    # Make both deliveries observable immediately, even during a slow second opinion.
+    if row["handoff"] == "review" and cfg.get("judge"):
+        from .shadow import _save
+
+        row["stage"] = "offered"
+        _save(store, row)
     evaluate(cfg, row, unit, active)
 
 
@@ -406,12 +408,16 @@ def record_readback(store, rid, unit, current):
     a, b = [(unit.get(k) or {}).get("files", {}) for k in ("a", "b")]
     selected = match(unit["base"], a, b, current, unit["order"])
     with store.db() as db:
-        db.execute(
+        updated = db.execute(
             """UPDATE shadows SET data=json_set(data,'$.selected',?,
             '$.verified',json(?),'$.readback_ts',?) WHERE id=?
             AND COALESCE(json_extract(data,'$.verified'),0)=0""",
             (selected, json.dumps(selected in ("a", "b")), time.time(), rid),
         )
+        if updated.rowcount and selected in ("a", "b"):
+            from .followup import register
+
+            register(db, rid, unit["base"], unit[selected]["files"])
         if selected in ("a", "b", "same"):
             db.execute("UPDATE units SET data=json_set(data,'$.settled',1) WHERE id=?", (rid,))
     return selected
@@ -499,23 +505,69 @@ def _outputs(unit):
     return unit.get("outputs") or unit["base"]
 
 
-def capture(folder, cfg, session, event):
-    """Freeze the undelegated portion before the first direct edit, never after it."""
+EDIT_TOOLS = (
+    "edit",
+    "create",
+    "str_replace_editor",
+    "apply_patch",
+    "replace_string_in_file",
+    "multi_replace_string_in_file",
+)
+
+
+def edit_paths(event, root):
+    """Use structured file targets only. Snapshot still enforces project and file scope."""
     from .tool_info import arguments
 
+    args = arguments(event.get("toolArgs", event.get("arguments")))
+    name = event.get("toolName", "edit")
+    if name == "str_replace_editor" and args.get("command") not in (
+        "create",
+        "str_replace",
+        "insert",
+        "undo_edit",
+    ):
+        return []
+    if name == "apply_patch":
+        patch = args.get("input", args.get("patch"))
+        if not isinstance(patch, str):
+            return []
+        paths = re.findall(
+            r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", patch, re.MULTILINE
+        )
+    elif name == "multi_replace_string_in_file":
+        items = args.get("replacements")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            return []
+        paths = [item.get("filePath") for item in items]
+    elif name in EDIT_TOOLS:
+        paths = [args.get("path") or args.get("filePath")]
+    else:
+        return []
+    result = {}
+    for value in paths:
+        if not isinstance(value, str) or not value.strip():
+            return []
+        path = Path(value.rstrip("\r"))
+        if path.is_absolute():
+            path = path.relative_to(root)
+        if not path.parts or ".." in path.parts:
+            return []
+        result[path] = path.as_posix()
+    return list(result.values())
+
+
+def capture(folder, cfg, session, event):
+    """Freeze the undelegated portion before the first direct edit, never after it."""
     store = Store(folder)
     eligible = _eligible(store, session)
     if not eligible:
         return
     turn, since = eligible
     root = Path(cfg["root"])
-    name = arguments(event.get("toolArgs")).get("path")
-    if not isinstance(name, str):
+    paths = edit_paths(event, root)
+    if not paths:
         return
-    rel = Path(name)
-    if rel.is_absolute():
-        rel = rel.relative_to(root)
-    name = rel.as_posix()
     units = _units(store, session, turn)
     covered = {
         k.casefold()
@@ -523,9 +575,10 @@ def capture(folder, cfg, session, event):
         if u["_turn"] == turn or u.get("cutoff", 0) >= since
         for k in _outputs(u)
     }
-    if name.casefold() in covered:
+    targets = [name for name in paths if name.casefold() not in covered]
+    if not targets:
         return
-    base = snapshot(cfg, [name])
+    base = snapshot(cfg, targets)
     rid = digest(turn + "\0parent")
     unit = units.get(rid)
     if not unit:
@@ -553,7 +606,7 @@ def capture(folder, cfg, session, event):
         if not row:
             return
         unit = json.loads(row[0])
-        if "a" in unit or name in unit["base"]:
+        if "a" in unit or base.keys() <= unit["base"].keys():
             return
         base.update(unit["base"])
         if (
@@ -617,6 +670,13 @@ def checkpoint(folder, cfg, session, sid=None):
     eligible = _eligible(store, session)
     if not eligible:
         return
+    from .followup import observe
+
+    if sid:
+        try:
+            observe(store, cfg, session, *eligible, _session(Path(cfg["root"]), session, sid))
+        except (ValueError, TypeError, OSError, AttributeError):
+            pass  # Missing optional follow-up evidence must never suppress a vote.
     units = _units(store, session, eligible[0])
     pending = {
         u["receipt"]: (rid, u)

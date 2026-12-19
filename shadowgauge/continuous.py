@@ -37,6 +37,8 @@ def hooks(base, folder, *, unified=False):
         }
 
     if unified:
+        from .handoff import EDIT_TOOLS
+
         return {
             "version": 1,
             "hooks": {
@@ -45,7 +47,7 @@ def hooks(base, folder, *, unified=False):
                 "preToolUse": [
                     {
                         **command("pair-tool"),
-                        "matcher": "^(task|edit|create|shadowgauge-sg_prepare)$",
+                        "matcher": "^(task|" + "|".join(EDIT_TOOLS) + "|shadowgauge-sg_prepare)$",
                     }
                 ],
                 "postToolUse": [{**command("pair-tool"), "matcher": "^task$"}],
@@ -150,7 +152,16 @@ def _reason(text):
     return classify(text, all_tasks=True)
 
 
-def delegation_reason(prompt):
+def delegation_reason(prompt, *, self_contained=False):
+    # A read-only worker can be told to avoid side effects. Only screen out
+    # this execution constraint for explicit, file-free units. The parent
+    # request and the actual instructions sent to both workers stay intact.
+    if self_contained:
+        prompt = re.sub(
+            r"(?i)\bno external actions,\s*(?:code or data,\s*)?no writes(?=\s*[.;!]|$)",
+            "",
+            prompt,
+        )
     # A parent's "do not recurse" instruction is local to the child. Never apply
     # this exception to user messages, transfer restrictions or general opt-outs.
     return _reason(
@@ -272,9 +283,9 @@ def on_event(folder, cfg, event, followup, tool):
 
             sync_steering(folder, cfg, session, sid)
         if cfg.get("unified") and name not in ("task", "shadowgauge-sg_prepare"):
-            from .handoff import capture, checkpoint
+            from .handoff import EDIT_TOOLS, capture, checkpoint
 
-            if name in ("edit", "create") and "toolResult" not in event:
+            if name in EDIT_TOOLS and "toolResult" not in event:
                 capture(folder, cfg, session, event)
             elif not name and "stopReason" in event:
                 checkpoint(folder, cfg, session, sid)
@@ -314,15 +325,13 @@ def on_event(folder, cfg, event, followup, tool):
                     from .shadow import launch
 
                     try:
-                        if cfg.get("unified"):
+                        if cfg.get("unified") and args.get("agent_type") == "sg-developer":
                             from .handoff import enroll
 
-                            replacement = enroll(folder, cfg, session, args, sid)
-                            if args.get("agent_type") == "sg-developer" and not replacement:
-                                return {}
-                            launch(folder, cfg, session, args)
-                            return replacement
+                            return enroll(folder, cfg, session, args, sid)
                         launch(folder, cfg, session, args)
+                        if cfg.get("unified"):
+                            return {}
                     except OSError:
                         pass  # Still count a successful host dispatch on postToolUse.
                 return {} if cfg.get("worker_model") else _before_task(folder, session, args)
@@ -393,6 +402,16 @@ def on_event(folder, cfg, event, followup, tool):
         ):
             turn, initial, hints = secrets.token_hex(8), None, 0
         if reason != "empty":
+            if turn and cfg.get("unified"):
+                # Keep the previous eligible window even if an API failure prevented
+                # agentStop. Defer all event reads to status/report.
+                db.execute("""CREATE TABLE IF NOT EXISTS host_windows (
+                    session TEXT, start REAL, end REAL, PRIMARY KEY(session,start))""")
+                db.execute(
+                    """INSERT OR IGNORE INTO host_windows
+                    SELECT ?,ts,? FROM nudges WHERE id=? AND reason='eligible'""",
+                    (session, time.time(), turn),
+                )
             tag = secrets.token_hex(8)
             db.execute("INSERT INTO nudges VALUES(?,?,?,0)", (tag, time.time(), reason))
             turn = tag if reason == "eligible" else None
@@ -417,6 +436,15 @@ def on_event(folder, cfg, event, followup, tool):
                 return {}
             (folder / "session-started").touch()
             return {"additionalContext": _reminder(handle, 1)}
+        if followup and reason == "eligible" and cfg.get("unified"):
+            return {
+                "additionalContext": (
+                    "For this follow-up, delegate fresh independent work to sg-developer in parallel "
+                    "before starting it yourself. End each prompt with SG_FILES and a JSON path array. "
+                    "Include related tests. Keep integration in the parent. Respect opt-outs, "
+                    "never repeat existing work or wait for extra results."
+                )
+            }
         if followup or reason not in ("eligible", "empty"):
             return {}
     if cfg.get("unified"):
@@ -475,14 +503,21 @@ def manage_paired(folder, cfg, action):
             row = db.execute("SELECT session FROM pair_sessions WHERE turn=?", (tag,)).fetchone()
         activity = session_activity(cfg["root"], row[0], ts) if row else None
         last.update(activity or {"pending_tools": None})
+    background = []
     if cfg.get("shadow"):
         from .shadow import counts, records
-        from .shadow_review import summary
+        from .shadow_review import funnel, summary
 
         background = records(store, since)
         dispatched = counts(store, since)
         stats["shadow"] = {**summary(background, dispatched), "latest": background[:5]}
         if cfg.get("unified"):
+            from .followup import activities
+
+            stats["shadow"]["requests"] = funnel(
+                background, dispatched, nudges, activities(store, since)
+            )
+            stats["shadow"]["reviewer"] = (cfg.get("judge") or {}).get("model")
             # Ticket-based metrics belong to the MCP protocol. Do not display its zeros here.
             stats = {
                 k: stats[k]
@@ -508,6 +543,10 @@ def manage_paired(folder, cfg, action):
                     handoff=latest_turn["handoff"],
                     parent=latest_turn["parent"],
                 )
+    from .reliability import collect_host, executions, summarize
+
+    host = collect_host(store, cfg["root"], since) if cfg.get("unified") else {}
+    stats["reliability"] = summarize(executions(runs, background, host))
     latest = [
         {
             **{

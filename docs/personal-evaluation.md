@@ -48,6 +48,29 @@ Use `acceptable` to estimate how often B was usable. Divide `both + b` by `both 
 
 Use `Full ID` to join records and `Replay source ID` to link retries. Keep failures and late results in reliability and latency totals. Token counts depend on client and service reporting. Missing usage is unknown. Running both workers adds cost. Use the [session experiment](context-offload.md) to assess savings.
 
+## Coverage and evidence
+
+- **Requests.** `shadow.requests.coverage` divides the number of eligible requests with a started delegation comparison by all eligible requests. Multiple launches in a turn count once. Direct-only comparisons and requests with no launch are separate. A request in progress can change categories. Unmeasured reasons reflect observed activity. A terminal command alone gives no safe basis for reconstructing the original files.
+- **Delegations.** `shadow.coverage` divides started delegation comparisons by observed delegations. The denominator includes observed dispatches without tracking records. Direct edits and replays stay outside this rate. A missing denominator gives no rate.
+- **Quality.** In `shadow.handoff.preference`, divide `b_at_least_as_good` by `quality_known` to measure how often B matched or beat A among explicit quality ratings on comparable live reviews. Both can be unacceptable. The `by_model` and `by_first` choice counts include only explicit, acceptable ties. Compare the two splits to check for reviewer overlap and presentation effects.
+- **Review agreement.** `shadow.handoff.audits` compares a [second opinion](user-guide.md#optional-second-opinion) with the parent's quality rating. Agreement requires matching conditions, a reported model distinct from both workers and the parent, and a comparable outcome on both sides. A verdict of neither does not establish equality. The CSV distinguishes a different endpoint from a different model. Late results get a background verdict only. They never become live votes.
+- **Follow-up.** After a verified match, ShadowGauge keeps local hashes of changed paths, original and adopted text. At later eligible turn boundaries it checks observed editor writes against the latest adoption per path. A change to any tracked file can flag a revision or a restoration of that file. A recognized validation command with an exit code in the same chat is associated with the latest adopted turn. A failing check could concern unrelated work. Manual edits, changes made solely through the shell and missing events may go unseen. Missing observations are unknown, even if the original proposal passed every test.
+
+## API compatibility and execution reliability
+
+Use `status` for totals by role and `reliability.csv` for individual executions. A failed call cannot give the other side a quality win. A successful delivery can still receive a poor review. An API compatibility error describes what the endpoint rejected. The error alone cannot identify which component introduced the field.
+
+| Field | Meaning |
+| --- | --- |
+| `actor` | Native worker, candidate, API baseline, background judge or audit. Host rows show additional parent or worker failures observed in eligible Copilot turns. Host successes are unavailable, so these rows have no success rate. |
+| `route`, `model` | Requested route and reported model when available. A client can report a router alias without revealing its backend. |
+| `group`, `reason`, `parameter` | Failure class, specific reason and recognized parameter. Compatibility failures are a subset of failures. Interruptions are separate. |
+| `outer_http`, `http` | Wrapper status and underlying status when both are visible. |
+| `calls`, `retries`, `redispatches` | Worker steps, repeated requests and native task relaunches are distinct. A successful judge retry keeps the first formatting error in `retry_reason`. |
+| `ms`, `retry_wait_ms`, `retry_ms` | Execution duration, reported retry delay and measured duration of repeated calls. These can overlap. Parallel sums cannot establish the user's added wait. |
+
+Blank fields indicate missing evidence. Direct API requests report local retries only. Providers may retry internally. Simulations and replays are excluded. In unified mode, running `status` or `report` imports available failure metadata from enrolled local sessions. Event logs can rotate before import. ShadowGauge retains normalized labels and measurements without copying error bodies, prompts or request headers into reliability records.
+
 ## Failure labels
 
 | Signal | Interpretation |
@@ -55,6 +78,7 @@ Use `Full ID` to join records and `Replay source ID` to link retries. Keep failu
 | `output_limit` or `incomplete` | The service stopped before a usable completion. Check the requested budget and service limits. |
 | `invalid` | The response could not be parsed. Inspect `A Format error` or `B Format error` for `non_json`, `invalid_json` or `wrong_type` when available. |
 | `invalid_action` | The proposed action failed validation, for example a write outside the snapshot. |
+| `native_failed` | The client reported a failed native subagent. A started comparison counts toward coverage. It cannot count as a completed pair, a cancellation or a win for either side. |
 | `read_only_text` in a recovered format column | An explicitly read-only task returned ordinary prose. Only advice was recovered. |
 | `http_…` or a timeout | Check the endpoint, credentials, availability and time budget. |
 

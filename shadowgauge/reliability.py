@@ -1,0 +1,287 @@
+"""Content-free delivery evidence. This module never assigns a quality verdict."""
+
+import json
+import re
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from pathlib import Path
+
+
+def diagnose(message, http=None, *, host=False):
+    """Discard free text, including unrecognized parameter names and echoed input."""
+    text = message[:8192].lower() if isinstance(message, str) else ""
+    out = {}
+    if host:
+        if m := re.search(r"\bretried (\d{1,8}) times?\b", text):
+            out["retries"] = int(m[1])
+        if m := re.search(
+            r"total retry wait time:\s*(\d{1,9}(?:\.\d{1,6})?) (ms|seconds?)\b", text
+        ):
+            out["retry_wait_ms"] = round(float(m[1]) * (1 if m[2] == "ms" else 1000))
+    if type(http) is not int or not 100 <= http <= 599:
+        m = re.search(r"(?:last error:|http(?:/\d\.\d)?)\s*([45]\d\d)\b", text)
+        http = int(m[1]) if m else None
+    if m := re.search(r"request failed:\s*([45]\d\d)\b", text):
+        inner = int(m[1])
+        if http and http != inner:
+            out["outer_http"] = http
+        http = inner
+    if http:
+        out["http"] = http
+    param = re.search(
+        r"\b(top_p|temperature|cot_id|cot_summary|max_tokens|max_completion_tokens|reasoning_effort|response_format|tool_choice|tools)\b",
+        text,
+    )
+    if "deprecated" in text and (param or "parameter" in text):
+        reason = "deprecated_parameter"
+    elif "unknown_parameter" in text or "unrecognized request argument" in text:
+        reason = "unknown_parameter"
+    elif "unsupported_parameter" in text or (
+        param and ("not supported" in text or "unsupported" in text)
+    ):
+        reason = "unsupported_parameter"
+    else:
+        if http == 429:
+            reason = "rate_limit"
+        elif http in (401, 403):
+            reason = "authentication"
+        elif http in (408, 504) or "timed out" in text or "timeout" in text:
+            reason = "timeout"
+        elif http == 413 or "context_length_exceeded" in text:
+            reason = "request_too_large"
+        elif http and http >= 500:
+            reason = "upstream"
+        elif http and http >= 400:
+            reason = "invalid_request"
+        elif "connection" in text or "econnreset" in text:
+            reason = "connection_error"
+        elif "session" in text and "locked" in text:
+            reason = "session_locked"
+        else:
+            reason = "unknown"
+        return dict(out, reason=reason)
+    if param:
+        out["parameter"] = param[1]
+    return dict(out, reason=reason)
+
+
+def model_label(value):
+    if (
+        isinstance(value, str)
+        and len(value) <= 100
+        and re.fullmatch(r"[A-Za-z0-9_:/.-]+(?: [A-Za-z0-9_:/.-]+)*", value)
+    ):
+        return value
+    return None
+
+
+def _number(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _host_events(path, session, windows):
+    from .core import digest
+    from .observe import _events
+
+    model = None
+    starts, ends = zip(*sorted(windows))
+    kinds = ('"session.model_change"', '"session.error"', '"subagent.failed"')
+    for kind, stamp, data, child in _events(path, contains=kinds):
+        ts = stamp.timestamp()
+        if kind == "session.model_change" and not child:
+            model = model_label(data.get("newModel"))
+            continue
+        index = bisect_right(starts, ts) - 1
+        if index < 0 or ts >= ends[index]:
+            continue
+        if kind == "subagent.failed":
+            # Child session.error mirrors this terminal event. The dispatch ID
+            # is the same one used in shadows, even when enrollment was delayed.
+            key = data.get("toolCallId")
+            if not isinstance(key, str) or not key:
+                continue
+            rid = digest(session + "\0" + key)
+            actor = "host_worker"
+            error = data.get("error")
+            route = model_label(data.get("model"))
+        elif kind == "session.error" and not child:
+            rid = digest(session + "\0parent\0" + stamp.isoformat())
+            actor = "host_parent"
+            error = data.get("message")
+            route = model_label(data.get("model")) or model
+        else:
+            continue
+        info = {
+            "status": "failed",
+            "route": route,
+            "ms": _number(data.get("durationMs")),
+            "failure": diagnose(error, data.get("statusCode"), host=True),
+        }
+        yield rid, ts, json.dumps(dict(actor=actor, **info))
+
+
+def collect_host(store, root, cutoff):
+    """Import only enrolled turns, off the prompt and tool paths. No raw event storage."""
+    from .shadow import _session
+
+    with store.db() as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        windows = []
+        if "pair_sessions" in tables and not (store.folder / "paused").exists():
+            windows = db.execute(
+                """SELECT session, n.ts, NULL FROM pair_sessions
+                JOIN nudges n ON n.id=turn WHERE n.reason='eligible' AND n.ts>=?""",
+                (cutoff,),
+            ).fetchall()
+            if "host_windows" in tables:
+                windows += db.execute(
+                    "SELECT session,start,end FROM host_windows WHERE end>=?", (cutoff,)
+                ).fetchall()
+    # One log pass per session even if many prompts arrived between reports.
+    grouped = defaultdict(list)
+    for session, start, end in windows:
+        grouped[session].append((start, end or float("inf")))
+    for session, spans in grouped.items():
+        try:
+            path = _session(Path(root), session)
+            if not path:
+                continue
+            items = list(_host_events(path, session, spans))
+        except (OSError, ValueError, TypeError, OverflowError, AttributeError):
+            continue
+        with store.db() as db:
+            if items:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)"
+                )
+                db.executemany("INSERT OR IGNORE INTO host_failures VALUES(?,?,?)", items)
+            if "host_windows" in tables:
+                db.executemany(
+                    "DELETE FROM host_windows WHERE session=? AND start=?",
+                    [(session, start) for start, end in spans if end != float("inf")],
+                )
+    with store.db() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='host_failures'").fetchone():
+            return {}
+        return {
+            rid: dict(ts=ts, **json.loads(data))
+            for rid, ts, data in db.execute(
+                "SELECT id,ts,data FROM host_failures WHERE ts>=?", (cutoff,)
+            )
+        }
+
+
+def _execution(ts, actor, arm, route=None, *, direct=False):
+    status = arm["status"]
+    detail = arm.get("failure") or {}
+    if not detail and re.fullmatch(r"http_[45]\d\d", status):
+        detail = diagnose("", int(status[-3:]))
+    reason = (
+        detail.get("reason") or arm.get("format_reason") or arm.get("connection_reason") or status
+    )
+    if status == "ok":
+        group = "success"
+        reason = None
+    elif status in ("cancelled", "skipped", "expired", "stale"):
+        group = "interrupted"
+    elif reason in ("deprecated_parameter", "unknown_parameter", "unsupported_parameter"):
+        group = "compatibility"
+    elif status in (
+        "invalid",
+        "unparsed",
+        "invalid_schema",
+        "output_limit",
+        "invalid_action",
+        "incomplete",
+        "oversized",
+    ):
+        group = "delivery"
+    elif status in ("missing_key", "internal_error"):
+        group = "local"
+    else:
+        group = "execution"
+    return {
+        "ts": ts,
+        "actor": actor,
+        "route": route or arm.get("route"),
+        "model": arm.get("model"),
+        "status": status,
+        "group": group,
+        "reason": reason,
+        "parameter": detail.get("parameter"),
+        "http": detail.get("http"),
+        "outer_http": detail.get("outer_http"),
+        "ms": arm.get("ms"),
+        "calls": arm.get("calls"),
+        "retries": detail.get("retries", 0 if direct else None),
+        "retry_wait_ms": detail.get("retry_wait_ms", 0 if direct else None),
+        "retry_ms": arm.get("retry_ms"),
+        "retry_reason": arm.get("retry_reason"),
+        "redispatches": 0,
+    }
+
+
+def executions(runs, background, host=None):
+    """One terminal execution per actor. Tool steps are not retries."""
+    host = dict(host or {})
+    rows = []
+    for r in [*runs, *background]:
+        if r.get("fixture") or r.get("source") == "replay":
+            continue
+        a, b = r.get("a") or {}, r.get("b") or {}
+        if a.get("status") and r.get("source") != "parent":
+            api = r.get("mode") == "api"
+            extra = host.pop(r.get("id"), {})
+            entry = _execution(
+                r["ts"],
+                "baseline" if api else "native",
+                {**extra, **a},
+                r.get("worker_choice") or r.get("baseline"),
+                direct=api,
+            )
+            entry["redispatches"] = int(bool(r.get("retried")))
+            rows.append(entry)
+        if b.get("status"):
+            rows.append(_execution(r["ts"], "candidate", b, r.get("service"), direct=True))
+        for role in ("judge", "audit"):
+            if r.get(role + "_status"):
+                arm = {
+                    key[len(role) + 1 :]: v for key, v in r.items() if key.startswith(role + "_")
+                }
+                entry = _execution(r["ts"], role, arm, direct=True)
+                if arm.get("calls"):
+                    entry["retries"] = arm["calls"] - 1
+                rows.append(entry)
+    for item in host.values():
+        rows.append(_execution(item["ts"], item["actor"], item))
+    return sorted(rows, key=lambda r: r["ts"], reverse=True)
+
+
+def summarize(rows):
+    result = {}
+    for actor in sorted({r["actor"] for r in rows}):
+        group = [r for r in rows if r["actor"] == actor]
+        failed = [r for r in group if r["group"] not in ("success", "interrupted")]
+
+        def total(key, source=group):
+            values = [r[key] for r in source if r[key] is not None]
+            return sum(values) if values else None
+
+        result[actor] = {
+            "successes": None
+            if actor.startswith("host_")
+            else sum(r["group"] == "success" for r in group),
+            "failures": len(failed),
+            "interrupted": sum(r["group"] == "interrupted" for r in group),
+            "compatibility": sum(r["group"] == "compatibility" for r in group),
+            "reasons": dict(Counter(r["reason"] for r in failed)),
+            "parameters": dict(Counter(r["parameter"] for r in failed if r["parameter"])),
+            "retries": total("retries"),
+            "retry_counts_known": sum(r["retries"] is not None for r in group),
+            "retry_wait_ms": total("retry_wait_ms"),
+            "retry_ms": total("retry_ms"),
+            "retry_reasons": dict(Counter(r["retry_reason"] for r in group if r["retry_reason"])),
+            "failed_ms": total("ms", failed),
+            "redispatches": total("redispatches"),
+        }
+    return result

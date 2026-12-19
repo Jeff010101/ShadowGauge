@@ -111,6 +111,98 @@ class ShadowFlow(unittest.TestCase):
         ):
             self.assertEqual(delegation_reason(task + " " + refusal), "opt_out")
 
+    def test_worker_side_effect_guard_does_not_relax_parent_or_transfer_rules(self):
+        from shadowgauge.continuous import _reason, delegation_reason
+
+        for guard in (
+            "No external actions, no writes.",
+            "No external actions, code or data, no writes.",
+        ):
+            task = "Compare two designs. " + guard
+            self.assertEqual(delegation_reason(task, self_contained=True), "eligible")
+            self.assertEqual(delegation_reason(task), "opt_out")
+            self.assertEqual(_reason(task), "opt_out")
+            for veto in (
+                "No external services.",
+                "No uploads.",
+                "No network.",
+                "不要外发",
+                "Skip pairing.",
+            ):
+                self.assertEqual(
+                    delegation_reason(task + " " + veto, self_contained=True), "opt_out"
+                )
+            self.assertEqual(
+                delegation_reason(task + " password", self_contained=True), "sensitive"
+            )
+
+    def test_delayed_batch_binds_each_enrolled_call_and_excludes_native_failures(self):
+        from shadowgauge.continuous import on_event
+
+        self._passive()
+        cfg = {**self.cfg, "unified": True}
+        self.path.write_bytes(b"")
+        self.ts -= 32
+        with self.store.db() as db:
+            db.execute("UPDATE nudges SET ts=?", (self.ts - 1,))
+        self.add("session.start", sessionId=self.sid, context={"cwd": str(self.root)})
+        calls = {}
+        for key, guard in (
+            ("one", "no external actions, no writes"),
+            ("two", "No external actions, code or data, no writes"),
+        ):
+            args = {
+                "agent_type": "sg-developer",
+                "name": key,
+                "model": "customendpoint/Provider A/service",
+                "prompt": f"Assess the design. {guard}.\nSG_FILES []",
+            }
+            calls[key] = args
+            self.add("tool.execution_start", toolName="task", toolCallId=key, arguments=args)
+        self.ts += 32
+        with patch.object(shadow, "spawn") as spawn:
+            for args in calls.values():
+                event = {"sessionId": self.sid, "toolName": "task", "toolArgs": args}
+                changed = on_event(self.store.folder, cfg, event, False, True)["modifiedArgs"]
+                self.assertEqual(changed["model"], args["model"])
+                self.assertIn(args["prompt"].splitlines()[0], changed["prompt"])
+                on_event(
+                    self.store.folder,
+                    cfg,
+                    {**event, "toolResult": {"resultType": "success"}},
+                    False,
+                    True,
+                )
+        self.assertEqual(spawn.call_count, 2)
+        self.add("subagent.started", "other", toolCallId="unrelated")
+        for key in reversed(calls):
+            self.add("subagent.started", key, toolCallId=key)
+        self.add(
+            "subagent.failed",
+            "one",
+            toolCallId="one",
+            model=calls["one"]["model"],
+            durationMs=132,
+            error="private provider response",
+        )
+        self.add("subagent.cancelled", "two", toolCallId="two")
+        self.add("session.shutdown")
+        with patch("shadowgauge.shadow_agent.agent", return_value={"status": "ok"}) as agent:
+            for call in spawn.call_args_list:
+                folder, _, action, session, rid, launch, flag = call.args
+                self.assertEqual((action, flag), ("shadow-run", "--enrolled"))
+                shadow.run(folder, session, rid, float(launch), enrolled=True)
+            self.assertEqual(agent.call_count, 2)
+        rows = shadow.records(self.store, 0)
+        stats = summary(rows, shadow.counts(self.store, 0))
+        self.assertEqual((stats["started"], stats["observed"], stats["completed"]), (2, 2, 0))
+        self.assertEqual(stats["stages"], {"failed": 1, "cancelled": 1})
+        failed = next(r for r in rows if r["stage"] == "failed")
+        self.assertEqual(failed["id"], digest(self.s + "\0one"))
+        self.assertEqual(failed["a"]["model"], calls["one"]["model"])
+        self.assertEqual(failed["reason"], "native_failed")
+        self.assertNotIn("private provider response", json.dumps(rows))
+
     def test_recent_dispatch_after_large_unrelated_history(self):
         from shadowgauge.observe import _events
 

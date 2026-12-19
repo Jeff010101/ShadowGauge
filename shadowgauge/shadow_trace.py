@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from . import tool_info
+from .reliability import diagnose, model_label
 
 SHELL_TOOLS = {
     "bash",
@@ -28,6 +29,7 @@ class NativeTrace:
         self.extra_sources = False
         self.shell = False
         self.metrics = {}
+        self._error = None
         self._pending = {}
         self.tool_count = 0
 
@@ -44,8 +46,19 @@ class NativeTrace:
                 content = data.get("content")
                 if isinstance(content, str) and content.strip():
                     self.answer = content
-            elif kind == "subagent.completed":
+            elif kind == "session.error":
+                self._error = diagnose(data.get("message"), data.get("statusCode"), host=True)
+            elif kind in ("subagent.completed", "subagent.failed"):
                 self._metrics(data)
+                if kind == "subagent.failed":
+                    error = diagnose(data.get("error"), host=True)
+                    if self._error:
+                        error = (
+                            {**error, **self._error}
+                            if self._error["reason"] != "unknown"
+                            else {**self._error, **error}
+                        )
+                    self.metrics["failure"] = error
         except (ValueError, TypeError, KeyError):
             self.uncertain = True
 
@@ -124,6 +137,6 @@ class NativeTrace:
             out["ms"] = duration
         if type(tokens) is int and tokens >= 0:
             out["host_total_tokens"] = tokens
-        if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_:/.-]{1,100}", model):
+        if model_label(model):
             out["model"] = model
         self.metrics = out

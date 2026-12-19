@@ -55,6 +55,7 @@ def parser():
     worker.add_argument("session")
     worker.add_argument("fingerprint")
     worker.add_argument("launch", type=float)
+    worker.add_argument("--enrolled", action="store_true")
     linked = actions.add_parser(
         "install-worktree",
         help="Install an existing M1 setup in one explicitly selected linked Git worktree.",
@@ -178,6 +179,17 @@ def parser():
                 help="Candidate key environment variable for --url (default SHADOWGAUGE_B_KEY)",
             )
             cmd.add_argument(
+                "--judge-model",
+                help="Unified: optional background reviewer model. Uses the candidate endpoint unless --judge-url is set.",
+            )
+            cmd.add_argument(
+                "--judge-url", help="Unified: separate Chat Completions endpoint for blind review."
+            )
+            cmd.add_argument(
+                "--judge-key-env",
+                help="Reviewer credential variable for --judge-url (default SHADOWGAUGE_JUDGE_KEY)",
+            )
+            cmd.add_argument(
                 "--price",
                 nargs=2,
                 type=float,
@@ -266,7 +278,7 @@ def main():
     if args.action == "shadow-run":
         from shadowgauge.shadow import run
 
-        return run(args.folder, args.session, args.fingerprint, args.launch)
+        return run(args.folder, args.session, args.fingerprint, args.launch, enrolled=args.enrolled)
     if args.action == "serve":
         from shadowgauge.core import Engine
         from shadowgauge.protocol import serve
@@ -375,6 +387,34 @@ def main():
                 "timeout": args.timeout,
             },
         }
+        if args.judge_model or args.judge_url or args.judge_key_env:
+            if (
+                not args.unified
+                or not args.judge_model
+                or (args.judge_key_env and not args.judge_url)
+            ):
+                raise ValueError(
+                    "Use --unified and --judge-model. --judge-key-env requires --judge-url."
+                )
+            from shadowgauge.provider import check_service
+
+            cfg["judge"] = (
+                {
+                    "url": args.judge_url,
+                    "model": args.judge_model,
+                    "key_env": args.judge_key_env or "SHADOWGAUGE_JUDGE_KEY",
+                    "timeout": args.timeout,
+                }
+                if args.judge_url
+                else dict(cfg["b"], model=args.judge_model)
+            )
+            check_service(cfg["judge"])
+            print(
+                "Blind review sends the approved task, source and both proposals to",
+                cfg["judge"]["url"],
+                "using",
+                args.judge_model,
+            )
         if args.hybrid_percent is not None and args.pilot != "compare":
             raise ValueError("--hybrid-percent requires --pilot compare.")
         if args.shadow:

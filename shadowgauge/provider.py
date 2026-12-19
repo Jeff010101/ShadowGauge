@@ -285,10 +285,24 @@ def request(s, brief):
     try:
         # Redirects are never followed. Do not include error bodies or tokens in telemetry.
         conn.request("POST", u.path, body.encode(), headers)
+        sock = getattr(conn, "sock", None)  # getresponse may detach a closing connection
         response = conn.getresponse()
         if response.status != 200:
+            if response.status < 400:
+                return dict(result, status=f"http_{response.status}")
+            from .reliability import diagnose
+
+            # A stalled or malformed error body must not mask the original status.
+            body = b""
+            if hasattr(response, "read1") and sock:
+                try:
+                    sock.settimeout(min(s["timeout"], 0.25))
+                    body = response.read1(8192)
+                except (OSError, http.client.HTTPException):
+                    pass
             return {
                 **result,
+                "failure": diagnose(body.decode("utf8", errors="replace"), response.status),
                 "status": "request_too_large"
                 if response.status == 413
                 else f"http_{response.status}",

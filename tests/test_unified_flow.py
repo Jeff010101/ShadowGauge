@@ -145,6 +145,74 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual((self.root / "a.py").read_text(encoding="utf8"), "x=1")
         return vote[0][0], handoff.get(self.store, self.rid).get("settled")
 
+    def test_subsequent_edit_revert_and_validation_are_observations(self):
+        from shadowgauge.followup import activities
+        from shadowgauge.shadow import _claim, records
+
+        self.publish_b()
+        self.deliver()
+        _claim(
+            self.store,
+            {
+                "id": self.rid,
+                "ts": time.time(),
+                "stage": "offered",
+                "handoff": "review",
+                "source": "delegate",
+            },
+            0,
+        )
+        source = self.root / "a.py"
+        source.write_text("x=2", encoding="utf8")
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        self.assertTrue(records(self.store, 0)[0]["verified"])
+        raw = self.rows("select * from adopted_files")
+        self.assertTrue(raw)
+        self.assertNotIn("a.py", str(raw))
+        self.assertNotIn("x=1", str(raw))
+        self.assertIn("additionalContext", self.prompt("Add tests to a.py"))
+        t = time.time()
+        self.log(
+            (
+                "tool.execution_start",
+                t,
+                {"toolName": "edit", "arguments": {"path": "a.py"}},
+                None,
+                "change",
+            ),
+            (
+                "tool.execution_start",
+                t,
+                {
+                    "toolName": "powershell",
+                    "toolCallId": "test",
+                    "arguments": {"command": "python -m unittest"},
+                },
+                None,
+                "check",
+            ),
+            (
+                "tool.execution_complete",
+                t,
+                {"toolCallId": "test", "toolTelemetry": {"metrics": {"exit_code": 1}}},
+                None,
+                "result",
+            ),
+        )
+        source.write_text("x=7", encoding="utf8")
+        handoff.checkpoint(self.store.folder, self.cfg, self.s, self.sid)
+        after = records(self.store, 0)[0]
+        self.assertEqual(activities(self.store, 0)[self.turn()], "editor_change")
+        self.assertEqual(after["later_changed"], 1)
+        self.assertEqual(after["later_restored"], 0)
+        self.assertEqual(after["later_validation"], "fail")
+        source.write_text("x=1", encoding="utf8")
+        handoff.checkpoint(self.store.folder, self.cfg, self.s, self.sid)
+        final = records(self.store, 0)[0]
+        self.assertEqual(final["later_restored"], 1)
+        self.assertEqual(final["selected"], "a")
+        self.assertNotIn("unittest", str(final))
+
     def test_votes_parent_counts_child_ignored(self):
         self.assertEqual(self.vote_setup(("X", None), ("Y", "kid")), ("b", 1))
 

@@ -192,6 +192,8 @@ def agent(cfg, task, base, started, active, ask=timed_request):
     service = cfg["b"]
     overlay, history, seen = {}, [], set()
     info = {"status": "timeout", "calls": 0}
+    if service.get("model"):
+        info["route"] = service["model"]
     sources = dict(base)
     state = {}
     while (remaining := service["timeout"] - (time.monotonic() - start)) > 0:
@@ -219,6 +221,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             "budget_source",
             "output_budget",
             "connection_reason",
+            "failure",
             "format_reason",
             "format_recovered",
         ):

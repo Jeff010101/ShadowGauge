@@ -15,7 +15,7 @@ from pathlib import Path
 from .integrations import load, sha
 
 
-def launch(folder, cfg, session, args):
+def launch(folder, cfg, session, args, *, unit_id=None):
     """Start a separate, pipe-independent observer. Arguments carry only digests."""
     prompt = args.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -24,7 +24,10 @@ def launch(folder, cfg, session, args):
         r"Ticket [a-f0-9]{32}\.", prompt
     ):
         return
-    spawn(folder, cfg, "shadow-run", session, sha(prompt.encode()), str(time.time()))
+    if unit_id:
+        spawn(folder, cfg, "shadow-run", session, unit_id, str(time.time()), "--enrolled")
+    else:
+        spawn(folder, cfg, "shadow-run", session, sha(prompt.encode()), str(time.time()))
 
 
 def spawn(folder, cfg, *args):
@@ -167,7 +170,7 @@ def _events(path, active, since=None):
                 continue
 
 
-def _find(events, fingerprint, launch_ts, since):
+def _find(events, fingerprint, launch_ts, since, bound_session=None):
     from .tool_info import arguments
 
     calls = {}
@@ -175,6 +178,20 @@ def _find(events, fingerprint, launch_ts, since):
         if ts < max(since, launch_ts - 10):
             continue
         key = data.get("toolCallId")
+        if kind in ("abort", "session.shutdown") and not agent:
+            return
+        if bound_session:
+            # Copilot can batch tool calls long before preToolUse runs. The hook
+            # already bound this snapshot to a unique call in this session.
+            if (
+                kind == "subagent.started"
+                and agent
+                and isinstance(key, str)
+                and sha((bound_session + "\0" + key).encode()) == fingerprint
+            ):
+                yield key, agent, ts, None
+                return
+            continue
         if kind == "tool.execution_start" and not agent and data.get("toolName") == "task":
             args = arguments(data.get("arguments"))
             prompt = args.get("prompt")
@@ -193,8 +210,6 @@ def _find(events, fingerprint, launch_ts, since):
             and data.get("agentName") != "shadowgauge"
         ):
             yield key, agent, *calls.pop(key)
-        if kind in ("abort", "session.shutdown") and not agent:
-            return
 
 
 def _observe(events, key, agent, trace):
@@ -212,16 +227,17 @@ def _observe(events, key, agent, trace):
         if kind.startswith("subagent.") and data.get("toolCallId") == key:
             if kind == "subagent.completed":
                 return "ok"
-            if kind in ("subagent.failed", "subagent.cancelled", "subagent.aborted"):
+            if kind == "subagent.failed":
+                return "failed"
+            if kind in ("subagent.cancelled", "subagent.aborted"):
                 return "cancelled"
     return "interrupted"
 
 
 def _evaluate(store, cfg, row, prompt, events, key, child, active):
     from .handoff import get, publish, put
-    from .provider import timed_request
     from .shadow_agent import CONTRACT, agent, freeze, paired_checks, safe
-    from .shadow_review import blind
+    from .shadow_review import judge_pair
     from .shadow_trace import NativeTrace
 
     unit = get(store, row["id"]) if cfg.get("unified") else None
@@ -236,7 +252,7 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
             )
         else:
             if cfg.get("unified"):
-                if "SG_FILES" in prompt or prompt.startswith(CONTRACT):
+                if prompt is None or "SG_FILES" in prompt or prompt.startswith(CONTRACT):
                     row.update(stage="skipped", reason="no_shared_snapshot", reserved=False)
                     return
                 # Ordinary workers retain their tools. Only explicit, approved, unchanged
@@ -276,6 +292,9 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
     row["native_used_shell"] = trace.shell
     row["attribution_uncertain"] = trace.uncertain
     row["native_extra_sources"] = trace.extra_sources
+    if native_status == "failed":
+        row.update(stage="failed", reason="native_failed")
+        return
     if native_status != "ok" or not active():
         row["stage"] = "cancelled"
         return
@@ -319,23 +338,17 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
         else {}
     )
     row["tests"] = tests
-    if not active():
-        row["stage"] = "cancelled"
-        return
-
-    def judge(payload):
-        return timed_request(cfg["b"], {"mode": "blind", "prompt": payload["prompt"]})
-
-    row.update(blind(prompt, base, native, proposal, judge, active=active))
-    row["stage"] = "judged" if row.get("verdict") else "review_failed"
+    judge_pair(cfg, row, prompt, base, native, proposal, active)
 
 
-def run(folder, session, fingerprint, launch_ts):
+def run(folder, session, fingerprint, launch_ts, *, enrolled=False):
     from .continuous import delegation_reason
     from .core import Store
 
     cfg = load(folder)
     if not cfg.get("shadow") or not cfg.get("paired") or cfg["client"] != "vscode":
+        return
+    if enrolled and not cfg.get("unified"):
         return
     store = Store(folder)
 
@@ -366,7 +379,11 @@ def run(folder, session, fingerprint, launch_ts):
 
     with closing(_events(path, following, launch_ts - 10)) as events:
         for key, child, ts, prompt in _find(
-            events, fingerprint, launch_ts, since if since <= launch_ts else launch_ts - 10
+            events,
+            fingerprint,
+            launch_ts,
+            since if since <= launch_ts else launch_ts - 10,
+            bound_session=session if enrolled else None,
         ):
             row = {
                 "id": sha((session + "\0" + key).encode()),
@@ -375,6 +392,7 @@ def run(folder, session, fingerprint, launch_ts):
                 "stage": "captured",
             }
             task = prompt
+            unit = None
             if cfg.get("unified"):
                 from .handoff import get
 
@@ -382,9 +400,9 @@ def run(folder, session, fingerprint, launch_ts):
                 if unit:
                     task = unit["task"]
                     row["opportunity"] = unit.get("opportunity", tag)
-                elif since > launch_ts:
+                elif enrolled or since > launch_ts:
                     continue  # No proof the earlier dispatch was eligible.
-            reason = delegation_reason(task)
+            reason = delegation_reason(task, self_contained=bool(unit and unit["base"] == {}))
             if reason != "eligible" or (
                 cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]
             ):

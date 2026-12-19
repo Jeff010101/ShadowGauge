@@ -61,7 +61,15 @@ def migrate(folder, entry, cfg, hook, preview=False):
         all(old.get(k) == v for k, v in cfg.items())
         and all(
             old.get(k) == cfg.get(k)
-            for k in ("worker_model", "a", "cursor_cli", "defer_validation", "shadow", "unified")
+            for k in (
+                "worker_model",
+                "a",
+                "cursor_cli",
+                "defer_validation",
+                "shadow",
+                "unified",
+                "judge",
+            )
         )
         and paths.keys() == old["manifest"].keys()
         and all(sha(body.encode()) == old["manifest"][p]["hash"] for p, body in paths.items())

@@ -1,0 +1,280 @@
+import unittest
+
+from shadowgauge import shadow_review
+
+
+class FunnelTest(unittest.TestCase):
+    def setUp(self):
+        self.nudges = [
+            (1, "eligible", False, "t1"),
+            (2, "eligible", False, "t1"),
+            (3, "eligible", True, "t2"),
+            (4, "eligible", False, "t3"),
+            (5, "eligible", False, "t4"),
+            (6, "skipped", False, "t5"),
+        ]
+        self.rows = [
+            {"opportunity": "t1", "source": "delegate", "started": True},
+            {"opportunity": "t1", "source": "delegate", "started": True},
+            {"opportunity": "t1", "source": "parent", "started": True},
+            {"opportunity": "t2", "source": "passive", "started": True},
+            {"opportunity": "t3", "source": "parent", "started": True},
+            {"opportunity": "t4", "source": "replay", "started": True},
+            {"opportunity": "t4", "source": "delegate", "started": False},
+            {"opportunity": "t9", "source": "delegate", "started": True},
+            {"opportunity": "t5", "source": "delegate", "started": True},
+        ]
+        self.dispatches = {"t1": 1}
+
+    def run_funnel(self):
+        return shadow_review.funnel(self.rows, self.dispatches, self.nudges)
+
+    def test_counts(self):
+        out = self.run_funnel()
+        self.assertEqual(out["eligible"], 4)
+        self.assertEqual(out["launched"], 2)
+        self.assertEqual(out["direct_only"], 1)
+        self.assertEqual(out["unmeasured"], 1)
+
+    def test_consistent(self):
+        out = self.run_funnel()
+        self.assertEqual(out["launched"] + out["direct_only"] + out["unmeasured"], out["eligible"])
+        self.assertEqual(sum(out["reasons"].values()), out["unmeasured"])
+        self.assertTrue(all(v >= 0 for v in out["reasons"].values()))
+
+    def test_duplicates_do_not_inflate(self):
+        before = self.run_funnel()
+        self.nudges.append((7, "eligible", False, "t2"))
+        self.rows.append({"opportunity": "t2", "source": "passive", "started": True})
+        self.assertEqual(self.run_funnel(), before)
+
+    def test_missing_dispatch_counts(self):
+        with_counts = self.run_funnel()
+        self.dispatches = {}
+        self.assertEqual(self.run_funnel(), with_counts)
+
+    def test_empty(self):
+        out = shadow_review.funnel([], {}, [])
+        self.assertEqual(out["eligible"], 0)
+        self.assertEqual(out["unmeasured"], 0)
+        self.assertEqual(sum(out["reasons"].values()), 0)
+
+
+class SummaryTest(unittest.TestCase):
+    def test_observed_and_direct_separate(self):
+        rows = [
+            {"source": "delegate", "opportunity": "o1", "started": True},
+            {"source": "delegate", "opportunity": "o1", "started": True},
+            {"source": "parent", "opportunity": "o1", "started": True},
+            {"source": "replay", "opportunity": "o2"},
+        ]
+        out = shadow_review.summary(rows, {"o1": 1, "o2": 3})
+        self.assertEqual(out["observed"], 5)
+        self.assertEqual(out["unmatched"], 3)
+        self.assertEqual(out["started"], 2)
+        self.assertEqual(out["parent"]["attempts"], 1)
+        self.assertEqual(out["replay"]["attempts"], 1)
+        self.assertEqual(out["handoff"]["delegated"], 2)
+        self.assertAlmostEqual(out["coverage"], 2 / 5)
+
+    def test_no_dispatches(self):
+        out = shadow_review.summary([], None)
+        self.assertEqual(out["observed"], 0)
+        self.assertIsNone(out["coverage"])
+
+
+def row(
+    parent="p",
+    a="na",
+    b="cb",
+    models=None,
+    vote="a",
+    quality="equal",
+    acceptable="both",
+    first="a",
+    **extra,
+):
+    arm_b = {"model": b}
+    if models is not None:
+        arm_b["models"] = models
+    out = {
+        "parent_model": parent,
+        "a": {"model": a},
+        "b": arm_b,
+        "parent_vote": vote,
+        "quality": quality,
+        "acceptable": acceptable,
+        "presented_first": first,
+    }
+    out.update(extra)
+    return out
+
+
+def counts(**kw):
+    return kw
+
+
+class PreferenceTest(unittest.TestCase):
+    def test_quality_counts_only_explicit_values(self):
+        rows = [row(quality=q) for q in ("a", "b", "equal", None, "style")]
+        result = shadow_review.preference(rows)
+        self.assertEqual(result["quality_known"], 3)
+        self.assertEqual(result["b_at_least_as_good"], 2)
+
+    def test_groups_by_parent_model(self):
+        rows = [
+            row(parent="na", vote="a"),
+            row(parent="cb", vote="b"),
+            row(parent="dyn", models=["dyn"], vote="mix"),  # dynamic B route
+            row(parent="w", a="w", b="w", vote="tie"),  # same worker
+            row(parent="zz", vote="reject"),
+            row(parent=None, vote=None),  # missing parent
+            row(parent="na", a=None),  # missing arm model
+        ]
+        by_model = shadow_review.preference(rows)["by_model"]
+        self.assertEqual(
+            set(by_model), {"native_only", "candidate_only", "both", "neither", "unknown"}
+        )
+        self.assertEqual(by_model["native_only"], counts(a=1))
+        self.assertEqual(by_model["candidate_only"], counts(b=1, mix=1))
+        self.assertEqual(by_model["both"], counts(tie=1))
+        self.assertEqual(by_model["neither"], counts(reject=1))
+        self.assertEqual(by_model["unknown"], counts(a=1, unknown=1))
+
+    def test_reviewer_change_uses_review_model(self):
+        rows = [row(parent="na", review_model="cb", vote="b")]
+        by_model = shadow_review.preference(rows)["by_model"]
+        self.assertEqual(by_model["candidate_only"], counts(b=1))
+        self.assertEqual(by_model["native_only"], counts())
+
+    def test_only_both_acceptable_and_equal_rows_count(self):
+        rows = [row(), row(quality="a"), row(acceptable="a"), row(quality="b", acceptable=None)]
+        result = shadow_review.preference(rows)
+        self.assertEqual(result["by_model"]["neither"], counts(a=1))
+        self.assertEqual(result["quality_known"], 4)
+
+    def test_by_first(self):
+        rows = [row(first="a", vote="a"), row(first="b", vote="b"), row(first=None, vote="style")]
+        by_first = shadow_review.preference(rows)["by_first"]
+        self.assertEqual(
+            by_first, {"a": counts(a=1), "b": counts(b=1), "unknown": counts(unknown=1)}
+        )
+
+
+class ReviewerTest(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+
+        self.ask = self.enterContext(patch("shadowgauge.provider.timed_request"))
+        self.ask.return_value = {
+            "status": "ok",
+            "model": "independent",
+            "content": "tie",
+            "input": 100,
+            "output": 2,
+        }
+        self.worker = {"url": "https://candidate.example/v1/chat/completions", "model": "b"}
+        self.reviewer = dict(self.worker, model="reviewer")
+        self.cfg = {"b": self.worker, "judge": self.reviewer}
+        self.review = row(
+            "parent", first="b", parity=True, source="delegate", handoff="review", stage="offered"
+        )
+
+    def run_judge(self, active=True):
+        proposal = {"answer": "sensitive test text", "files": {}}
+        shadow_review.judge_pair(
+            self.cfg, self.review, "task", {}, proposal, proposal, lambda: active
+        )
+
+    def test_live_opt_in_only_and_anonymous(self):
+        self.cfg.pop("judge")
+        self.run_judge()
+        self.ask.assert_not_called()
+        self.cfg["judge"] = self.reviewer
+        self.run_judge(active=False)
+        self.ask.assert_not_called()
+        self.run_judge()
+        service, payload = self.ask.call_args.args
+        self.assertIs(service, self.reviewer)
+        self.assertNotIn("parent", payload["prompt"])
+        self.assertNotIn("sensitive test text", str(self.review))
+        self.assertEqual(self.review["stage"], "offered")
+        self.assertEqual(self.review["parent_vote"], "a")
+        self.assertEqual(self.review["audit_source"], "same_endpoint")
+        self.assertEqual(self.review["audit_verdict"], "tie")
+        self.assertNotIn("verdict", self.review)
+        stats = shadow_review.handoffs([self.review])["audits"]
+        self.assertEqual((stats["compared"], stats["agreed"], stats["tokens"]), (1, 1, 102))
+        self.review["review_model"] = "independent"
+        self.assertEqual(shadow_review.audits([self.review])["compared"], 0)
+        self.review["review_model"] = "parent"
+        self.review["b"]["models"] = ["independent", "other"]
+        self.assertEqual(shadow_review.audits([self.review])["compared"], 0)
+
+    def test_audit_failure_keeps_live_outcome(self):
+        self.reviewer["url"] = "https://judge.example/v1/chat/completions"
+        self.ask.side_effect = OSError("no raw details")
+        self.run_judge()
+        self.assertEqual(self.review["audit_source"], "other_endpoint")
+        self.assertEqual(self.review["audit_status"], "error")
+        self.assertEqual(self.review["quality"], "equal")
+        self.assertNotIn("no raw details", str(self.review))
+        self.ask.assert_called_once()
+
+    def test_late_primary_review_never_scores_a_fallback_as_a_choice(self):
+        self.review = {
+            "source": "delegate",
+            "handoff": "native",
+            "parity": True,
+            "verified": True,
+            "selected": "a",
+        }
+        self.run_judge()
+        self.assertEqual(self.review["judge_status"], "ok")
+        self.assertEqual(self.review["verdict"], "tie")
+        self.assertNotIn("audit_verdict", self.review)
+        self.assertEqual(self.ask.call_args.args[0], self.reviewer)
+        self.assertEqual(shadow_review.handoffs([self.review])["adopted"], {"a": 0, "b": 0})
+        del self.cfg["judge"]
+        self.run_judge()
+        self.assertEqual(self.ask.call_args.args[0], self.worker)
+
+    def test_conflicts_keep_ratings_and_execution_evidence_separate(self):
+        self.review["tests"] = {"a": "pass/pass", "b": "fail/pass"}
+        self.assertEqual(shadow_review.handoffs([self.review])["test_conflicts"], {"b": 1})
+        self.review["acceptable"] = "a"
+        self.assertEqual(shadow_review.test_conflicts(self.review), [])
+        self.review["tests"]["a"] = "syntax_only"
+        self.assertEqual(shadow_review.test_conflicts(self.review), [])
+
+    def test_editor_paths(self):
+        from pathlib import Path
+
+        from shadowgauge.handoff import edit_paths
+
+        root = Path.cwd()
+
+        def paths(tool, **args):
+            return edit_paths({"toolName": tool, "toolArgs": args}, root)
+
+        self.assertEqual(
+            paths(
+                "apply_patch",
+                input="*** Begin Patch\n*** Update File: a.py\n@@\n+x\n*** Add File: b\n+x\n*** End Patch",
+            ),
+            ["a.py", "b"],
+        )
+        self.assertEqual(paths("str_replace_editor", command="view", path="a.py"), [])
+        self.assertEqual(
+            paths(
+                "multi_replace_string_in_file",
+                replacements=[
+                    {"filePath": str(root / "a.py")},
+                    {"filePath": "a.py"},
+                    {"filePath": "b"},
+                ],
+            ),
+            ["a.py", "b"],
+        )
+        self.assertEqual(paths("replace_string_in_file", filePath="../private"), [])
+        self.assertEqual(paths("powershell", path="file.py"), [])
