@@ -85,6 +85,19 @@ class ShadowReviewTests(unittest.TestCase):
         self.assertIsNone(out["verdict"])
         self.assertEqual(out["judge_status"], "unparsed")
 
+    def test_judge_keeps_only_known_format_labels(self):
+        out, _ = run("tie", False, format_recovered="final_verdict")
+        self.assertEqual(out["judge_format_recovered"], "final_verdict")
+        self.assertEqual(out["judge_calls"], 1)
+        for label in ("invalid_json", "private reply text"):
+            reply = {"status": "invalid", "format_reason": label}
+            row = sr.blind("job", {}, {}, {}, mock.Mock(return_value=reply))
+            self.assertEqual(row["judge_calls"], 2)
+            self.assertEqual(
+                row.get("judge_format_reason"), label if label == "invalid_json" else None
+            )
+            self.assertNotIn("private", json.dumps(row))
+
     def test_unknown_judge_and_zero(self):
         out, _ = run("X", False, ms=0, input=0, output=True)
         self.assertIsNone(out["judge_model"])

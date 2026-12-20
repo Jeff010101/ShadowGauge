@@ -563,6 +563,8 @@ def shadow_section(summary, rows, folder):
                 *arm(r.get("b")),
                 v(r.get("judge_model")),
                 v(r.get("judge_status")),
+                v(r.get("judge_format_reason")),
+                v(r.get("judge_format_recovered")),
                 v(r.get("judge_input")),
                 v(r.get("judge_output")),
                 v(r.get("comparable")),
@@ -606,6 +608,8 @@ def shadow_section(summary, rows, folder):
     head += [
         "Judge model",
         "Judge status",
+        "Judge format error",
+        "Judge format recovered",
         "Judge input",
         "Judge output",
         "No known extra input",

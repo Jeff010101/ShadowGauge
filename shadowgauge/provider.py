@@ -241,6 +241,17 @@ def _exampleapi_output_limit(model, token, timeout):
     return None
 
 
+def _final_verdict(value):
+    """Only a single, standalone vote after prose can be recovered."""
+    prose, sep, last = value.rpartition("\n")
+    if not sep or re.search(
+        r"[{}]|~~~|```|^\s*(?:X|Y|tie|neither)\s*$", prose, re.IGNORECASE | re.MULTILINE
+    ):
+        return None
+    match = re.fullmatch(r'\s*\{\s*"content"\s*:\s*"(X|Y|tie|neither)"\s*\}', last)
+    return match[1] if match else None
+
+
 def request(s, brief):
     token = api_key(s)
     u = endpoint(s["url"])
@@ -363,7 +374,15 @@ def request(s, brief):
                 try:
                     payload = json.loads(value)
                 except json.JSONDecodeError:
-                    return dict(result, status="invalid", format_reason="invalid_json")
+                    vote = (
+                        _final_verdict(value)
+                        if brief.get("mode") == "blind" and not fenced
+                        else None
+                    )
+                    if not vote:
+                        return dict(result, status="invalid", format_reason="invalid_json")
+                    payload = {"content": vote}
+                    recovered["format_recovered"] = "final_verdict"
             if brief.get("mode") == "blind" and (
                 not isinstance(payload, dict) or set(payload) != {"content"}
             ):

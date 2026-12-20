@@ -78,6 +78,8 @@ Use `status` for totals by role and `reliability.csv` for individual executions.
 
 Blank fields indicate missing evidence. Direct API requests report local retries only. Providers may retry internally. Simulations and replays are excluded. In unified mode, running `status` or `report` imports available failure metadata from enrolled local sessions. Event logs can rotate before import. ShadowGauge retains normalized labels and measurements without copying error bodies, prompts or request headers into reliability records.
 
+The background judge can return an explanation followed by a single JSON verdict on its own final line. The CSV marks this as `final_verdict` in `Judge format recovered`. Multiple verdict objects, extra keys or text after the verdict invalidate this recovery. `Judge format error` records the final format failure when available. Explanations are discarded.
+
 ## Failure labels
 
 | Signal | Interpretation |

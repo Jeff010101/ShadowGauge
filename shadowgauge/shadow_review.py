@@ -80,6 +80,14 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         evidence["judge_retry_ms"] = _count(reply.get("ms"))
     if reply.get("failure"):
         evidence["judge_failure"] = reply["failure"]
+    if verdict is None and reply.get("format_reason") in (
+        "invalid_json",
+        "wrong_shape",
+        "wrong_type",
+    ):
+        evidence["judge_format_reason"] = reply["format_reason"]
+    if verdict and reply.get("format_recovered") in ("final_verdict", "markdown_fence"):
+        evidence["judge_format_recovered"] = reply["format_recovered"]
     return {
         **evidence,
         "verdict": verdict,

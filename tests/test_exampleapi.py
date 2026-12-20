@@ -221,6 +221,46 @@ class ExampleAPICredentialTests(unittest.TestCase):
                     self.assertNotIn("format_recovered", out)
                     self.assertNotIn(self.secret, json.dumps(out))
 
+    def test_blind_final_verdict_line_after_explanation(self):
+        final = '{"content":"tie"}'
+        blind = {"mode": "blind", "prompt": "p"}
+        with patch("http.client.HTTPSConnection") as https:
+            for text in (
+                "Both outputs fix the bug equally.\n" + final,
+                "Both are equivalent.\r\nNeither adds risk.\r\n" + final + "\n",
+            ):
+                with self.subTest(text=text):
+                    self.unit_reply(https, text)
+                    out = request(self.service, blind)
+                    self.assertEqual(out["status"], "ok")
+                    self.assertEqual(out["content"], "tie")
+                    self.assertEqual(out["format_recovered"], "final_verdict")
+            for text in (
+                'Equal.\n{"content":"tie","why":"same"}',
+                'First {"content":"X"} then\n' + final,
+                'Draft:\n{"content":"Y"}\n' + final,
+                'Equal.\n{"content":"t\\"ie"}',
+                'Equal.\n{"content":"tie \\"X\\""}',
+                "Equal.\n" + final + "\nActually X is better.",
+                "Equal.\n" + final + " because both pass",
+                "Equal.\n" + final + "\n" + final,
+                "Equal. " + final,
+                "Y\n" + final,
+                "X\n\n" + final,
+                'Equal.\n{"content":"X","content":"tie"}',
+                "Equal " + self.secret + "\n" + final.replace("tie", self.secret),
+            ):
+                with self.subTest(text=text):
+                    self.unit_reply(https, text)
+                    out = request(self.service, blind)
+                    self.assertNotEqual(out["status"], "ok")
+                    self.assertNotIn("content", out)
+                    self.assertNotIn("format_recovered", out)
+                    self.assertNotIn(self.secret, json.dumps(out))
+
+            self.unit_reply(https, "Explanation.\n" + final)
+            self.assertNotEqual(request(self.service, {"mode": "answer"})["status"], "ok")
+
     def test_blind_invalid_reports_structure_only_reason(self):
         with patch("http.client.HTTPSConnection") as https:
             for text, reason in (
