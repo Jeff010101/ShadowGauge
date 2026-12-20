@@ -48,7 +48,9 @@ The CSV keeps the dispatch model in `Main model` and the model recorded on the p
 
 Use `acceptable` to estimate how often B was usable. Divide `both + b` by `both + a + b + neither`. Report missing assessments and sample size alongside the rate. For a preference check, `choices_when_both_equal` counts choices only when both were acceptable and quality was explicitly equal. Compare groups and inspect `Shown first`, task mix, model IDs and delivery time before attributing a difference to model preference. Faster candidates have more opportunities to enter live review.
 
-`shadow.handoff.adopted` counts verified edit matches in comparable reviews. `primary_adopted` further requires a distinct parent model. `shadow.handoff.edit_checks` summarizes cross-tests for reviewed edits with matching conditions. `A tests` and `B tests` show each implementation against the available Python suites. Identical suites run once. A pass on both sides is useful evidence of functional agreement. It cannot determine overall quality. Syntax-only checks and unavailable tests count as incomplete.
+`shadow.handoff.adopted` counts verified edit matches in comparable reviews. `primary_adopted` further requires a distinct parent model. `shadow.handoff.edit_checks` summarizes cross-tests for reviewed edits with matching conditions. `A tests` and `B tests` show each implementation against the available Python suites. Identical suites run once. A pass on both sides is useful evidence of functional agreement. It cannot determine overall quality.
+
+Syntax-only checks and unavailable tests count as incomplete. `missing_module` indicates that the isolated test loader could not import a module absent from its snapshot. It cannot establish why the module was missing. A failed assertion or a runtime error in the same suite still counts as a failure.
 
 Use `Full ID` to join records and `Replay source ID` to link retries. Keep failures and late results in reliability and latency totals. Token counts depend on client and service reporting. Missing usage is unknown. Running both workers adds cost. Use the [session experiment](context-offload.md) to assess savings.
 
@@ -102,5 +104,9 @@ Model and token fields depend on the host. A model name reported by a client may
 CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent.
 
 ## Missed work
+
+In unified VS Code sessions, `shadow.parent.partial_inputs` counts offline workspace comparisons where a delegation also named an external dependency. The reviewer sees the original parent request, eligible project inputs and the proposals. The external dependency stays outside the snapshot. Only changed files become output targets. A turn with no changes to the captured files launches no such comparison.
+
+These records have `Source=parent` and `Partial inputs=True` in `shadow.csv`. A background preference cannot establish which proposal the parent would have chosen with matching inputs. The original dispatch still contributes to the denominator for delegation coverage. Its offline review adds no live pair, adoption or primary quality win.
 
 Check `shadow.hook_skips` for the number of skipped hook events. Several events can belong to one request. An `outside_checkout` event points to a target outside the configured project and linked worktrees. `git_ignored` and `missing_file` identify distinct file access cases. The counters retain no paths or file contents. These events count toward coverage analysis only.

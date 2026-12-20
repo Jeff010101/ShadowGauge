@@ -276,14 +276,21 @@ def scope(path, paths, kind):
     return sorted(paths)
 
 
-def snapshot(cfg, path, *, verification=False):
+def snapshot(cfg, path, *, verification=False, partial=False):
     if isinstance(path, str):
         return read_allowed(cfg, path, verification=verification)
     _check_ignored(cfg, path)
     remaining = None if verification else cfg.get("max_source_bytes", 0) or None
     result = {}
     for name in path:
-        text, size = _read_source(cfg, name, remaining)
+        try:
+            text, size = _read_source(cfg, name, remaining)
+        except (OSError, ValueError):
+            # Only an explicitly partial offline reference can omit individual
+            # inputs. Live comparisons and readback always require a complete set.
+            if not partial or verification:
+                raise
+            continue
         result[name] = text
         if remaining is not None:
             remaining -= size

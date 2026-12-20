@@ -136,13 +136,22 @@ names=[n for n in modules if n.split('.')[-1].startswith('test') or n.endswith('
 suite=unittest.defaultTestLoader.loadTestsFromNames(names)
 result=unittest.TextTestRunner().run(suite)
 if not result.wasSuccessful():
-    # WASI has no host threads. Keep actual assertion failures visible in mixed suites.
-    if result.errors and not result.failures and not result.unexpectedSuccesses and all(
-        'threading.py"' in tb and tb.rstrip().endswith("RuntimeError: can't start new thread")
-        for _, tb in result.errors
-    ):
-        sys.exit(3)
-    sys.exit(1)
+    # unittest wraps import failures in _FailedTest. Only classify discovery
+    # errors for modules absent from the snapshot. Never hide a failed assertion.
+    if result.failures or result.unexpectedSuccesses or not result.errors:
+        sys.exit(1)
+    roots = {name.split('.')[0] for name in modules}
+    code = 3
+    for test, tb in result.errors:
+        last = tb.rstrip().splitlines()[-1]
+        if 'threading.py"' in tb and last == "RuntimeError: can't start new thread":
+            continue
+        if type(test).__name__ == '_FailedTest' and last.startswith("ModuleNotFoundError: No module named '"):
+            if last.split("'")[1].split('.')[0] not in roots:
+                code = 4
+                continue
+        sys.exit(1)
+    sys.exit(code)
 if result.testsRun<=len(result.skipped): sys.exit(2)
 print('SG_TESTS_OK')
 """
@@ -159,6 +168,8 @@ print('SG_TESTS_OK')
             return "no_tests"
         if done.exit_code == 3:
             return "unsupported_threads"
+        if done.exit_code == 4:
+            return "missing_module"
         if done.exit_code == 0 and done.stdout.strip().endswith(b"SG_TESTS_OK"):
             return "pass"
         return "fail"

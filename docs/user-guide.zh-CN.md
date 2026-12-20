@@ -32,6 +32,8 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 
 确认预览后去掉 `--dry-run` 再安装。安装后执行 `python -I ShadowGauge.pyz status codex ../my-project` 查看状态。VS Code 需要本地 Agent 会话，安装后请重新加载窗口。其他客户端直接开启新会话。之后像平时一样提任务，无需特殊命令。
 
+在 VS Code 统一模式下，如果一次委派同时列出项目外的临时依赖和项目内的文件，原生任务会照常执行。ShadowGauge 只保存已列出且允许读取的项目文件的初始状态。即使脚本批量写入，只要这些文件发生变化，回合结束后就可以做后台评审。此类记录在 `shadow.csv` 中标为 `Partial inputs`，单独统计。脚本改写未列出的文件时仍可能漏测。
+
 ## 4. 配对模式 `--paired`
 
 沿用同一端点和 `--allow` 范围，把 `--unified` 换成下表参数。status、report 和卸载使用同一客户端 ID。

@@ -1,8 +1,11 @@
 import copy
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from shadowgauge import shadow_agent as sa
@@ -54,6 +57,26 @@ class ShadowAgentTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             sa.freeze(self.cfg, "Edit a.py", 0)
+
+    def test_guest_discovery_failure_is_not_an_assertion_failure(self):
+        def fixture_guest(args, **kwargs):
+            # Only the fixed test strings below use this stand-in for the guest.
+            done = subprocess.run(
+                [sys.executable, "-I", "-S", *args], capture_output=True, timeout=10, check=False
+            )
+            return SimpleNamespace(exit_code=done.returncode, trapped=False, stdout=done.stdout)
+
+        missing = {"test_import.py": "import absent_sg_fixture"}
+        test = "import unittest\nclass T(unittest.TestCase):\n    def test_run(self):\n        "
+        with mock.patch.dict(sys.modules, {"wasi_python": SimpleNamespace(run=fixture_guest)}):
+            self.assertEqual(sa.check(missing), "missing_module")
+            self.assertEqual(sa.check({**missing, "test_x.py": test + "self.fail()"}), "fail")
+            self.assertEqual(sa.check({"test_x.py": test + "raise RuntimeError('broken')"}), "fail")
+            self.assertEqual(sa.check({"test_x.py": test + "import absent_sg_fixture"}), "fail")
+            self.assertEqual(
+                sa.check({"pkg/__init__.py": "", "test_pkg.py": "import pkg.missing"}), "fail"
+            )
+            self.assertEqual(sa.check({"test_x.py": test + "pass"}), "pass")
 
     def test_paired_checks_run_same_tests_on_both_arms(self):
         base = {"m.py": "base", "test_m.py": "T"}

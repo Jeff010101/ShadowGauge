@@ -75,8 +75,15 @@ class Checkouts:
             self.scope(unit["tree"])
 
     def group(self, paths):
-        """Split direct edits by checkout. Resolve nested worktrees first."""
+        groups, outside = self.partition(paths)
+        if outside:
+            raise OutsideCheckout("Path outside the authorized checkouts.")
+        return groups
+
+    def partition(self, paths):
+        """Resolve nested checkouts first. Never open or retain external paths."""
         groups = {}
+        outside = False
         for raw in paths:
             path = Path(raw)
             if not path.parts or ".." in path.parts or (path.anchor and not path.is_absolute()):
@@ -88,8 +95,9 @@ class Checkouts:
                 default=(None, None),
             )
             if not match:
-                raise OutsideCheckout("Path outside the authorized checkouts.")
+                outside = True
+                continue
             if full == match:
                 raise ValueError("Expected a file within the checkout.")
             groups.setdefault(key, []).append(full.relative_to(match).as_posix())
-        return groups
+        return groups, outside

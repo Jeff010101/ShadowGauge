@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from shadowgauge import handoff
 from shadowgauge.checkouts import Checkouts
-from shadowgauge.continuous import _init
+from shadowgauge.continuous import _init, on_event
 from shadowgauge.core import Store, digest
 from shadowgauge.shadow import _claim, records
 from shadowgauge.shadow_agent import CONTRACT
@@ -96,6 +96,103 @@ class CheckoutTests(unittest.TestCase):
             {"main": "main 2", "linked": "linked 2"},
         )
         self.assertNotIn(str(self.link), json.dumps(units))
+
+    def mixed_dispatch(self, paths):
+        self.cfg.update(client="vscode", shadow=True, all_tasks=True)
+        args = {
+            "agent_type": "sg-developer",
+            "prompt": "Use the dependency to implement the tests.\nSG_FILES "
+            + json.dumps([str(p) for p in paths]),
+        }
+        event = {"toolName": "task", "sessionId": self.sid, "toolArgs": args}
+        before = json.dumps(event)
+        with patch.object(handoff, "_call", return_value=("call", "parent")):
+            result = on_event(self.folder, self.cfg, event, False, True)
+        self.assertEqual(result, {})
+        self.assertEqual(json.dumps(event), before)
+
+    def test_mixed_inputs_preserve_project_preimages_for_script_writes(self):
+        from shadowgauge import followup, shadow_review
+
+        scratch = self.root.parent / "private-probe.py"
+        scratch.write_text("external dependency content", encoding="utf8")
+        context = self.link / "context.py"
+        context.write_text("context", encoding="utf8")
+        new = self.link / "test_new.py"
+        self.mixed_dispatch([scratch, self.other, context, new])
+        self.assertEqual(followup.skip_counts(self.store, 0), {"delegate_outside_checkout": 1})
+        self.spawn.assert_not_called()
+        self.other.write_text("after script", encoding="utf8")
+        self.edit(self.other)
+        new.write_text("new test", encoding="utf8")
+        self.checkpoint()
+        self.checkpoint()
+        self.spawn.assert_called_once()
+        rid = self.spawn.call_args.args[-1]
+        unit = handoff.get(self.store, rid)
+        self.assertEqual(unit["source"], "parent")
+        self.assertTrue(unit["partial_inputs"])
+        self.assertEqual(
+            unit["base"], {"a.py": "linked", "context.py": "context", "test_new.py": None}
+        )
+        self.assertEqual(unit["outputs"], ["a.py", "test_new.py"])
+        self.assertEqual(unit["a"]["files"], {"a.py": "after script", "test_new.py": "new test"})
+        self.assertNotIn(scratch.name, json.dumps(unit))
+        self.assertNotIn("external dependency content", json.dumps(unit))
+        self.assertNotIn("Use the dependency", unit["task"])
+        with (
+            patch("shadowgauge.integrations.load", return_value=self.cfg),
+            patch("shadowgauge.shadow_agent.agent", return_value={"status": "timeout"}),
+        ):
+            row = handoff.run_unit(self.folder, rid)
+        self.assertFalse(row["comparable"])
+        self.assertTrue(row["partial_inputs"])
+        stats = shadow_review.summary([row], {"tag": 1})
+        self.assertEqual(stats["parent"]["partial_inputs"], 1)
+        self.assertEqual((stats["started"], stats["primary"]), (0, 0))
+
+    def test_external_only_or_unchanged_project_files_never_start_work(self):
+        scratch = self.root.parent / "scratch.py"
+        self.mixed_dispatch([scratch])
+        self.assertFalse(handoff._units(self.store, self.session, "tag"))
+        self.mixed_dispatch([self.other, scratch])
+        self.checkpoint()
+        self.spawn.assert_not_called()
+
+    def test_mixed_dispatch_after_direct_edit_retains_the_first_snapshot(self):
+        self.edit(self.other)
+        self.other.write_text("new", encoding="utf8")
+        self.mixed_dispatch([self.other, self.root.parent / "scratch.py"])
+        self.checkpoint()
+        self.spawn.assert_called_once()
+        unit = handoff.get(self.store, self.spawn.call_args.args[-1])
+        self.assertTrue(unit["partial_inputs"])
+        self.assertEqual(unit["base"], {"a.py": "linked"})
+
+    def test_a_binary_or_private_input_does_not_drop_the_script_targets(self):
+        binary = self.link / "asset.py"
+        binary.write_bytes(b"data\x00")
+        private = self.link / ".env"
+        private.write_text("not shared", encoding="utf8")
+        self.mixed_dispatch([self.root.parent / "scratch.py", binary, private, self.other])
+        self.other.write_text("new", encoding="utf8")
+        self.checkpoint()
+        self.spawn.assert_called_once()
+        unit = handoff.get(self.store, self.spawn.call_args.args[-1])
+        self.assertEqual(unit["base"], {"a.py": "linked"})
+        self.assertNotIn("not shared", repr(unit))
+        linked = {**self.cfg, "root": str(self.link)}
+        with self.assertRaises(ValueError):
+            handoff.snapshot(linked, ["a.py", "asset.py"])
+        with self.assertRaises(ValueError):
+            handoff.snapshot(linked, ["a.py", "asset.py"], verification=True, partial=True)
+
+    def test_mixed_context_does_not_duplicate_a_delegated_write(self):
+        self.enroll([self.other])
+        self.mixed_dispatch([self.root.parent / "scratch.py", self.other, self.main])
+        self.other.write_text("delegated", encoding="utf8")
+        self.checkpoint()
+        self.spawn.assert_not_called()
 
     def test_linked_delegation_delivery_and_exact_readback(self):
         result = self.enroll([self.other])

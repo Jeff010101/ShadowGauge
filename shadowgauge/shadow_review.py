@@ -169,7 +169,7 @@ def check_summary(rows):
     Each row's "tests" is {"a": "s1[/s2]", "b": "s1[/s2]"}, as built by paired_checks.
     "pass": both arms are present and every suite on both arms passed.
     "fail": some suite failed or had a syntax error. Failures outrank incomplete results.
-    "incomplete": everything else, including syntax_only, no_tests, no_python, trapped,
+    "incomplete": everything else, including missing_module, syntax_only, no_tests, no_python, trapped,
     unavailable, a missing or malformed arm, or arms with different suite counts.
     """
     out = {"pass": 0, "fail": 0, "incomplete": 0}
@@ -385,6 +385,7 @@ def handoffs(rows):
 def _offline(rows):
     return {
         "attempts": len(rows),
+        "partial_inputs": sum(r.get("partial_inputs") is True for r in rows),
         "verdicts": dict(Counter(r["verdict"] for r in rows if r.get("verdict") in VERDICTS)),
         "by_arm": _arm(r.get("b") for r in rows),
         "judge_tokens": sum(

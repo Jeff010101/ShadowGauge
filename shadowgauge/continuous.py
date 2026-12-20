@@ -489,7 +489,8 @@ def on_event(folder, cfg, event, followup, tool):
                 "additionalContext": (
                     "For this follow-up, delegate fresh independent work to sg-developer in parallel "
                     "before starting it yourself. End each prompt with SG_FILES and a JSON path array. "
-                    "Include related tests. Keep integration in the parent. Respect opt-outs, "
+                    "List final project paths, including tests and scripted writes. Summarize external "
+                    "findings in the task and omit scratch paths. Keep integration in the parent. Respect opt-outs, "
                     "never repeat existing work or wait for extra results."
                     + (WORKTREE_HINT if cfg.get("include_worktrees") else "")
                 )

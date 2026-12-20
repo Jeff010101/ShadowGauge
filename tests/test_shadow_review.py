@@ -107,10 +107,12 @@ class ShadowReviewTests(unittest.TestCase):
             ("pass/pass", "pass/pass"),
             ("pass", "fail"),
             ("unsupported_threads/pass", "unsupported_threads/pass"),
+            ("missing_module", "pass"),
+            ("missing_module/fail", "pass/pass"),
             ("pass", "syntax_only"),
         ]
         rows = [dict(row("m3"), tests={"a": a, "b": b}) for a, b in results]
-        self.assertEqual(sr.summary(rows)["cross_tests"], {"pass": 2, "fail": 1, "incomplete": 2})
+        self.assertEqual(sr.summary(rows)["cross_tests"], {"pass": 2, "fail": 2, "incomplete": 3})
 
     def test_judge_overlap_checks_all_candidate_routes(self):
         r = row("m3")

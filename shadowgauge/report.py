@@ -643,6 +643,7 @@ def shadow_section(summary, rows, folder):
         "Any later failure",
         "Accepted despite failed checks",
         "Linked worktree",
+        "Partial inputs",
     ]
     exported = []
     for line, row in zip(lines, rows):
@@ -680,6 +681,7 @@ def shadow_section(summary, rows, folder):
                 ],
                 v(", ".join(test_conflicts(row))),
                 v(row.get("linked_worktree")),
+                v(row.get("partial_inputs")),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -799,11 +801,16 @@ def shadow_section(summary, rows, folder):
                     ]
                     for k, name in (
                         ("passive", "Regular subagent with host tools"),
-                        ("parent", "Direct parent edit"),
+                        ("parent", "Workspace edits at stop"),
                         ("replay", "Replay"),
                     )
                 ],
             )
+        )
+    if partial := summary["parent"].get("partial_inputs"):
+        detail += (
+            f"<p>{partial} workspace comparisons omitted external inputs. "
+            "These are offline reviews of the project changes only.</p>"
         )
     return (
         f"<section>{detail}<h3>Background evaluation</h3>{top}{votes}"

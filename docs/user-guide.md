@@ -153,6 +153,8 @@ Codex and Claude Code also accept `--paired` for the original workflow that wait
 
 For VS Code, `--paired --shadow` adds background observation of ordinary subagents to the MCP workflow. Choose `--unified` for automatic delivery based on candidate readiness.
 
+In unified VS Code sessions, a delegation can name both temporary dependencies and project files. The native task continues unchanged. ShadowGauge saves the initial state of the named, eligible project files only. If those files change, even through a script, it can review the edits after the turn. Look for `Partial inputs` in `shadow.csv`. Undeclared shell writes can still go unseen.
+
 ## Data and controls
 
 An eligible request can send the task, approved source text and both proposals for evaluation to your endpoint. Direct edits may send the original parent request. Each review and replay can consume tokens. Do not include confidential material that the endpoint may not receive.

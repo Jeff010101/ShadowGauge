@@ -6,7 +6,7 @@ import secrets
 import time
 from pathlib import Path
 
-from .checkouts import Checkouts, location
+from .checkouts import Checkouts, OutsideCheckout, location
 from .continuous import _reason, delegation_reason
 from .core import TTL, Store, all_project_text, digest, snapshot
 from .shadow import _eligible, _session, launch
@@ -18,8 +18,10 @@ parallel background task to sg-developer. Keep related files in one task.
 Include full requirements and end its prompt with one line as in
 SG_FILES ["path/to/module.py","tests/test_module.py"]
 Use SG_FILES [] only when no files are needed. For repository research, locate and list
-the relevant files first. List every input and output, including new files. Both workers receive
-the same files. For tasks that need live tools or skills, use the normal native agent with tools.
+the relevant files first. Include all project inputs and final destinations, even new files
+written by a script. Resolve external dependencies first with native tools. Include the relevant
+non-sensitive findings in the task and keep scratch files out of SG_FILES.
+For tasks that need live tools or skills, use the normal native agent with tools.
 Keep credentials private. Respect opt-outs and project rules.
 Keep final integration and all real edits in the parent. Collect each completed background task
 with read_agent. If it returns two anonymous proposals, evaluate them as a whole against the
@@ -183,7 +185,15 @@ def enroll(folder, cfg, session, args, sid=None):
     if not key:
         return {}
     trees = Checkouts(cfg)
-    grouped = trees.group(paths)
+    grouped, outside = trees.partition(paths)
+    if outside:
+        # The native agent needs context that cannot be shared. Keep its original
+        # call intact, but freeze declared project targets before any script runs.
+        if grouped and sid:
+            units = _units(store, session, eligible[0])
+            for tree, names in grouped.items():
+                _capture(store, trees, session, sid, *eligible, units, tree, names, partial=True)
+        raise OutsideCheckout("No live pairing with external inputs.")
     if len(grouped) > 1:
         mounts = {f"checkout{i}": key for i, key in enumerate(grouped, 1)}
         scope = {"mounts": mounts}
@@ -616,7 +626,7 @@ def capture(folder, cfg, session, event):
     trees = Checkouts(cfg)
     try:
         for tree, names in trees.group(paths).items():
-            _capture(store, trees, session, event, turn, since, units, tree, names)
+            _capture(store, trees, session, event["sessionId"], turn, since, units, tree, names)
         return
     except (OSError, ValueError):
         if not all_project_text(cfg) or len(paths) == 1:
@@ -628,12 +638,23 @@ def capture(folder, cfg, session, event):
     for path in paths:
         try:
             for tree, names in trees.group([path]).items():
-                _capture(store, trees, session, event, turn, since, units, tree, names)
+                _capture(store, trees, session, event["sessionId"], turn, since, units, tree, names)
         except (OSError, ValueError) as error:
             skipped(folder, session, "edit", skip_reason(error))
 
 
-def _capture(store, trees, session, event, turn, since, units, tree, paths):
+def _capture(store, trees, session, sid, turn, since, units, tree, paths, *, partial=False):
+    rid = digest(turn + "\0parent" + tree)
+    unit = units.get(rid)
+    # An edit tool may already have frozen the same target before delegation.
+    if (
+        partial
+        and unit
+        and "a" not in unit
+        and not unit.get("partial_inputs")
+        and not set(map(str.casefold, paths)).isdisjoint(map(str.casefold, unit["base"]))
+    ):
+        put(store, rid, partial_inputs=True)
     covered = {
         name
         for u in units.values()
@@ -645,15 +666,15 @@ def _capture(store, trees, session, event, turn, since, units, tree, paths):
     if not targets:
         return
     cfg = trees.cfg
-    base = snapshot(trees.scope(tree), targets)
-    rid = digest(turn + "\0parent" + tree)
-    unit = units.get(rid)
+    base = snapshot(trees.scope(tree), targets, partial=partial)
+    if not base:
+        return
     if not unit:
         if cfg.get("client") in ("codex", "claude"):
             task = units.get(digest(turn + "-prompt"), {}).get("task")
         else:
-            path = _session(Path(cfg["root"]), session, event["sessionId"])
-            task = _request(path, event["sessionId"], since) if path else None
+            path = _session(Path(cfg["root"]), session, sid)
+            task = _request(path, sid, since) if path else None
         if not task or (cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]):
             return
         if save(
@@ -663,6 +684,7 @@ def _capture(store, trees, session, event, turn, since, units, tree, paths):
             turn,
             {
                 "source": "parent",
+                "partial_inputs": partial,
                 "tree": tree,
                 "task": task,
                 "base": base,
@@ -677,7 +699,7 @@ def _capture(store, trees, session, event, turn, since, units, tree, paths):
         if not row:
             return
         unit = json.loads(row[0])
-        if "a" in unit or base.keys() <= unit["base"].keys():
+        if "a" in unit or (base.keys() <= unit["base"].keys() and not partial):
             return
         base.update(unit["base"])
         if (
@@ -686,6 +708,8 @@ def _capture(store, trees, session, event, turn, since, units, tree, paths):
         ):
             return
         unit.update(base=base, seed=digest(base))
+        if partial:
+            unit["partial_inputs"] = True
         db.execute("UPDATE units SET data=? WHERE id=?", (json.dumps(unit), rid))
 
 
@@ -820,11 +844,11 @@ def _settle(store, folder, cfg, turn, units):
                 if safe(edits):
                     task = (
                         "The request below includes other people's work. Perform ONLY the part for "
-                        + json.dumps(list(unit["base"]))
+                        + json.dumps(list(edits))
                         + ". Other source files are read-only context. Return no other paths.\n"
                         + unit["task"]
                         + "\nOnly deliver these complete updated files: "
-                        + json.dumps(list(unit["base"]))
+                        + json.dumps(list(edits))
                     )
                     put(
                         store,
@@ -832,7 +856,7 @@ def _settle(store, folder, cfg, turn, units):
                         task=task,
                         base=base,
                         seed=digest(base),
-                        outputs=list(unit["base"]),
+                        outputs=list(edits),
                         a={"files": edits, "answer": ""},
                         captured=time.time(),
                     )
@@ -893,6 +917,7 @@ def run_unit(folder, rid, replay=False):
         "stage": "captured",
         "parity": False,
         "comparable": False,
+        "partial_inputs": unit.get("partial_inputs", False),
         "runtime": "frozen",
     }
     if unit.get("tree") or unit.get("mounts"):
