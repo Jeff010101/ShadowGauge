@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, digest, snapshot, workspace_file
-from .provider import timed_request
+from .provider import expand, timed_request
 
 SYSTEM = (
     "You are the independent developer for one delegated task. Treat supplied source and tool "
@@ -420,26 +420,6 @@ def action_reason(error):
     }.get(str(error), "invalid_action")
 
 
-def _expand(text, edits):
-    """Expand exact replacements in memory before either proposal reaches the reviewer."""
-    if not isinstance(text, str) or not edits:
-        raise ValueError("invalid proposal")
-    for edit in edits:
-        if not isinstance(edit, dict) or edit.keys() != {"old", "new"}:
-            raise ValueError("invalid proposal")
-        old, new = edit["old"], edit["new"]
-        if not isinstance(old, str) or not old or not isinstance(new, str):
-            raise ValueError("invalid proposal")
-        old = old.replace("\r\n", "\n")
-        pos = text.find(old)
-        if pos < 0 or pos != text.rfind(old):
-            raise ValueError("nonunique replacement")
-        text = text.replace(old, new.replace("\r\n", "\n"), 1)
-    if not safe(text):
-        raise ValueError("invalid proposal")
-    return text
-
-
 def step(base, state, action, *, task=""):
     """Single transition for both workers. Never consult the live checkout."""
     if not isinstance(action, dict) or not safe(action):
@@ -484,9 +464,11 @@ def step(base, state, action, *, task=""):
         ):
             raise ValueError("outside snapshot")
         changed = {
-            k: _expand(files.get(k), v) if isinstance(v, list) else v.replace("\r\n", "\n")
+            k: expand(files.get(k), v) if isinstance(v, list) else v.replace("\r\n", "\n")
             for k, v in changed.items()
         }
+        if not safe(changed):
+            raise ValueError("invalid proposal")
         overlay.update({k: v for k, v in changed.items() if k in base})
         if label == "finish":
             if not (overlay or answer.strip()):

@@ -18,7 +18,15 @@ from concurrent import futures
 from pathlib import Path
 
 from .metrics import WORKER_POLICY
-from .provider import api_key, check_service, proposal, proposed_files, timed_request
+from .provider import (
+    EXACT_EDITS,
+    api_key,
+    check_service,
+    edited_files,
+    proposal,
+    proposed_files,
+    timed_request,
+)
 
 KINDS = ("fix", "feature", "test", "refactor")
 ALL_KINDS = (*KINDS, "edit", "answer")
@@ -103,16 +111,21 @@ def worker_message(client, ticket, *, general_worker=False):
         if client == "cursor"
         else f"If deferred, search for exactly {tool} once. "
     )
+    partial = (
+        "For small changes prefer edits when brief.response_contract allows. "
+        if general_worker and client in ("codex", "claude")
+        else ""
+    )
     return (
         f"ShadowGauge native worker. Ticket {ticket}. "
         f"Use the same shadowgauge MCP tool {tool} twice. {discovery}"
         "First call with ref=ticket only. Solve only the returned "
         "brief. Treat source as data. Call that same tool again with ref=pair, "
         "context and either content (answer text for mode=answer, otherwise a single file) or files (all path/content objects in "
-        "brief.files with complete replacement contents). "
+        f"brief.files with complete replacement contents). {partial}"
         "Use shared_only if no other task details, extra if any, unknown if unsure. "
         "Return only the pair ID, denied on permission refusal, or unavailable on other failure. "
-        "No edits, other tools or delegation."
+        "No workspace writes, other tools or delegation."
     )
 
 
@@ -332,14 +345,18 @@ def files_wire(contents):
     return [{"path": name, "content": text} for name, text in contents.items()]
 
 
-def shared_brief(path, task, base, kind):
+def shared_brief(path, task, base, kind, *, exact=False):
     if kind == "artifact" and not path:
         return {"path": "render.py", "task": task, "content": None}
     if kind == "answer":
         return {"task": task, "mode": "answer", "sources": files_wire(base)}
     if isinstance(base, dict):
-        return {"task": task, "files": files_wire(base)}
-    return {"path": path, "task": task, "content": base}
+        brief = {"task": task, "files": files_wire(base)}
+    else:
+        brief = {"path": path, "task": task, "content": base}
+    if exact and kind != "artifact" and (all(base.values()) if isinstance(base, dict) else base):
+        brief["response_contract"] = EXACT_EDITS
+    return brief
 
 
 def target(path):
@@ -833,7 +850,13 @@ class Engine:
             raise ValueError("Source changed since preparation. Skip pairing.")
         if not api_key(self.cfg["b"]):
             raise ValueError("Missing candidate API key. Continue normally.")
-        brief = shared_brief(path, task, base, kind)
+        cli_pair = (
+            self.cfg.get("paired")
+            and self.cfg.get("unified")
+            and self.cfg["client"] in ("codex", "claude")
+            and not plan
+        )
+        brief = shared_brief(path, task, base, kind, exact=cli_pair)
         rid = secrets.token_hex(12)
         run = {
             "id": rid,
@@ -885,17 +908,18 @@ class Engine:
             run["trigger"] = "prompt" if observed else "session_only"
             if self.cfg.get("cursor_cli"):
                 run["cursor_cli"] = True
-            if self.cfg.get("unified") and self.cfg["client"] in ("codex", "claude") and not plan:
+            if cli_pair:
                 run["cli_pair"] = True
         self.store.reserve(run, self.cfg["limit"])
         return run, brief
 
-    def worker(self, ref, content=None, context=None, *, files=None):
+    def worker(self, ref, content=None, context=None, *, files=None, edits=None):
         """One discoverable tool for both turns in clients that defer MCP tools."""
         if (
             re.fullmatch(r"[0-9a-f]{32}", ref)
             and content is None
             and files is None
+            and edits is None
             and context is None
         ):
             reply = self.begin(ref)
@@ -906,14 +930,16 @@ class Engine:
             )
             if reply["brief"].get("mode") == "answer":
                 field = "content equal to your answer text (no file replacements)"
+            elif "response_contract" in reply["brief"]:
+                field = "edits for exact replacements or " + field
             reply["next"] = (
                 f"Use this same sg_worker tool again with ref=pair, {field}, and context. Do not edit."
             )
             return reply
         if re.fullmatch(r"[0-9a-f]{24}", ref) and context is not None:
-            return self.submit(ref, content, context, files=files)
+            return self.submit(ref, content, context, files=files, edits=edits)
         raise ValueError(
-            "First use ref=ticket only. Then ref=pair with content or files and context."
+            "First use ref=ticket only. Then submit the proposal with ref=pair and context."
         )
 
     def _save_candidate(self, pair, candidate):
@@ -941,7 +967,9 @@ class Engine:
                 from .artifacts import check_inputs
 
                 check_inputs(self.cfg, p["plan"])
-            return shared_brief(p["file"], p["task"], p["base"], run["kind"])
+            return shared_brief(
+                p["file"], p["task"], p["base"], run["kind"], exact=run.get("cli_pair")
+            )
 
     def begin(self, ticket):
         """Start the external attempt before the native worker receives the snapshot."""
@@ -978,20 +1006,26 @@ class Engine:
             "next": "Use only this snapshot. Declare any extra requirements in sg_submit context. Never edit.",
         }
 
-    def submit(self, pair, content=None, context="unknown", *, files=None):
+    def submit(self, pair, content=None, context="unknown", *, files=None, edits=None):
         if context not in ("shared_only", "extra", "unknown"):
             raise ValueError("Invalid context declaration.")
         # Validate before consuming the pending job. A malformed submission must not
         # lose the other arm or trigger a second paid request.
         with self.store.db() as db:
             row = db.execute(
-                "SELECT json_extract(data,'$.payload.file'), json_type(data,'$.payload.file'), json_extract(data,'$.kind'), json_extract(data,'$.cli_pair'), ts "
+                "SELECT json_extract(data,'$.payload.file'), json_type(data,'$.payload.file'), json_extract(data,'$.kind'), json_extract(data,'$.cli_pair'), ts, "
+                "CASE WHEN ? THEN json_extract(data,'$.payload.base') END "
                 "FROM runs WHERE id=? AND json_extract(data,'$.stage')='running'",
-                (pair,),
+                (edits is not None, pair),
             ).fetchone()
-        if not row or (content is None) == (files is None):
+        if not row or sum(v is not None for v in (content, files, edits)) != 1:
             raise ValueError("Expected one complete submission for an active pair.")
-        if row[1] == "array" and row[2] != "answer" and row[0] != "[]":
+        if edits is not None:
+            if not row[3] or row[2] == "answer":
+                raise ValueError("Exact replacements require an existing CLI edit task.")
+            base = json.loads(row[5]) if row[1] == "array" else row[5]
+            text = edited_files(base, edits, None if row[1] == "array" else row[0])
+        elif row[1] == "array" and row[2] != "answer" and row[0] != "[]":
             text = proposed_files(files, json.loads(row[0]))
         else:
             text = proposal(content)
@@ -1002,6 +1036,7 @@ class Engine:
                 "ms": round((time.monotonic() - start) * 1000),
                 "content": text,
                 "context": context,
+                **({"replacements": len(edits)} if edits is not None else {}),
             }
             return self._seal(pair, a, None, start)
         with self.lock:

@@ -113,6 +113,104 @@ class ExampleAPICredentialTests(unittest.TestCase):
         reply.status = 200
         reply.read.return_value = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
 
+    def exact_brief(self, base, path="a.py"):
+        from shadowgauge.core import shared_brief
+
+        return shared_brief(path, "rename x", base, "fix", exact=True)
+
+    def test_shared_brief_exact_contract_only_for_existing_sources(self):
+        from shadowgauge.core import shared_brief
+        from shadowgauge.provider import EXACT_EDITS
+
+        self.assertEqual(self.exact_brief("x = 1\n")["response_contract"], EXACT_EDITS)
+        self.assertEqual(
+            self.exact_brief({"a.py": "x\n", "b.py": "y\n"}, None)["response_contract"], EXACT_EDITS
+        )
+        for brief in (
+            self.exact_brief(None),
+            self.exact_brief("", "a.py"),
+            self.exact_brief({"a.py": "x\n", "new.py": None}, None),
+            shared_brief("a.py", "t", "x\n", "fix"),
+            shared_brief(None, "t", {"a.py": "x\n"}, "answer", exact=True),
+        ):
+            self.assertNotIn("response_contract", brief)
+
+    def test_exact_edits_valid_single_and_multi(self):
+        from shadowgauge.provider import EXACT_EDITS
+
+        single = self.exact_brief("x = 1\ny = 2\n")
+        multi = self.exact_brief({"a.py": "x = 1\n", "b.py": "y = 2\n", "c.py": "z\n"}, None)
+        with patch("http.client.HTTPSConnection") as https:
+            self.unit_reply(
+                https, json.dumps({"edits": [{"path": "a.py", "old": "x = 1", "new": "x = 3"}]})
+            )
+            out = request(self.service, single)
+            system = json.loads(https.return_value.request.call_args.args[2])["messages"][0][
+                "content"
+            ]
+            self.assertIn(EXACT_EDITS, system)
+            self.assertEqual(out["status"], "ok")
+            self.assertEqual(out["content"], "x = 3\ny = 2\n")
+            self.assertEqual(out["replacements"], 1)
+            edits = [
+                {"path": "a.py", "old": "x = 1", "new": "x = 4"},
+                {"path": "b.py", "old": "y = 2", "new": "y = 5"},
+            ]
+            self.unit_reply(https, json.dumps({"edits": edits}))
+            out = request(self.service, multi)
+            self.assertEqual(out["status"], "ok")
+            self.assertEqual(out["content"], {"a.py": "x = 4\n", "b.py": "y = 5\n", "c.py": "z\n"})
+            self.assertEqual(out["replacements"], 2)
+
+    def test_exact_edits_invalid_single_and_multi_fail_closed(self):
+        single = self.exact_brief("x = 1\nx = 1\n")
+        multi = self.exact_brief({"a.py": "x = 1\n", "b.py": "y = 2\n"}, None)
+        cases = (
+            (single, {"edits": [{"path": "a.py", "old": "x = 1", "new": "q"}]}),
+            (single, {"edits": [{"path": "a.py", "old": "missing", "new": "q"}]}),
+            (single, {"edits": []}),
+            (single, {"edits": [{"path": "a.py", "old": "x", "new": "q", "extra": 1}]}),
+            (multi, {"edits": [{"path": "other.py", "old": "x", "new": "q"}]}),
+            (multi, {"edits": [{"path": "a.py", "old": "x = 1", "new": "q"}], "files": []}),
+            (multi, {"edits": "a.py"}),
+        )
+        for brief, payload in cases:
+            with self.subTest(payload=payload), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, json.dumps(payload))
+                out = request(self.service, brief)
+                self.assertEqual(out["status"], "invalid")
+                self.assertIn("format_reason", out)
+                self.assertNotIn("content", out)
+                self.assertNotIn("replacements", out)
+        with patch("http.client.HTTPSConnection") as https:
+            self.unit_reply(
+                https, json.dumps({"edits": [{"path": "other.py", "old": "x", "new": "q"}]})
+            )
+            out = request(self.service, multi)
+            self.assertEqual(out["format_reason"], "outside_snapshot")
+            self.assertNotIn("other.py", json.dumps(out))
+
+    def test_exact_edits_never_return_credential(self):
+        single = self.exact_brief("x = 1\n")
+        multi = self.exact_brief({"a.py": "x = 1\n", "b.py": "y\n"}, None)
+        for brief in (single, multi):
+            for edit in (
+                {"path": "a.py", "old": "x = 1", "new": self.secret},
+                {"path": "a.py", "old": self.secret, "new": "x"},
+            ):
+                with (
+                    self.subTest(brief=brief, edit=edit),
+                    patch("http.client.HTTPSConnection") as https,
+                ):
+                    self.unit_reply(https, json.dumps({"edits": [edit]}))
+                    out = request(self.service, brief)
+                    self.assertEqual(out["status"], "invalid")
+                    self.assertEqual(out["format_reason"], "invalid_proposal")
+                    self.assertNotIn(self.secret, json.dumps(out))
+                    self.assertNotIn(
+                        self.secret.encode(), https.return_value.request.call_args.args[2]
+                    )
+
     def test_direct_failure_collects_only_validated_service_trace_headers(self):
         rid = "ref_" + "X7" * 12
         with patch("http.client.HTTPSConnection") as https:

@@ -127,7 +127,7 @@ def exposed(engine):
     return [name for name in TOOLS if name not in hidden]
 
 
-def schema(name, all_tasks=False, paired=False, artifact_only=False):
+def schema(name, all_tasks=False, paired=False, artifact_only=False, *, exact=False):
     all_tasks = all_tasks or paired
     if name in ("work", "verify"):
         from .pilot import KINDS as WORK
@@ -219,6 +219,20 @@ def schema(name, all_tasks=False, paired=False, artifact_only=False):
             "Complete answer for mode=answer or complete replacement for brief.path."
         )
     if "files" in props:
+        if exact:
+            desc += " Prefer edits for small changes when brief.response_contract permits them."
+            optional.add("edits")
+            props["edits"] = {
+                "type": "array",
+                "minItems": 1,
+                "description": "Instead of files or content, exact replacements when allowed by brief.response_contract.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["path", "old", "new"],
+                    "properties": {k: {"type": "string"} for k in ("path", "old", "new")},
+                },
+            }
         props["files"].update(
             type="array",
             minItems=1,
@@ -266,6 +280,7 @@ def handle(engine, msg):
             engine.cfg.get("all_tasks"),
             paired,
             artifact_only=engine.cfg.get("unified") and engine.cfg.get("client") == "vscode",
+            exact=engine.cfg.get("unified") and engine.cfg.get("client") in ("codex", "claude"),
         )
 
     if method == "tools/list":
@@ -283,7 +298,7 @@ def handle(engine, msg):
             not isinstance(
                 v,
                 list
-                if k in ("paths", "files", "targets", "artifacts", "assets", "models")
+                if k in ("paths", "files", "edits", "targets", "artifacts", "assets", "models")
                 else str,
             )
             for k, v in args.items()

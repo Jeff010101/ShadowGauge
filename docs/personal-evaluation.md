@@ -121,6 +121,8 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 
 ## CLI evidence
 
+For edits to existing, nonempty files, both workers may send full files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. Omitted files retain their original contents. The reviewer sees the reconstructed proposals without the transport format. New files require full contents.
+
 In unified CLI mode, the first `sg_review` fixes which proposals the parent sees. The parent never waits for a missing candidate. `B lead ms` still measures completion relative to native submission. A negative lead can accompany a live review if B finished while the parent was retrieving the pair. Repeated reviews cannot add a candidate.
 
 `Applied before choice` marks files already matching the entire explicitly chosen edit at `sg_choose`. ShadowGauge records the match without offering another write. It excludes these out-of-order decisions from the scored MCP pairs. A fallback can have a verified file match without a live choice. Identical files cannot identify the author.

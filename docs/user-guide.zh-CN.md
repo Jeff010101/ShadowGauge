@@ -34,19 +34,23 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 
 在 VS Code 统一模式下，如果一次委派同时列出项目外的临时依赖和项目内的文件，原生任务会照常执行。ShadowGauge 只保存已列出且允许读取的项目文件的初始状态。即使脚本批量写入，只要这些文件发生变化，回合结束后就可以做后台评审。此类记录在 `shadow.csv` 中标为 `Partial inputs`，单独统计。脚本改写未列出的文件时仍可能漏测。
 
-## 4. 配对模式 `--paired`
+## 4. 各客户端的配对方式
 
 沿用同一端点和 `--allow` 范围，把 `--unified` 换成下表参数。status、report 和卸载使用同一客户端 ID。
 
 | 客户端 | ID 与参数 |
 | --- | --- |
-| VS Code | `vscode` · `--paired` |
-| Codex | `codex` · `--paired` |
+| VS Code Copilot | `vscode` · `--unified`，只用 MCP 配对时选 `--paired` |
+| Codex CLI | `codex` · `--unified` |
 | Cursor 桌面版 | `cursor` · `--paired` |
 | Cursor CLI | `cursor` · `--paired --cursor-cli` |
-| Claude Code | `claude` · `--paired` |
+| Claude Code | `claude` · `--unified` |
 
-统一模式下，原生子代理先返回配对 ID。主模型第一次调用 `sg_review` 时，如果两份方案都已就绪，就直接盲评。只有一份时立即继续，不等待另一路。再次查看时保持原来的方案和标签。之后到达的结果仅供后台评测。
+在远程环境开发时，把 ShadowGauge 安装在代理实际运行的机器上，确认从该环境能够访问候选服务。
+
+Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对 ID。主模型第一次调用 `sg_review` 时，如果两份方案都已就绪，就直接盲评。只有一份时立即继续，不等待另一路。再次查看时保持原来的方案和标签。之后到达的结果仅供后台评测。
+
+对已有文件做小改动时，两路都可以只提交要替换的原文和新内容。ShadowGauge 在盲评前基于同一份快照还原完整文件，仍然支持直接提交完整文件，无需额外配置。
 
 主模型通常先调用 `sg_choose`，写入后再调用 `sg_confirm`。如果已提前写入，只有全部文件与明确选中的方案完全一致，才会在选择时直接确认，无需重写。后续轮次中可观察到的修改、还原和验证结果会另行记录。缺少证据时保留未知。
 

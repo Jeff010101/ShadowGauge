@@ -149,6 +149,8 @@ Start a new session after installation. For remote development, install where th
 
 For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. The native worker returns an ID. The first `sg_review` shows all proposals available at that instant, without waiting. Reopening the review keeps the same proposals and labels. Later responses are for background evaluation only. Generated artifacts retain the paired rendering and inspection workflow.
 
+For small changes to existing files, both workers can send exact replacements. ShadowGauge reconstructs the complete files from the same snapshot before review. Full-file proposals still work. No extra setup is needed.
+
 Call `sg_choose` before editing and `sg_confirm` after writing the selected files. If the parent has already applied the entire selected proposal, ShadowGauge verifies the files during the choice and asks the parent to leave them in place. Partial or unrelated changes still stop the selection. Later eligible turns can record further edits and validation outcomes. See [CLI evidence](personal-evaluation.md#cli-evidence) for coverage.
 
 If the native worker starts but returns no pair ID, the parent can call `sg_recover` once. A completed candidate is available for immediate review. Otherwise the native worker can resume with the original inputs. Recovery with one proposal counts separately from a blind comparison. The Readback column shows no file match until the parent checks the files.

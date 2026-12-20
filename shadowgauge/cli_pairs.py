@@ -98,7 +98,7 @@ def run(folder, rid, review=False):
         return
     path, base = unit["file"], unit["base"]
     brief = shared_brief(
-        path, unit["task"], base[path] if isinstance(path, str) else base, unit["kind"]
+        path, unit["task"], base[path] if isinstance(path, str) else base, unit["kind"], exact=True
     )
     with store.edit(rid) as row:
         if (

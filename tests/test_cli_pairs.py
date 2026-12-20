@@ -182,7 +182,17 @@ class CliPairsTest(unittest.TestCase):
         service, sent = self.calls[0]
         self.assertEqual(service, self.cfg["b"])
         self.assertEqual(sent, brief)
-        self.assertEqual(sent, {"path": "app.py", "task": "Return 2 from f.", "content": BASE})
+        from shadowgauge.provider import EXACT_EDITS
+
+        self.assertEqual(
+            sent,
+            {
+                "path": "app.py",
+                "task": "Return 2 from f.",
+                "content": BASE,
+                "response_contract": EXACT_EDITS,
+            },
+        )
         self.assertEqual(
             digest(json.dumps(sent, ensure_ascii=False)), self._row(rid)["brief_sha256"]
         )
@@ -193,6 +203,65 @@ class CliPairsTest(unittest.TestCase):
             r["brief_sha256"] = digest("tampered")
         cli_pairs.run(self.folder, rid)
         self.timed.assert_not_called()
+
+    def test_edit_submission_is_atomic_and_review_only_shows_complete_files(self):
+        from shadowgauge.protocol import handle
+
+        self.cfg["client"] = "codex"
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        edit = {"path": "app.py", "old": "return 1", "new": "return 3"}
+
+        def call(**kwargs):
+            return handle(
+                self.worker,
+                {
+                    "method": "tools/call",
+                    "params": {
+                        "name": "sg_worker",
+                        "arguments": {"ref": rid, "context": "shared_only", **kwargs},
+                    },
+                },
+            )
+
+        for data in (
+            {"edits": [edit, edit]},
+            {"edits": [edit], "content": NATIVE},
+            {"edits": [dict(edit, path="other.py")]},
+            {"edits": []},
+            {"edits": [{"path": "app.py", "old": "return"}]},
+        ):
+            self.assertTrue(call(**data)["isError"])
+        self.assertFalse(call(edits=[edit]).get("isError"))
+        self.assertEqual(self._row(rid)["a"]["replacements"], 1)
+        self.assertEqual((self.root / "app.py").read_text(), BASE)
+        review = self.engine.review(rid)
+        self.assertNotIn("replacements", json.dumps(review))
+        self.assertEqual(
+            {x["content"] for x in review["candidates"].values()}, {NATIVE, CANDIDATE["content"]}
+        )
+        self.timed.assert_called_once()
+
+    def test_edit_submission_keeps_other_paths_from_the_snapshot(self):
+        (self.root / "lib.py").write_text(BASE)
+        ticket = self.engine.prepare(
+            paths=["app.py", "lib.py"],
+            task="Change f in app.py.",
+            kind="fix",
+            opportunity=self.handle,
+        )["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        self.worker.worker(
+            rid,
+            context="shared_only",
+            edits=[
+                {"path": "app.py", "old": "return 1", "new": "return 2"},
+                {"path": "app.py", "old": "return 2", "new": "return 3"},
+            ],
+        )
+        self.assertEqual(
+            self._row(rid)["payload"]["attempts"]["a"], {"app.py": NATIVE, "lib.py": BASE}
+        )
         self.assertNotIn("started", self._row(rid))
 
     def test_early_candidate_is_reviewable(self):
