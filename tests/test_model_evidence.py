@@ -2,10 +2,12 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from shadowgauge.core import digest
 from shadowgauge.observe import (
     enrich_pairs,
+    ordinary_background_active,
     paired_models,
     pending_tools,
     session_activity,
@@ -102,6 +104,38 @@ class ModelsTest(unittest.TestCase):
             self.assertEqual(r["a"]["model"], "small")
             self.assertEqual(r["judge_model"], "large")
             self.assertNotIn("private", str(r))
+
+    def test_workspace_alias_preserves_worker_model_and_background_activity(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / ".copilot" / "session-state"
+            log = state / "s1" / "events.jsonl"
+            log.parent.mkdir(parents=True)
+            cwd = root / ".copilot" / ".."
+            pair = "b" * 24
+            events = [
+                ("session.start", None, {"sessionId": "s1", "context": {"cwd": str(cwd)}}, None),
+                ("subagent.started", None, {"executionMode": "background"}, "worker"),
+                self.call("worker", "small", pair),
+                self.call(None, "large", pair),
+            ]
+            log.write_text(
+                "\n".join(
+                    json.dumps(
+                        {"type": t, "timestamp": "2026-01-01T00:00:00Z", "agentId": a, "data": d}
+                    )
+                    for t, _, d, a in events
+                ),
+                encoding="utf8",
+            )
+            row = {"id": pair, "ts": 0, "client": "vscode", "mode": "native", "a": {"status": "ok"}}
+            enrich_pairs(root, [row], state)
+            self.assertEqual((row["judge_model"], row["a"]["model"]), ("large", "small"))
+            self.assertEqual(session_activity(root, digest("s1"), 0, state)["active_subagents"], 1)
+            self.assertIsNone(session_activity(state, digest("s1"), 0, state))
+            with patch.object(Path, "home", return_value=root):
+                self.assertTrue(ordinary_background_active(root, "s1"))
+                self.assertFalse(ordinary_background_active(state, "s1"))
 
     def test_pending_tool_matches_session_and_permission_result(self):
         with TemporaryDirectory() as tmp:

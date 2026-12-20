@@ -935,6 +935,40 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(native["redispatches"], 1)
         self.assertGreaterEqual(native["resume_ms"], 0)
 
+    def test_interrupted_replacement_can_collect_late_b_without_another_dispatch(self):
+        original, rid = self._open("app.py")
+        replacement = self.engine.recover(original)
+        self.assertIn("sg_recover", replacement["next"])
+        retry = replacement["ticket"]
+        self.worker.worker(retry)
+        first = self._row(rid)["recovery_ts"]
+        cli_pairs.run(self.folder, rid)
+        self.assertNotIn("pair", self.engine.recover(original))
+        self.assertEqual(self.engine.recover(retry)["pair"], rid)
+        self.assertEqual(self.engine.recover(retry)["pair"], rid)
+        row = self._row(rid)
+        self.assertEqual((row["handoff"], row["a"]["status"]), ("recover", "interrupted"))
+        self.assertEqual(row["recovery_ts"], first)
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.timed.assert_called_once()
+        with self.assertRaises(ValueError):
+            self._submit(rid)
+        self.assertEqual(shadow_review.handoffs([cli_pairs.observation(row)])["reviews"], 0)
+
+    def test_failed_replacement_does_not_wait_and_late_b_still_has_a_meter(self):
+        original, rid = self._open("app.py")
+        retry = self.engine.recover(original)["ticket"]
+        self.worker.worker(retry)
+        result = self.engine.recover(retry)
+        self.assertEqual(set(result), {"next"})
+        self.assertEqual(self._row(rid)["stage"], "interrupted")
+        cli_pairs.run(self.folder, rid)
+        row = self._row(rid)
+        self.assertEqual((row["a"]["status"], row["b"]["status"]), ("interrupted", "ok"))
+        self.assertNotIn("handoff", row)
+        self.assertNotIn("payload", row)
+        self.timed.assert_called_once()
+
     def test_resume_excludes_recovery_delay_from_worker_time_only(self):
         ticket, rid = self._open("app.py")
         self.worker.worker(self.engine.recover(ticket)["ticket"])

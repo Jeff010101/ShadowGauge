@@ -414,6 +414,14 @@ def _summary(path, written=None, linked=()):
     }
 
 
+def _same_project(cwd, target):
+    """Match a logged working directory to the resolved workspace, never a subtree."""
+    if not isinstance(cwd, str):
+        return False
+    path = Path(cwd)
+    return path.is_absolute() and (path == target or path.resolve() == target)
+
+
 def summaries(root, since, state_dir=None, written=None):
     base = Path(state_dir) if state_dir else Path.home() / ".copilot" / "session-state"
     target, seen = Path(root).resolve(), set()
@@ -425,10 +433,10 @@ def summaries(root, since, state_dir=None, written=None):
         if not isinstance(cwd, str) or start.get("parentSessionId") or start.get("isSubagent"):
             continue
         try:
-            if not Path(cwd).is_absolute() or Path(cwd).resolve() != target:
+            if not _same_project(cwd, target):
                 continue
             found = _summary(path, written, linked)
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             continue
         if found and found[0] not in seen and found[1]["started"] >= since:
             seen.add(found[0])
@@ -508,8 +516,7 @@ def enrich_pairs(root, runs, state_dir=None):
             context = start.get("context") if isinstance(start, dict) else None
             cwd = context.get("cwd") if isinstance(context, dict) else None
             if (
-                not isinstance(cwd, str)
-                or Path(cwd) != target
+                not _same_project(cwd, target)
                 or start.get("parentSessionId")
                 or start.get("isSubagent")
             ):
@@ -541,7 +548,9 @@ def ordinary_background_active(root, sid):
         if not isinstance(start, dict) or start.get("sessionId") != sid:
             return False
         context = start.get("context")
-        if not isinstance(context, dict) or Path(context.get("cwd", "")) != Path(root):
+        if not isinstance(context, dict) or not _same_project(
+            context.get("cwd"), Path(root).resolve()
+        ):
             return False
         active = set()
         for kind, _, data, agent in _events(path, lifecycle_only=True):
@@ -578,7 +587,9 @@ def session_activity(root, session_hash, since, state_dir=None):
             if not isinstance(start, dict) or start.get("sessionId") != path.parent.name:
                 continue
             context = start.get("context")
-            if not isinstance(context, dict) or Path(context.get("cwd", "")) != Path(root):
+            if not isinstance(context, dict) or not _same_project(
+                context.get("cwd"), Path(root).resolve()
+            ):
                 continue
             waiting, other = {}, {}
             active, paired = set(), set()

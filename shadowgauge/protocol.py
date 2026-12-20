@@ -39,10 +39,10 @@ TOOLS = {
     ),
     "recover": (
         (
-            "Parent only. Once after worker tool discovery failure or missing pair ID. "
+            "Parent only. Once per failed worker after tool discovery failure or missing pair ID. "
             "Resume an interrupted worker, recover a sealed pair or replace an unused ticket. Never starts an API call."
         ),
-        {"ticket": "Original 32-hex ticket"},
+        {"ticket": "32-hex ticket of the interrupted worker"},
     ),
     "begin": (
         (

@@ -570,22 +570,21 @@ class Store:
                     "pair": run["id"],
                     "next": "Call sg_review with this pair. Do not delegate again.",
                 }
-            if (
-                run.get("stage") == "running"
-                and not run.get("retried")
-                and not run.get("recovery_ts")
-                and time.time() - run["ts"] < TICKET_TTL
-            ):
+            if run.get("stage") == "running":
                 candidate = run["payload"].get("candidate") or {}
                 if (
                     run.get("cli_pair")
                     and candidate.get("status") == "ok"
                     and candidate.get("content") is not None
                 ):
-                    # The parent reported a missing worker result. Offer B without redispatch.
-                    run["recovery_ts"] = time.time()
-                    ms = round(1000 * (run["recovery_ts"] - run["ts"]))
-                    _seal_results(run, {"status": "interrupted"}, candidate, ms)
+                    # A replacement can also be interrupted. Collect the saved result
+                    # without starting another worker or changing the first retry time.
+                    now = time.time()
+                    run.setdefault("recovery_ts", now)
+                    ms = round(1000 * (now - run["ts"]))
+                    native = {**(run.get("a") or {}), "status": "interrupted"}
+                    _seal_results(run, native, candidate, ms)
+                    db.execute("DELETE FROM tickets WHERE id=?", (ticket,))
                     db.execute(
                         "UPDATE runs SET data=? WHERE id=?",
                         (json.dumps(run), run["id"]),
@@ -593,6 +592,21 @@ class Store:
                     return {
                         "pair": run["id"],
                         "next": "Call sg_review now. Review the sole proposal or reject it.",
+                    }
+                if run.get("cli_pair") and run.get("retried"):
+                    # The parent reported the replacement failed too. A late
+                    # response can still update B's meter, never the decision.
+                    run["a"] = {**(run.get("a") or {}), "status": "interrupted"}
+                    run["stage"] = "interrupted"
+                    run.pop("payload", None)
+                    db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
+                if (
+                    run.get("retried")
+                    or run.get("recovery_ts")
+                    or time.time() - run["ts"] >= TICKET_TTL
+                ):
+                    return {
+                        "next": "No retry available. Continue normally. Do not create another ticket."
                     }
                 new = _replacement(db, ticket)
                 # The original worker may finish before the replacement claims this ticket.
@@ -982,7 +996,13 @@ class Engine:
                 + "Use one fresh native subagent, no history, with worker_message verbatim. "
                 "No other task details. Never redeem the ticket yourself. "
                 + (
-                    "No further retries."
+                    "No further retries. If this worker is interrupted without a pair ID, "
+                    "call sg_recover once with this replacement ticket to collect any ready result. "
+                    "Never recover after a refusal, permission denial or opt-out."
+                    if retry
+                    and self.cfg.get("unified")
+                    and self.cfg["client"] in ("codex", "claude")
+                    else "No further retries."
                     if retry
                     else "Stop on a refusal, permission denial or opt-out. Otherwise, if tool discovery fails or no pair ID returns, call sg_recover(ticket) once."
                 )
