@@ -1,5 +1,6 @@
 """Nonblocking MCP delivery. Only a pair ID crosses the process boundary."""
 
+import http.client
 import json
 import sqlite3
 import time
@@ -83,11 +84,15 @@ def run(folder, rid, review=False):
     unit = handoff.get(store, rid)
 
     def active():
-        return (
-            not (folder / "paused").exists()
-            and load(folder)["backup"] == cfg["backup"]
-            and handoff.get(store, rid) is not None
-        )
+        try:
+            return (
+                not (folder / "paused").exists()
+                and load(folder)["backup"] == cfg["backup"]
+                and handoff.get(store, rid) is not None
+            )
+        except (OSError, ValueError, KeyError, sqlite3.Error):
+            # Preserve paid usage, but don't release a result without a live owner.
+            return False
 
     if not unit or unit.get("backup") != cfg["backup"] or not active():
         return
@@ -111,10 +116,15 @@ def run(folder, rid, review=False):
         with store.edit(rid) as row:
             row["evaluation"] = evidence
         return
+    sent = time.time()
     try:
         result = timed_request(cfg["b"], brief)
-    except (OSError, ValueError, TypeError, OverflowError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, http.client.HTTPException):
+        # A detached process has no caller to record an unexpected adapter failure.
         result = {"status": "internal_error"}
+    if type(result.get("ms")) in (int, float):
+        result["request_ms"] = result["ms"]
+        result["ms"] += round(1000 * max(0, sent - row["ts"]))
     live = active()
     with store.edit(rid) as row:
         row["b"] = scrub(result)

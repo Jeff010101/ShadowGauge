@@ -269,7 +269,8 @@ def executions(runs, background, host=None):
     """One terminal execution per actor. Tool steps are not retries."""
     host = dict(host or {})
     rows = []
-    for r in [*(r for r in runs if not r.get("cli_pair")), *background]:
+    projected = {r["id"] for r in background if r.get("cli_pair")}
+    for r in [*(r for r in runs if not r.get("cli_pair") or r["id"] not in projected), *background]:
         if r.get("fixture") or r.get("source") == "replay":
             continue
         a, b = r.get("a") or {}, r.get("b") or {}

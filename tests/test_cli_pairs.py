@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -114,6 +115,47 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(len(self._spawned(rid)), 1)
         self.timed.assert_not_called()
         self.assertTrue(self._row(rid).get("cli_pair"))
+
+    def test_measure_spawn_and_preserve_provider_latency(self):
+        rid, _ = self._begin()
+        with self.engine.store.edit(rid) as row:
+            row["ts"] -= 1
+        cli_pairs.run(self.folder, rid)
+        arm = self._row(rid)["b"]
+        self.assertEqual(arm["request_ms"], 7)
+        self.assertGreaterEqual(arm["ms"], 1007)
+
+    def test_store_error_after_request_keeps_usage_without_offering_content(self):
+        def locked(*args):
+            self.enterContext(
+                mock.patch.object(handoff, "get", side_effect=sqlite3.OperationalError("busy"))
+            )
+            return dict(CANDIDATE, input=42)
+
+        self.timed.side_effect = locked
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        row = self._row(rid)
+        self.assertEqual(row["b"]["input"], 42)
+        self.assertNotIn("content", row["b"])
+        self.assertNotIn("candidate", row["payload"])
+
+    def test_non_unified_report_keeps_each_cli_execution_once(self):
+        from shadowgauge import report
+
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.engine.review(rid)
+        self.engine.choose(rid, self._label(rid, "b"), "candidate", alignment="matched")
+        page = report.generate(
+            self.engine.store, paired_root=self.root, unified=False, client="claude"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("Background evaluation", page)
+        self.assertFalse((self.engine.store.folder / "shadow.csv").exists())
+        row = self._row(rid)
+        self.assertEqual(len(reliability.executions([row], [])), 2)
+        self.assertEqual(len(reliability.executions([row], [cli_pairs.observation(row)])), 2)
 
     def test_unclaimed_codex_alternate_retries_default_but_keeps_intent(self):
         self.cfg.update(client="codex")

@@ -98,3 +98,9 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 The native worker's submission closes the comparison window in unified CLI mode. A live review requires the parent to retrieve both proposals. A fallback can have a verified file match without a live choice. A later verdict describes the background reviewer only. The parent can rate both results acceptable and equal while choosing just one. Identical files do not establish which arm supplied the edit.
 
 Model and token fields depend on the host. A model name reported by a client may describe a configured route. A missing identity or bill remains unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.
+
+CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent.
+
+## Missed work
+
+Check `shadow.hook_skips` for the number of skipped hook events. Several events can belong to one request. An `outside_checkout` event points to a target outside the configured project and linked worktrees. `git_ignored` and `missing_file` identify distinct file access cases. The counters retain no paths or file contents. These events count toward coverage analysis only.

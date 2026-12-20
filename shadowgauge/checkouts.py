@@ -9,6 +9,10 @@ from pathlib import Path
 from .core import digest
 
 
+class OutsideCheckout(ValueError):
+    """The target is outside all configured checkout roots."""
+
+
 def location(unit, path):
     """Map a proposal path back to its checkout without persisting absolute paths."""
     if unit.get("mounts"):
@@ -83,7 +87,9 @@ class Checkouts:
                 key=lambda entry: len(entry[1].parts),
                 default=(None, None),
             )
-            if not match or full == match:
-                raise ValueError("Path outside the authorized checkouts.")
+            if not match:
+                raise OutsideCheckout("Path outside the authorized checkouts.")
+            if full == match:
+                raise ValueError("Expected a file within the checkout.")
             groups.setdefault(key, []).append(full.relative_to(match).as_posix())
         return groups

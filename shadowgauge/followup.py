@@ -3,9 +3,19 @@
 import os
 from collections import Counter
 
-from .checkouts import Checkouts, location
-from .core import digest, snapshot
+from .checkouts import Checkouts, OutsideCheckout, location
+from .core import IgnoredFile, digest, snapshot
 from .tool_info import arguments, exit_code, validation
+
+
+def skip_reason(error):
+    if isinstance(error, OutsideCheckout):
+        return "outside_checkout"
+    if isinstance(error, IgnoredFile):
+        return "git_ignored"
+    if isinstance(error, FileNotFoundError):
+        return "missing_file"
+    return "unavailable_or_out_of_scope"
 
 
 def skipped(folder, session, source, reason):

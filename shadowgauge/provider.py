@@ -328,6 +328,7 @@ def request(s, brief):
         if choice.get("finish_reason") not in (None, "stop"):
             return dict(result, status="incomplete")
         answer = choice["message"].get("content")
+        recovered = {}
         if brief.get("mode") == "unit":
             from .shadow_agent import decode_action
 
@@ -348,21 +349,25 @@ def request(s, brief):
                 else:
                     reason = "invalid_markers"
                 return dict(result, status=reason)
-        elif brief.get("mode") in ("shadow", "blind") and isinstance(answer, str):
+        elif isinstance(answer, str) and brief.get("mode") in (None, "answer", "shadow", "blind"):
             value = answer.strip()
             fenced = re.fullmatch(
                 r"```(?:json)?\s*\n(.*?)\n\s*```", value, re.IGNORECASE | re.DOTALL
             )
             if fenced:
                 value = fenced.group(1).strip()
-            if brief["mode"] == "blind" and value.casefold() in ("x", "y", "tie", "neither"):
+                recovered["format_recovered"] = "markdown_fence"
+            if brief.get("mode") == "blind" and value.casefold() in ("x", "y", "tie", "neither"):
                 payload = {"content": value}
             else:
-                payload = json.loads(value)
-            if brief["mode"] == "blind" and (
+                try:
+                    payload = json.loads(value)
+                except json.JSONDecodeError:
+                    return dict(result, status="invalid", format_reason="invalid_json")
+            if brief.get("mode") == "blind" and (
                 not isinstance(payload, dict) or set(payload) != {"content"}
             ):
-                return dict(result, status="invalid_schema")
+                return dict(result, status="invalid_schema", format_reason="wrong_shape")
         else:
             payload = json.loads(answer)
         if brief.get("mode") in ("shadow", "unit"):
@@ -370,7 +375,7 @@ def request(s, brief):
                 return dict(result, status="invalid", format_reason="wrong_type")
             if token in json.dumps(payload, ensure_ascii=False):
                 return dict(result, status="invalid")
-            return dict(result, status="ok", content=payload)
+            return dict(result, **recovered, status="ok", content=payload)
         if brief.get("mode") == "work":
             if (
                 not isinstance(payload, dict)
@@ -394,7 +399,7 @@ def request(s, brief):
             text = proposal(payload["content"])
         if any(token in value for value in (text.values() if isinstance(text, dict) else [text])):
             return dict(result, status="invalid")
-        return dict(result, status="ok", content=text)
+        return dict(result, **recovered, status="ok", content=text)
     except TimeoutError:
         return dict(result, status="timeout")
     except ConnectionResetError:

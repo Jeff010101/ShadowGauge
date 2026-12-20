@@ -284,15 +284,12 @@ def _before_task(folder, session, raw):
 
 def _capture_event(folder, cfg, session, source, handler, *args):
     """Keep the native tool running even if a comparison is out of scope."""
-    from .core import IgnoredFile
-    from .followup import skipped
+    from .followup import skip_reason, skipped
 
     try:
         result = handler(folder, cfg, session, *args)
-    except IgnoredFile:
-        skipped(folder, session, source, "git_ignored")
-    except (OSError, ValueError):
-        skipped(folder, session, source, "unavailable_or_out_of_scope")
+    except (OSError, ValueError) as error:
+        skipped(folder, session, source, skip_reason(error))
     else:
         if source == "delegate" and not result:
             skipped(folder, session, source, "not_enrolled")

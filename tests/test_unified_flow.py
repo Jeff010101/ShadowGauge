@@ -445,6 +445,23 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(parent["source"], "parent")
         self.assertIn("b.py", parent["base"])
 
+    def test_anonymous_skip_for_external_edits_including_mixed_batch(self):
+        from shadowgauge.followup import skip_counts
+
+        cfg = {**self.cfg, "client": "vscode", "all_tasks": True}
+        external = str(self.root.parent / "private-probe.py")
+        event = {"sessionId": self.sid, "toolName": "edit", "toolArgs": {"path": external}}
+        with patch.object(handoff, "snapshot") as snap:
+            on_event(self.store.folder, cfg, event, False, True)
+            event.update(
+                toolName="multi_replace_string_in_file",
+                toolArgs={"replacements": [{"filePath": "a.py"}, {"filePath": external}]},
+            )
+            on_event(self.store.folder, cfg, event, False, True)
+            snap.assert_not_called()
+        self.assertEqual(skip_counts(self.store, 0), {"edit_outside_checkout": 2})
+        self.assertNotIn("private-probe", repr(self.rows("SELECT * FROM hook_skips")))
+
     def test_expanded_followup_refreezes_sources(self):
         def enroll(doc):
             args = {

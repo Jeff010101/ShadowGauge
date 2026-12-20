@@ -1136,11 +1136,14 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
                         ]
                     ],
                 )
-        elif background or dispatches or (store.folder / "shadow.csv").is_file():
-            content = (
-                shadow_section(background_summary(background, dispatches), background, store.folder)
-                + content
-            )
+        else:
+            # A previous unified installation can still have pairs in this time window.
+            separate = [r for r in background if not r.get("cli_pair")]
+            if separate or dispatches or (store.folder / "shadow.csv").is_file():
+                content = (
+                    shadow_section(background_summary(separate, dispatches), separate, store.folder)
+                    + content
+                )
     from .reliability import collect_host, executions
 
     host = (

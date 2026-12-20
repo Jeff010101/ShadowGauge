@@ -182,6 +182,57 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 self.assertNotIn("content", result)
                 https.return_value.close.assert_called_once()
 
+    def test_fence_recovery_for_single_multifile_and_answer(self):
+        files = {"files": [{"path": "a.py", "content": "x"}]}
+        cases = (
+            ({}, {"content": "ok"}, "ok"),
+            ({"mode": "answer"}, {"content": "ok"}, "ok"),
+            (files, {"files": [{"path": "a.py", "content": "y"}]}, {"a.py": "y"}),
+        )
+        for sent, payload, expected in cases:
+            with self.subTest(sent=sent), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, "```json\n" + json.dumps(payload) + "\n```")
+                out = request(self.service, sent)
+                self.assertEqual(out["status"], "ok")
+                self.assertEqual(out["content"], expected)
+                self.assertEqual(out["format_recovered"], "markdown_fence")
+                self.unit_reply(https, json.dumps(payload))
+                self.assertNotIn("format_recovered", request(self.service, sent))
+
+    def test_fence_recovery_rejects_partial_extra_or_invalid(self):
+        good = json.dumps({"content": "ok"})
+        for text in (
+            "Here:\n```json\n" + good + "\n```",
+            "```json\n" + good + "\n```\nDone.",
+            "```json\n" + good + "\n```\n```json\n" + good + "\n```",
+            "```json\n" + good,
+            "```json\n{broken}\n```",
+            "```json\n" + json.dumps({"content": self.secret}) + "\n```",
+        ):
+            for sent in ({}, {"mode": "answer"}):
+                with (
+                    self.subTest(text=text, sent=sent),
+                    patch("http.client.HTTPSConnection") as https,
+                ):
+                    self.unit_reply(https, text)
+                    out = request(self.service, sent)
+                    self.assertNotEqual(out["status"], "ok")
+                    self.assertNotIn("content", out)
+                    self.assertNotIn("format_recovered", out)
+                    self.assertNotIn(self.secret, json.dumps(out))
+
+    def test_blind_invalid_reports_structure_only_reason(self):
+        with patch("http.client.HTTPSConnection") as https:
+            for text, reason in (
+                ("```json\n{broken " + self.secret + "\n```", "invalid_json"),
+                ('{"content":"Y","other":"X"}', "wrong_shape"),
+            ):
+                self.unit_reply(https, text)
+                out = request(self.service, {"mode": "blind", "prompt": "p"})
+                self.assertEqual(out["format_reason"], reason)
+                self.assertNotIn("content", out)
+                self.assertNotIn(self.secret, json.dumps(out))
+
     def test_blind_vote_accepts_complete_structured_or_literal_answers_only(self):
         with patch("http.client.HTTPSConnection") as https:
             reply = https.return_value.getresponse.return_value

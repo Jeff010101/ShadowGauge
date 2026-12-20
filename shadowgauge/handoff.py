@@ -623,14 +623,14 @@ def capture(folder, cfg, session, event):
             raise
     # Each direct edit is independent. An unrelated asset in a batch must
     # not discard a valid before-image. Keep the ordinary grouping per turn.
-    from .followup import skipped
+    from .followup import skip_reason, skipped
 
     for path in paths:
         try:
             for tree, names in trees.group([path]).items():
                 _capture(store, trees, session, event, turn, since, units, tree, names)
-        except (OSError, ValueError):
-            skipped(folder, session, "edit", "unavailable_or_out_of_scope")
+        except (OSError, ValueError) as error:
+            skipped(folder, session, "edit", skip_reason(error))
 
 
 def _capture(store, trees, session, event, turn, since, units, tree, paths):
