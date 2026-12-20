@@ -128,11 +128,11 @@ def parent_rules(cfg):
             if cli
             else "the native shadowgauge subagent",
             retry_agent="shadowgauge subagent"
-            if pinned and not cli
+            if (pinned and not cli) or cfg["client"] == "codex"
             else "general-purpose native subagent with MCP access",
         )
         if cfg["client"] == "codex":
-            dispatch += "\nUse spawn_agent with agent_type=shadowgauge and fork_turns=none (or fork_context=false if provided instead). On recovery also use a fresh context."
+            dispatch += "\nUse spawn_agent with agent_type=shadowgauge and fork_turns=none (or fork_context=false if provided instead). On recovery use the same agent_type in a fresh context."
         elif cfg["client"] == "claude":
             dispatch += "\nUse Agent with subagent_type=shadowgauge and prompt=worker_message. MCP tools have the prefix mcp__shadowgauge__."
         elif cfg["client"] == "cursor" and not cli:

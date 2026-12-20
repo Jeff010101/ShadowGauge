@@ -813,7 +813,9 @@ class Engine:
                     else ""
                 )
                 + (
-                    "Use only the named shadowgauge subagent. Skip if unavailable. "
+                    "Use spawn_agent with agent_type=shadowgauge in a fresh context. "
+                    if retry and self.cfg["client"] == "codex" and not pinned
+                    else "Use only the named shadowgauge subagent. Skip if unavailable. "
                     if pinned
                     else ""
                 )

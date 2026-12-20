@@ -221,10 +221,12 @@ def _codex_checks(event, since, completed):
                     )
                     if match:
                         note = arguments(match[1])
-                        if isinstance(note.get("agent_path"), str) and isinstance(
-                            note.get("status"), dict
+                        if (
+                            isinstance(note.get("agent_path"), str)
+                            and re.fullmatch("[a-f0-9-]{36}", note["agent_path"])
+                            and isinstance(note.get("status"), dict)
                         ):
-                            completed[note["agent_path"]] = note["status"]
+                            completed.setdefault(note["agent_path"], {}).update(note["status"])
             call = data.get("call_id")
             if not active or kind != "response_item" or not isinstance(call, str) or not call:
                 continue
@@ -251,6 +253,8 @@ def _claude_check(event):
     if args.get("run_in_background") or not validation(args.get("command")):
         return []
     if event.get("hook_event_name") == "PostToolUseFailure":
+        if event.get("is_interrupt") is True:
+            return []
         failure = re.match(r"^Exit code ([1-9]\d*)\b", str(event.get("error")))
         return [False] if failure and failure[1] not in ("126", "127") else []
     result = arguments(event.get("tool_response"))
@@ -304,8 +308,11 @@ def cli_event(folder, cfg, session, event, edit=None):
         checks = _codex_checks(event, eligible[1], completed)
         if completed:
             from .native_usage import collect
+            from .reliability import cli_failure
 
             collect(folder, "codex", event, completed)
+            if any(state.get("errored") for state in completed.values()):
+                cli_failure(folder, session, {"tool_response": {"status": completed}})
     if paths or checks:
         _record(store, trees, session, *eligible, paths, checks, cli=True)
 

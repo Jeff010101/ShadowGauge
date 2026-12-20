@@ -143,9 +143,11 @@ def cli_failure(folder, session, event):
     if not _eligible(store, session):
         return
     failures = {}
+    interrupted = False
     if event.get("hook_event_name") == "PostToolUseFailure":
         if event.get("tool_name") == "Agent":
-            failures[event.get("tool_use_id")] = event.get("error")
+            interrupted = event.get("is_interrupt") is True
+            failures[event.get("tool_use_id")] = "" if interrupted else event.get("error")
     else:
         result = event.get("tool_response")
         if isinstance(result, str):
@@ -161,7 +163,9 @@ def cli_failure(folder, session, event):
     for key, message in failures.items():
         if not isinstance(key, str) or not key or not isinstance(message, str):
             continue
-        data = {"actor": "host_worker", "status": "failed", "failure": diagnose(message, host=True)}
+        data = {"actor": "host_worker", "status": "interrupted" if interrupted else "failed"}
+        if not interrupted:
+            data["failure"] = diagnose(message, host=True)
         with store.db() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)"
@@ -274,7 +278,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "retry_wait_ms": detail.get("retry_wait_ms", 0 if direct else None),
         "retry_ms": arm.get("retry_ms"),
         "retry_reason": arm.get("retry_reason"),
-        "redispatches": 0,
+        "redispatches": None if actor.startswith("host_") else 0,
         "pair_id": None,
         "before_recovery_ms": None,
         "resume_ms": None,

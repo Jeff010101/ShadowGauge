@@ -87,7 +87,7 @@ Use `status` for totals by role and `reliability.csv` for individual executions.
 
 | Field | Meaning |
 | --- | --- |
-| `actor` | Native worker, candidate, API baseline, background judge or audit. Host rows show additional parent or worker failures observed in eligible Copilot turns. Host successes are unavailable, so these rows have no success rate. |
+| `actor` | Native worker, candidate, API baseline, background judge or audit. Host rows show additional failures or interruptions in eligible turns, including CLI worker errors. A Codex wait result and a notification for the same worker count once. Claude Code interruptions require an explicit client flag. Host successes are unavailable, so these rows have no success rate. |
 | `route`, `model` | Requested route and reported model when available. A client can report a router alias without revealing its backend. |
 | `group`, `reason`, `parameter` | Failure class, specific reason and recognized parameter. Compatibility failures are a subset of failures. Interruptions are separate. |
 | `outer_http`, `http` | Wrapper status and underlying status when both are visible. |

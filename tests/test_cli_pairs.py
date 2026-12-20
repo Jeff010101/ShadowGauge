@@ -168,6 +168,10 @@ class CliPairsTest(unittest.TestCase):
         retry = self.engine.recover(ticket)
         self.assertNotIn("task_args", retry)
         self.assertIn("client default", retry["next"])
+        self.assertIn("agent_type=shadowgauge", retry["next"])
+        from shadowgauge.integrations import parent_rules
+
+        self.assertNotIn("general-purpose", parent_rules(self.cfg))
         rid = self.worker.worker(retry["ticket"])["pair"]
         row = self._row(rid)
         self.assertEqual(row["worker_choice"], "alt")
@@ -1060,6 +1064,77 @@ class CliPairsTest(unittest.TestCase):
                 self.assertEqual(unit["base"]["app.py"], BASE)
                 self.assertEqual(unit["a"]["files"]["app.py"], NATIVE)
                 (self.root / "app.py").write_text(BASE)
+
+    def test_codex_stop_records_unwaited_worker_error_once(self):
+        self.cfg.update(client="codex")
+        agent, other = (
+            "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+            "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4aff",
+        )
+        message = "unsupported_reasoning_context secret-fragment"
+        path = self.root.parent / "sessions" / "rollout-2025-01-01T00-00-00-sid-1.jsonl"
+        path.parent.mkdir()
+
+        def note(name, status):
+            text = json.dumps({"agent_path": name, "status": status})
+            block = {
+                "type": "input_text",
+                "text": f"<subagent_notification>{text}</subagent_notification>",
+            }
+            return {"type": "message", "role": "user", "content": [block]}
+
+        items = [
+            ("turn_context", {"turn_id": "old"}),
+            ("response_item", note(other, {"errored": "stale"})),
+            ("turn_context", {"turn_id": "current"}),
+            ("response_item", note(agent, {"errored": message})),
+            ("response_item", note("done", {"completed": "x"})),
+        ]
+        path.write_text("\n".join(json.dumps({"type": k, "payload": p}) for k, p in items) + "\n")
+        with mock.patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(self.root.parent)}):
+            for _ in range(2):
+                self._hook("Stop", turn_id="current", transcript_path=str(path))
+        self.assertEqual(len(reliability.collect_host(self.engine.store, None, 0)), 1)
+        # Parent waits later on the same child: must not add a second failure.
+        self._hook(
+            "PostToolUse",
+            tool_name="wait_agent",
+            tool_response=json.dumps({"status": {agent: {"errored": message}}}),
+        )
+        host = reliability.collect_host(self.engine.store, None, 0)
+        self.assertEqual(set(host), {digest(digest("sid-1") + "\0" + agent)})
+        text = json.dumps(host)
+        self.assertNotIn("secret-fragment", text)
+        self.assertNotIn(agent, text)
+        [row] = reliability.executions([], [], host)
+        self.assertEqual(
+            (row["group"], row["parameter"], row["pair_id"]),
+            ("compatibility", "reasoning.context", None),
+        )
+
+    def test_claude_interrupt_flag_is_not_a_worker_failure(self):
+        agent = {"tool_name": "Agent", "tool_input": {"prompt": "Work"}}
+        stop = "[Request interrupted by user for tool use]"
+        self._hook("PostToolUseFailure", **agent, tool_use_id="c1", error=stop, is_interrupt=True)
+        self._hook(
+            "PostToolUseFailure", **agent, tool_use_id="c2", error=stop
+        )  # text alone: failure
+        self._hook("PostToolUseFailure", **agent, tool_use_id="c3", error=stop, is_interrupt="true")
+        self._hook("PostToolUseFailure", **agent, tool_use_id="c4", is_interrupt=True)
+        self._hook("PostToolUseFailure", **agent, tool_use_id="c1", error="HTTP 500")  # same call
+        host = reliability.collect_host(self.engine.store, None, 0)
+        stats = reliability.summarize(reliability.executions([], [], host))["host_worker"]
+        self.assertEqual((stats["interrupted"], stats["failures"]), (2, 2))
+        self.assertNotIn("by user", json.dumps(host))
+
+    def test_claude_interrupted_bash_is_not_a_failed_check(self):
+        rid = self._adopt_for_followup()
+        self._hook("UserPromptSubmit", prompt="Change f in app.py and verify tests")
+        check = {"tool_name": "Bash", "tool_input": {"command": "pytest"}, "error": "Exit code 130"}
+        self._hook("PostToolUseFailure", **check, is_interrupt=True)
+        self.assertNotIn("later_validation", self._row(rid))
+        self._hook("PostToolUseFailure", **check)
+        self.assertEqual(self._row(rid)["later_validation"], "fail")
 
     def test_worker_failure_is_content_free_and_deduplicated(self):
         message = "unsupported_reasoning_context secret-fragment"
