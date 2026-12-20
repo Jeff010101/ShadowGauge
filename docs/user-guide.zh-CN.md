@@ -75,6 +75,8 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。配对客户端另有 `pairs.csv`。
 
+在 VS Code 统一模式下，若只更新托管的 Copilot 指令或代理说明，`--replace` 会保留进行中的评测和已保存的回放输入。更换服务、权限或钩子可能会中断评测，建议等当前任务结束再操作。
+
 ## 8. 卸载
 
 ```sh

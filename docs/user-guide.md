@@ -178,6 +178,8 @@ Use the same PowerShell variables as above. Run only the command you need.
 
 Requests already in flight can complete. Pause before starting confidential work. Reload the window and start a new session after changing the setup. A changed installation keeps a rollback copy. Keep the previous executable available. If you edited a managed file, reconcile your changes first. ShadowGauge refuses to overwrite it.
 
+In VS Code unified mode, `--replace` preserves active comparisons and retained replay inputs when only the managed Copilot instructions or agent descriptions change. Changes to the service, permissions or hooks can invalidate in-flight comparisons. Finish active work before making those changes.
+
 ### Linked Git worktrees
 
 Add `--include-worktrees` to a unified install to include targeted paths in registered Git worktrees of the same repository. Use absolute paths for linked files. One delegation can span several checkouts. Both workers see the same relative paths with a distinct prefix per checkout. The parent gets the path mapping for integration. Repeated direct edits share one comparison per request per checkout.

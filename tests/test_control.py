@@ -3,10 +3,12 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from shadowgauge import demo
+from shadowgauge import demo, handoff
 from shadowgauge.control import migrate, restore
-from shadowgauge.integrations import install, load, managed, uninstall
+from shadowgauge.core import Engine
+from shadowgauge.integrations import install, load, managed, session_start, uninstall
 
 ENTRY = Path(__file__).resolve().parents[1] / "sg.py"
 CUSTOM = {"servers": {"custom": {"command": "my-tool", "args": ["--x"]}}}
@@ -64,6 +66,60 @@ class ControlTest(unittest.TestCase):
         for p, body in self.m1.items():
             self.assertEqual(managed(self.root, p).read_bytes(), body, p)
         self.custom_kept()
+
+    def test_guidance_refresh_retains_active_units_and_can_be_restored(self):
+        target = dict(
+            self.cfg, paired=True, unified=True, shadow=True, all_tasks=True, allow=["*"], limit=0
+        )
+        migrate(self.folder, ENTRY, target, True)
+        old = load(self.folder)
+        engine = Engine(old, self.folder)
+        event = {
+            "cwd": str(self.root),
+            "sessionId": "s1",
+            "source": "new",
+            "initialPrompt": "Fix scale.py",
+        }
+        session_start(self.folder, event)
+        unit = {"backup": old["backup"], "source": "delegate"}
+        handoff.save(engine.store, "rid", "s1", "turn", unit)
+        before = self.tree()
+        with patch.object(handoff, "GUIDE", "Current instructions"):
+            migrate(self.folder, ENTRY, target, True, preview=True)
+            self.assertEqual(self.tree(), before)
+            migrate(self.folder, ENTRY, target, True)
+            new = load(self.folder)
+            self.assertEqual(old["backup"], new["backup"])
+            self.assertEqual(old["since"], new["since"])
+            self.assertIn(
+                "Current instructions",
+                (self.root / ".github/copilot-instructions.md").read_text("utf8"),
+            )
+            self.assertEqual(handoff.get(engine.store, "rid")["backup"], new["backup"])
+            with engine.store.db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM pair_sessions").fetchone()[0], 1)
+            migrate(self.folder, ENTRY, target, True)
+            self.assertEqual(load(self.folder), new)
+        restore(self.folder, self.root, new)
+        self.assertEqual(self.tree(), before)
+        self.custom_kept()
+        migrate(self.folder, ENTRY, dict(target, limit=10), True)
+        self.assertNotEqual(load(self.folder)["backup"], old["backup"])
+
+    def test_guidance_write_failure_reverts_files_and_profile(self):
+        target = dict(
+            self.cfg, paired=True, unified=True, shadow=True, all_tasks=True, allow=["*"], limit=0
+        )
+        migrate(self.folder, ENTRY, target, True)
+        before, state = self.tree(), load(self.folder)
+        with (
+            patch.object(handoff, "GUIDE", "Current instructions"),
+            patch.object(Path, "replace", side_effect=OSError("failed swap")),
+            self.assertRaisesRegex(OSError, "failed swap"),
+        ):
+            migrate(self.folder, ENTRY, target, True)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(load(self.folder), state)
 
     def test_changed_file_refuses_preflight(self):
         path = next(iter(self.m1))

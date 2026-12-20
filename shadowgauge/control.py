@@ -57,7 +57,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
             raise ValueError("Already in use: " + path)
     if preview:
         return list(paths)
-    if (
+    same_profile = (
         all(old.get(k) == v for k, v in cfg.items())
         and all(
             old.get(k) == cfg.get(k)
@@ -73,17 +73,37 @@ def migrate(folder, entry, cfg, hook, preview=False):
             )
         )
         and paths.keys() == old["manifest"].keys()
-        and all(sha(body.encode()) == old["manifest"][p]["hash"] for p, body in paths.items())
         and old.get("entry") == str(entry.resolve())
         and old.get("hook") == hook
-    ):
-        return list(paths)
-    # Keep an exact rollback copy outside the repository's tracked files.
+    )
+    refresh = False
+    if same_profile:
+        changed = {p: s for p, s in paths.items() if sha(s.encode()) != old["manifest"][p]["hash"]}
+        if not changed:
+            return list(paths)
+        refresh = (
+            cfg["client"] == "vscode"
+            and cfg.get("unified")
+            and all(_guidance_only(root, path, body) for path, body in changed.items())
+        )
+    # Detached comparisons use the live backup ID. Archive the old text separately
+    # when no service, permission, agent behavior or executable is changing.
     archive = folder / old["backup"]
-    for i, path in enumerate(old["manifest"]):
-        (archive / f"active-{i}").write_bytes(managed(root, path).read_bytes())
+    if refresh:
+        archive = folder / ("install-" + secrets.token_hex(5))
+        archive.mkdir()
+    for i, (path, spec) in enumerate(old["manifest"].items()):
+        body = managed(root, path).read_bytes()
+        if sha(body) != spec["hash"]:
+            raise ValueError("Concurrent change to " + path)
+        (archive / f"active-{i}").write_bytes(body)
+        if refresh and (name := spec["backup"]):
+            (archive / name).write_bytes((folder / old["backup"] / name).read_bytes())
     old["previous_paused"] = (folder / "paused").exists()
-    (archive / "previous.json").write_text(dump(old), "utf-8")
+    (archive / "previous.json").write_text(dump(dict(old, backup=archive.name)), "utf-8")
+    if refresh:
+        _refresh_guidance(folder, root, old, archive, changed)
+        return list(paths)
     # Removing only a session count limit requires no hook, scope or service
     # changes. Preserve the original group and keep opt-outs revoked.
     if (
@@ -116,6 +136,43 @@ def migrate(folder, entry, cfg, hook, preview=False):
         return install(folder, entry, {**cfg, "previous": old["backup"]}, hook)
     except Exception:
         _restore(folder, root, old)
+        raise
+
+
+def _guidance_only(root, path, body):
+    if path == ".github/copilot-instructions.md":
+        return True
+    if path not in (".github/agents/sg-developer.agent.md", ".github/agents/shadowgauge.agent.md"):
+        return False
+
+    # Only the description in the agent's YAML header may change.
+    def behavior(text):
+        header, _, instructions = text.partition("\n---\n")
+        return [s for s in header.splitlines() if not s.startswith("description: ")], instructions
+
+    return behavior(managed(root, path).read_text("utf-8")) == behavior(body)
+
+
+def _refresh_guidance(folder, root, old, archive, changed):
+    old.pop("previous_paused")
+    written = {}
+    try:
+        for i, (path, item) in enumerate(old["manifest"].items()):
+            if path not in changed:
+                continue
+            dest = managed(root, path)
+            if sha(dest.read_bytes()) != item["hash"]:
+                raise ValueError("Concurrent change to " + path)
+            written[dest] = archive / f"active-{i}"
+            body = changed[path].encode()
+            dest.write_bytes(body)
+            item["hash"] = sha(body)
+        staging = archive / "settings.new"
+        staging.write_text(dump(dict(old, previous=archive.name)), "utf-8")
+        staging.replace(folder / "settings.json")
+    except Exception:
+        for dest, backup in written.items():
+            dest.write_bytes(backup.read_bytes())
         raise
 
 
