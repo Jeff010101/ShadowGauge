@@ -220,8 +220,10 @@ def _find(events, fingerprint, launch_ts, since, bound_session=None):
             yield key, agent, *calls.pop(key)
 
 
-def _observe(events, key, agent, trace):
-    for kind, _, data, child in events:
+def _observe(events, key, agent, trace, progress):
+    silent = turns = 0
+    visible = None
+    for kind, ts, data, child in events:
         if kind in ("abort", "session.shutdown") and (not child or child == agent):
             return "cancelled"
         if not child and kind == "user.message" and data.get("delivery") == "steering":
@@ -231,6 +233,20 @@ def _observe(events, key, agent, trace):
                 return "cancelled"
         if child != agent:
             continue
+        # Count only complete turns of the matched child. A turn without
+        # visible output is not evidence of a failed API call or a retry.
+        if kind == "assistant.turn_start":
+            visible = False
+        elif visible is not None:
+            if kind == "tool.execution_start" or (
+                kind == "assistant.message" and str(data.get("content") or "").strip()
+            ):
+                visible = True
+            elif kind == "assistant.turn_end":
+                turns += 1
+                silent += int(not visible)
+                progress(turns, silent, ts)
+                visible = None
         trace.feed(kind, data)
         if kind.startswith("subagent.") and data.get("toolCallId") == key:
             if kind == "subagent.completed":
@@ -296,9 +312,22 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
                     _save(store, {"id": row["id"], "b": result})
             return result, proposal
 
+        def progress(turns, silent, ts):
+            # Only the background observer writes this checkpoint.
+            with suppress(sqlite3.Error):
+                _save(
+                    store,
+                    {
+                        "id": row["id"],
+                        "native_turns": turns,
+                        "native_silent_turns": silent,
+                        "last_native_turn": ts,
+                    },
+                )
+
         job = pool.submit(execute)
         with closing(events):
-            native_status = _observe(events, key, child, trace)
+            native_status = _observe(events, key, child, trace, progress)
             cancelled = native_status != "ok"
         row["a"] = {**trace.metrics, "status": native_status}
         row["native_finished"] = time.time()

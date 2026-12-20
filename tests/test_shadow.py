@@ -271,6 +271,42 @@ class ShadowFlow(unittest.TestCase):
             self.assertEqual(stream.tell(), 0)
             self.assertLess(seek.call_count, 12)
 
+    def test_native_progress_is_scoped_and_does_not_count_incomplete_turns(self):
+        from shadowgauge.shadow_trace import NativeTrace
+
+        trace = NativeTrace(self.root, {})
+        events = [
+            ("assistant.turn_end", 1, {}, "child"),
+            ("assistant.turn_start", 2, {}, "child"),
+            ("assistant.message", 3, {"content": "unrelated"}, "sibling"),
+            ("assistant.turn_end", 4, {}, "child"),
+            ("assistant.turn_start", 5, {}, "child"),
+            ("assistant.message", 6, {"content": "sensitive"}, "child"),
+            ("assistant.turn_end", 7, {}, "child"),
+            ("assistant.turn_start", 8, {}, "child"),
+            ("tool.execution_start", 9, {"toolName": "view"}, "child"),
+            ("assistant.turn_end", 10, {}, "child"),
+            ("subagent.completed", 11, {"toolCallId": "key"}, "child"),
+        ]
+        saved = []
+        result = shadow._observe(events, "key", "child", trace, lambda *args: saved.append(args))
+        self.assertEqual(result, "ok")
+        self.assertEqual(saved, [(1, 1, 4), (2, 1, 7), (3, 1, 10)])
+
+    def test_ready_without_completion_is_neither_a_failure_nor_a_decision(self):
+        row = {"source": "delegate", "stage": "running", "b": {"status": "ok"}}
+        rows = [
+            row,
+            dict(row, stage="failed"),
+            dict(row, b={"status": "invalid"}),
+            dict(row, stage="collecting", native_finished=10),
+            dict(row, source="passive"),
+        ]
+        stats = summary(rows)["handoff"]
+        self.assertEqual(stats["candidate_pending_native"], 1)
+        self.assertEqual(stats["decisions"], 0)
+        self.assertEqual(stats["adopted"], {"a": 0, "b": 0})
+
     def test_candidate_metrics_visible_before_native_completion(self):
         saved = Event()
         save = shadow._save
@@ -435,7 +471,7 @@ class ShadowFlow(unittest.TestCase):
         self.assertEqual(shadow.counts(self.store, 0), observed)
 
     def test_extra_view_allows_replayed_patch_only(self):
-        def replay(events, key, child, trace):
+        def replay(events, key, child, trace, progress):
             trace.feed(
                 "tool.execution_start", {"toolName": "view", "arguments": {"path": "private.txt"}}
             )
@@ -536,7 +572,7 @@ class ShadowFlow(unittest.TestCase):
     def _shell_edit_replay(
         self, command="sed -i s/x=1/x=2/ main.py", output="raw-shell-output-991"
     ):
-        def replay(events, key, child, trace):
+        def replay(events, key, child, trace, progress):
             trace.feed(
                 "tool.execution_start",
                 {"toolName": "bash", "arguments": {"command": command}, "toolCallId": "s"},

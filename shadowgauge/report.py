@@ -716,6 +716,7 @@ def shadow_section(summary, rows, folder):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
     extra.extend(WORKER_COLUMNS)
+    extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -768,6 +769,13 @@ def shadow_section(summary, rows, folder):
         matches = row.get("file_matches") or {}
         exported[-1].extend(v(matches.get(k)) for k in FILE_MATCH_KEYS)
         exported[-1].extend(v(value) for value in _worker_evidence(row))
+        exported[-1].extend(
+            [
+                v(row.get("native_turns")),
+                v(row.get("native_silent_turns")),
+                stamp(row["last_native_turn"]) if row.get("last_native_turn") else dash,
+            ]
+        )
     _csv(folder / "shadow.csv", head + extra, exported)
     primary = summary["primary_verdicts"]
     checked = summary["cross_tests"]
@@ -799,6 +807,11 @@ def shadow_section(summary, rows, folder):
         if missing:
             top += f"<p>No launch observed so far: {esc(missing)}.</p>"
     h = summary["handoff"]
+    if h["candidate_pending_native"]:
+        top += (
+            f"<p>API result recorded, native completion still unobserved for "
+            f"{h['candidate_pending_native']} delegated tasks. No decision recorded yet.</p>"
+        )
     detail = ""
     if (
         h["delegated"]

@@ -126,6 +126,8 @@ To retry a retained, eligible unit, replace `FULL_ID` in `python -I ShadowGauge.
 
 For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirmation. Keep unverified edits separate. For generated files, the parent reviews generator code, renders both proposals only when safe and authorized, inspects the actual outputs and confirms the chosen files. A generator that looks plausible is insufficient evidence of a successful render.
 
+For a slow Copilot delegation, check `shadow.handoff.candidate_pending_native` in status. It counts running delegations where an API result is available and the observer has yet to see native completion. In `shadow.csv`, native turns cover only matched start and end events for that worker. A turn without a visible message or tool call is not proof of a retry or a provider failure.
+
 ## CLI evidence
 
 For edits to existing files, both workers may send complete files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. When the same task adds a file, an edit with an empty search string supplies the entire new file. Use the same form to populate an empty file. Omitted existing files stay unchanged, including empty files. The reviewer sees complete reconstructed proposals.

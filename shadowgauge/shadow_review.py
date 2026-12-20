@@ -393,6 +393,13 @@ def handoffs(rows):
 
     return {
         "delegated": len(live),
+        "candidate_pending_native": sum(
+            r.get("stage") == "running"
+            and not r.get("native_finished")
+            and not r.get("handoff")
+            and (r.get("b") or {}).get("status") == "ok"
+            for r in live
+        ),
         "ready": sum(r.get("ready") is True for r in live),
         "decisions": sum(isinstance(r.get("ready"), bool) for r in live),
         "paths": dict(Counter(r["handoff"] for r in live if r.get("handoff"))),
