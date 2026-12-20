@@ -269,6 +269,9 @@ def request(s, brief):
         # Keep the wire contract after the untrusted sources as well. Some routes
         # otherwise answer the coding task as prose before emitting the edits.
         brief = {**brief, "response_contract": system}
+    user_content = (
+        brief["prompt"] if brief.get("mode") == "blind" else json.dumps(brief, ensure_ascii=False)
+    )
     body = json.dumps(
         {
             "model": s["model"],
@@ -276,7 +279,7 @@ def request(s, brief):
             **({"max_tokens": budget} if budget else {}),
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(brief, ensure_ascii=False)},
+                {"role": "user", "content": user_content},
             ],
         }
     )

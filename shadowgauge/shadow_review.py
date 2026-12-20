@@ -30,7 +30,7 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
     x, y = (candidate, native) if swap else (native, candidate)
     doc = json.dumps(
         {"task": task, "sources": sources, "X": _view(x), "Y": _view(y)},
-        ensure_ascii=True,
+        ensure_ascii=False,
         default=str,
     ).replace("<", "\\u003c")
     payload = {

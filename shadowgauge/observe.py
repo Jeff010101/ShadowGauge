@@ -33,9 +33,11 @@ def _label(value):
 
 def _seek_recent(stream, since):
     """Start at a whole record before the time window in a chronological Copilot log."""
-    offset = stream.seek(0, 2)
-    while offset:
-        offset = max(0, offset - 131072)
+    end = stream.seek(0, 2)
+    window = 131072
+    while end:
+        offset = max(0, end - window)
+        window *= 2
         stream.seek(offset)
         if not offset:
             return
@@ -539,6 +541,7 @@ def session_activity(root, session_hash, since, state_dir=None):
             waiting, other = {}, {}
             active, paired = set(), set()
             lock_errors = nested_tasks = max_permission_ms = 0
+            hook_timeouts = Counter()
             last_parent = last_child = None
             for kind, ts, data, agent in _events(path):
                 if ts.timestamp() < since:
@@ -548,12 +551,29 @@ def session_activity(root, session_hash, since, state_dir=None):
                     track_subagent(active, kind, agent, data)
                     if (
                         kind == "subagent.started"
-                        and data.get("agentName") == "shadowgauge"
+                        and data.get("agentName") in ("shadowgauge", "sg-developer")
                         and isinstance(key, str)
                     ):
                         paired.add(key)
                     if kind == "subagent.completed":
                         last_child = ts.timestamp()
+                elif kind == "hook.end" and data.get("success") is False:
+                    error = str(data.get("error") or "").casefold()
+                    hook = data.get("hookType")
+                    if (
+                        hook
+                        in (
+                            "agentStop",
+                            "subagentStop",
+                            "preToolUse",
+                            "postToolUse",
+                            "sessionStart",
+                            "userPromptSubmitted",
+                        )
+                        and "shadowgauge" in error
+                        and ("timed out" in error or "timeout" in error)
+                    ):
+                        hook_timeouts[hook] += 1
                 elif kind == "tool.execution_start" and agent and data.get("toolName") == "task":
                     nested_tasks += 1
                 elif not agent and kind == "session.error":
@@ -608,6 +628,7 @@ def session_activity(root, session_hash, since, state_dir=None):
                 "active_named_sg_workers": len(active & paired),
                 "nested_task_calls": nested_tasks,
                 "session_lock_timeouts": lock_errors,
+                "sg_hook_timeouts": dict(hook_timeouts),
                 "last_parent_message_ts": last_parent,
                 "last_subagent_completed_ts": last_child,
             }

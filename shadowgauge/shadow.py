@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from .integrations import load, sha
@@ -284,7 +284,11 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
             result = agent(cfg, prompt, base, row["ts"], lambda: not cancelled and active())
             if unit and not cancelled:
                 publish(store, row["id"], result)
-            return result
+            proposal = result.pop("content", None)
+            if not cancelled:
+                with suppress(sqlite3.Error):
+                    _save(store, {"id": row["id"], "b": result})
+            return result, proposal
 
         job = pool.submit(execute)
         with closing(events):
@@ -294,8 +298,7 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
         row["native_finished"] = time.time()
         row["stage"] = "collecting"
         _save(store, row)
-        candidate = job.result()
-    proposal = candidate.pop("content", None)
+        candidate, proposal = job.result()
     row["b"] = candidate
     row["native_files"] = len(trace.files)
     row["native_used_shell"] = trace.shell

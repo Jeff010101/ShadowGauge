@@ -1,12 +1,14 @@
 """Replay dispatches without network, user sessions, or live edits."""
 
 import datetime as dt
+import io
 import json
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from shadowgauge import shadow
@@ -255,6 +257,45 @@ class ShadowFlow(unittest.TestCase):
         recent = list(_events(self.path, since=self.ts - 10))
         self.assertLess(len(recent), 100)
         self.assertEqual([k for k, *_ in recent[-2:]], ["user.message", "tool.execution_start"])
+
+    def test_seek_across_large_recent_record_bounds_repeated_reads(self):
+        from shadowgauge.observe import _seek_recent
+
+        recent = json.dumps(
+            {"timestamp": dt.datetime.fromtimestamp(self.ts, dt.timezone.utc).isoformat()}
+        )
+        data = (recent + "\n" + "x" * (4 * 1024 * 1024) + "\n" + recent + "\n").encode()
+        stream = io.BytesIO(data)
+        with patch.object(stream, "seek", wraps=stream.seek) as seek:
+            _seek_recent(stream, self.ts - 1)
+            self.assertEqual(stream.tell(), 0)
+            self.assertLess(seek.call_count, 12)
+
+    def test_candidate_metrics_visible_before_native_completion(self):
+        saved = Event()
+        save = shadow._save
+
+        def observe_save(store, row):
+            save(store, row)
+            if row.get("b"):
+                saved.set()
+
+        def slow_native(*args):
+            self.assertTrue(saved.wait(5))
+            rows = shadow.records(self.store, 0)
+            self.assertEqual(rows[0]["b"], {"status": "ok", "ms": 52})
+            self.assertNotIn("Private", json.dumps(rows))
+            self.assertEqual(summary(rows)["completed"], 0)
+            return "cancelled"
+
+        result = {"status": "ok", "ms": 52, "content": {"answer": "Private", "files": {}}}
+        with (
+            patch("shadowgauge.shadow_agent.agent", return_value=result),
+            patch.object(shadow, "_save", side_effect=observe_save),
+            patch.object(shadow, "_observe", side_effect=slow_native),
+        ):
+            self.dispatch()
+        self.assertEqual(summary(shadow.records(self.store, 0))["by_arm"]["b"]["attempts"], 1)
 
     def test_unified_passive_fallback_observes_without_handoff(self):
         self._passive()

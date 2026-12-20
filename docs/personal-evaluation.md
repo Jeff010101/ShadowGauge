@@ -19,6 +19,8 @@ Ordinary subagents may have additional tools. Their background evaluations, dire
 
 In `shadow.csv`, `Linked worktree` flags comparisons that included a linked Git checkout. One delegation can span multiple checkouts. Direct edits in the same request are grouped separately for each checkout.
 
+During a long delegation, B's status, elapsed time and reported usage can appear while A is still running. Count a completed pair only after both workers succeed. A live review also requires a two-proposal handoff. A hook timeout can leave the parent's choice unknown.
+
 ## Separate four observations
 
 The parent assesses each proposal against the request before choosing. ShadowGauge maps the anonymous labels back to A and B. Look at these fields together in `shadow.csv`.

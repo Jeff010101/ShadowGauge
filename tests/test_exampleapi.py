@@ -195,7 +195,10 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 reply.read.return_value = json.dumps(
                     {"choices": [{"message": {"content": text}}]}
                 ).encode()
-                out = request(self.service, {"mode": "blind", "prompt": "job"})
+                prompt = '<untrusted_data>\n{"task":"比较两份结果"}\n</untrusted_data>'
+                out = request(self.service, {"mode": "blind", "prompt": prompt})
+                body = json.loads(https.return_value.request.call_args.args[2])
+                self.assertEqual(body["messages"][1]["content"], prompt)
                 self.assertEqual(out.get("content"), expected)
 
     def test_authenticated_request_and_redirect_refusal(self):

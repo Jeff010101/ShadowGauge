@@ -162,6 +162,13 @@ class ModelsTest(unittest.TestCase):
             add("assistant.message", content="private")
             add("subagent.started", agent="a", agentName="shadowgauge")
             add("subagent.started", agent="b", agentName="general-purpose")
+            add("subagent.started", agent="c", agentName="sg-developer")
+            for error in (
+                "ShadowGauge hook timed out: private",
+                "other hook timed out",
+                "ShadowGauge failed",
+            ):
+                add("hook.end", hookType="agentStop", success=False, error=error)
             add("tool.execution_start", agent="a", toolName="shadowgauge-sg_worker")
             add("tool.execution_start", toolName="task")
             add(
@@ -172,12 +179,14 @@ class ModelsTest(unittest.TestCase):
                 "session.error", agent="a", message="session lock unavailable acquisition timed out"
             )
             active = session_activity(*args)
-            self.assertEqual(active["active_subagents"], 2)
-            self.assertEqual(active["active_named_sg_workers"], 1)
+            self.assertEqual(active["active_subagents"], 3)
+            self.assertEqual(active["active_named_sg_workers"], 2)
+            self.assertEqual(active["sg_hook_timeouts"], {"agentStop": 1})
             self.assertEqual(active["session_lock_timeouts"], 1)
             self.assertEqual(active["nested_task_calls"], 0)
             self.assertNotIn("private", str(active))
             add("subagent.completed", agent="a")
+            add("subagent.completed", agent="c")
             add("tool.execution_start", agent="b", toolName="task")
             done = session_activity(*args)
             self.assertEqual(done["active_subagents"], 1)

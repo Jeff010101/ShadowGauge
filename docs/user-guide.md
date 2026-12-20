@@ -119,6 +119,8 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
 | `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
 | `shadow.hook_skips` | Skipped edits or delegations by reason. Repeated edits are separate events. |
+| `last_request.active_named_sg_workers` | Active native workers named `sg-developer` or `shadowgauge`. |
+| `last_request.sg_hook_timeouts` | Copilot hook timeouts attributed to ShadowGauge, grouped by hook. Check for missing evidence before interpreting a result. |
 | `shadow.handoff.audits` | Background opinions on live reviews, model overlap and agreement. |
 | `shadow.handoff.followup` | Later observed edits, reversions and validation outcomes after adoption. |
 | `shadow.handoff.reviews` | Both proposals were offered to the parent. |

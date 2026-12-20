@@ -65,6 +65,25 @@ class HandoffFlow(unittest.TestCase):
     def deliver(self, **kw):
         return handoff.deliver(self.store.folder, self.cfg, self.event(**kw))
 
+    def test_concurrent_delivery_keeps_first_receipt(self):
+        self.publish_b()
+        original = handoff.offer
+
+        def race(*args):
+            with patch.object(handoff, "offer", original):
+                self.first = self.deliver()["modifiedResponse"]
+            return original(*args)
+
+        with patch.object(handoff, "offer", race):
+            self.assertEqual(self.deliver(), {})
+        self.assertIn(handoff.get(self.store, self.rid)["receipt"], self.first)
+
+    def test_bad_native_decode_can_still_recover(self):
+        self.publish_b()
+        with patch.object(handoff, "decode_action", side_effect=ValueError):
+            self.assertIn("modifiedResponse", self.deliver())
+        self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "recover")
+
     def log(self, *events):
         """Write a tiny synthetic JSONL log. Events: (type, ts, data, child_or_None, id)."""
         path = self.home / "synthetic" / "events.jsonl"
@@ -215,6 +234,26 @@ class HandoffFlow(unittest.TestCase):
 
     def test_votes_parent_counts_child_ignored(self):
         self.assertEqual(self.vote_setup(("X", None), ("Y", "kid")), ("b", 1))
+
+    def test_vote_and_readback_survive_interrupted_followup(self):
+        from shadowgauge.shadow import _claim, records
+
+        self.publish_b()
+        self.deliver()
+        unit = handoff.get(self.store, self.rid)
+        _claim(self.store, {"id": self.rid, "stage": "offered", "ts": time.time()}, 0)
+        label = "XY"[unit["order"].index("b")]
+        answer = f"[sg-{unit['receipt']}]: #{label}-both-equal"
+        self.log(("assistant.message", time.time(), {"content": answer}, None, "vote"))
+        (self.root / "a.py").write_text("x=3", encoding="utf8")
+        with (
+            patch("shadowgauge.followup.observe", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            handoff.checkpoint(self.store.folder, self.cfg, self.s, self.sid)
+        row = records(self.store, 0)[0]
+        self.assertEqual((row["parent_vote"], row["quality"], row["selected"]), ("b", "equal", "b"))
+        self.assertTrue(row["verified"])
 
     def test_ratings_follow_blind_order_and_do_not_decide_adoption(self):
         from shadowgauge.shadow import _claim, records
