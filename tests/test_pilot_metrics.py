@@ -348,6 +348,31 @@ class PilotBlocksEvidenceTest(unittest.TestCase):
         self.assertEqual(a["combined_tokens"]["positive"], 1)
         self.assertEqual(b["combined_tokens"]["measured"], 0)
 
+    def test_independent_checks_split_usage_without_filtering_failures_or_unknowns(self):
+        rows = [
+            dict(_brow("native", 1, 2, 100, 70), independent="pass"),
+            dict(_brow("hybrid", 1, 2, 120, 30), independent="pass"),
+            dict(_brow("native", 2, 4, 60, 45), independent="pass"),
+            dict(_brow("hybrid", 2, 4, 70, 40), independent="pass"),
+            dict(_brow("hybrid", 2, 4, None, 45), independent="fail"),
+            _brow("hybrid", 2, 4, 55, 50),
+            dict(_brow("native", 3, 2, 80, 30), generated="pass"),
+            dict(_brow("hybrid", 3, 2, 70, None), independent="pass"),
+            dict(_brow("native", 4, 2, 99, 88), independent="fail"),
+        ]
+        blocks = self.blocks(rows)
+        groups = blocks["by_check"]
+        self.assertEqual(groups["all_pass"]["parent_tokens"]["positive"], 1)
+        self.assertEqual(groups["all_pass"]["combined_tokens"]["negative"], 1)
+        self.assertEqual(groups["any_fail"]["combined_tokens"]["missing"], 1)
+        self.assertEqual(groups["any_fail"]["parent_tokens"]["zero"], 1)
+        self.assertEqual(groups["unknown"]["combined_tokens"]["positive"], 1)
+        self.assertEqual(groups["unknown"]["parent_tokens"]["missing"], 1)
+        for metric in ("parent_tokens", "combined_tokens"):
+            for key in ("positive", "zero", "negative"):
+                self.assertEqual(sum(g[metric][key] for g in groups.values()), blocks[metric][key])
+            self.assertEqual(sum(sum(g[metric].values()) for g in groups.values()), 3)
+
     def test_existing_means_and_differences_unchanged(self):
         rows = [
             _brow("native", 1, 2, 100, 50),

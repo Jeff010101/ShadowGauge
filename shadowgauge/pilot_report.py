@@ -13,7 +13,7 @@ from .offload import offload
 from .pilot_metrics import METRICS, check_status, comparisons
 
 ARMS = ("native", "hybrid", "observe")
-REPORT_VERSION = 3
+REPORT_VERSION = 4
 CSS = (
     "body{font:14px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:16px;color:#222}"
     "h1{font-size:22px}h2{font-size:17px;margin-top:28px}.wrap{overflow-x:auto}"
@@ -517,6 +517,37 @@ def _comparison_table(cohorts):
                     ],
                 )
             )
+        if blocks["complete"]:
+            labels = {
+                "all_pass": "All passed",
+                "any_fail": "At least one failed",
+                "unknown": "Incomplete checks, no known failure",
+            }
+            parts.append(
+                "<h4>Token use by independent check result</h4>"
+                "<p>Each row counts complete blocks. Missing usage stays visible even when "
+                "all checks passed. These groups describe outcomes after assignment.</p>"
+                + _table(
+                    [
+                        "Independent checks",
+                        "Tokens per session",
+                        "Hybrid lower",
+                        "Equal",
+                        "Hybrid higher",
+                        "Unmeasured",
+                    ],
+                    [
+                        [
+                            labels[group],
+                            METRICS[metric],
+                            *(counts[k] for k in ("positive", "zero", "negative", "missing")),
+                        ]
+                        for group, metrics in blocks["by_check"].items()
+                        for metric, counts in metrics.items()
+                        if any(counts.values())
+                    ],
+                )
+            )
         records = []
         for key, label in METRICS.items():
             values = [label]
@@ -562,10 +593,12 @@ def verify_report(saved):
     # Project the recomputed data onto the historical schema, never alter the input.
     version = saved.get("report_version")
     if "report_version" in saved and (
-        type(version) is not int or version not in (2, REPORT_VERSION)
+        type(version) is not int or version not in (2, 3, REPORT_VERSION)
     ):
         raise ValueError("Unsupported pilot report version.")
     for cohort in fresh["comparisons"]:
+        if version is None or version < 4:
+            del cohort["blocks"]["by_check"]
         if version is None or version == 2:
             del cohort["composition"]
         if version is None:

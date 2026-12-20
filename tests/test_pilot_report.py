@@ -15,6 +15,18 @@ def build(rows):
 
 
 class PilotReportTest(unittest.TestCase):
+    def test_check_groups_show_only_observed_outcomes_even_without_usage(self):
+        block = {"mode": "compare", "policy": "p", "block": 1, "block_size": 2}
+        rows = [dict(block, arm="native"), dict(block, arm="hybrid", independent="fail")]
+        page, saved = build(rows)
+        self.assertIn("At least one failed", page)
+        self.assertNotIn("All passed", page)
+        self.assertNotIn("Incomplete checks, no known failure", page)
+        self.assertEqual(
+            saved["comparisons"][0]["blocks"]["by_check"]["any_fail"]["combined_tokens"]["missing"],
+            1,
+        )
+
     def test_html_escaped_and_offline(self):
         html, _ = build([{"session": "s1", "category": "<script>alert(1)</script>"}])
         self.assertNotIn("<script", html)

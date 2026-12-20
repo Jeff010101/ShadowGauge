@@ -136,7 +136,11 @@ class ReplayTest(unittest.TestCase):
     def test_only_legacy_reports_can_omit_missing_counts(self):
         saved = self._save([dict(r, block=1, block_size=2) for r in _rows()])
         blocks = saved["comparisons"][0]["blocks"]
-        self.assertEqual(saved["report_version"], 3)
+        self.assertEqual(saved["report_version"], 4)
+        del blocks["by_check"]
+        self.assertEqual(verify_report(saved), ["comparisons"])
+        saved["report_version"] = 3
+        self.assertEqual(verify_report(saved), [])
         del saved["comparisons"][0]["composition"]
         self.assertEqual(verify_report(saved), ["comparisons"])
         saved["report_version"] = 2
@@ -145,7 +149,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(verify_report(saved), ["comparisons"])
         del blocks["missing_counts"]
         self.assertEqual(verify_report(saved), ["comparisons"])
-        for version in (4, True, None, 2.0):
+        for version in (5, True, None, 2.0):
             saved["report_version"] = version
             with self.assertRaisesRegex(ValueError, "version"):
                 verify_report(saved)

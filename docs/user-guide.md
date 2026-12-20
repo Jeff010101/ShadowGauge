@@ -154,7 +154,7 @@ In **Native worker model selection**, compare the default and encouraged groups.
 
 Check `Parent decision`, `Parent choice` and `Readback` separately. If both workers delivered the same result, the report keeps the choice and ratings without crediting either worker alone. Model groups compare reported IDs. Different labels can share a backend.
 
-To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. The report keeps all assignments in the comparison, including sessions with no offload.
+To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. Compare parent and total usage separately for blocks that passed all independent checks, had a failure or lacked checks. The overall comparison keeps all assignments, including sessions with no offload.
 
 ## Other clients
 

@@ -39,7 +39,9 @@ def bridge(folder, cfg, ref, deadline):
                 start_new_session=os.name != "nt",
             )
         except OSError:
-            return {"status": "internal_error", "dispatched": False}
+            # The pipe can fail after the child claimed the request. Keep the
+            # dispatch flag in the ledger, which also covers a failed spawn.
+            return {"status": "internal_error"}
         if process.returncode or not process.stdout:
             return {"status": "internal_error"}
         return json.loads(process.stdout)

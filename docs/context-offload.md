@@ -46,6 +46,8 @@ The `composition` counts describe all complete blocks, including those missing u
 
 Check the missing counts beside each metric. They count complete blocks where Native, at least one Hybrid session, or both sides lack that measurement. A failed external call with unknown usage can leave combined tokens missing even when parent tokens are available. If missing data clusters around failures, the measured blocks can overstate the benefit of offloading.
 
+Version 4 reports also split complete blocks by independent checks in `blocks.by_check`. A known failure puts a block in `any_fail` even if another check is missing. Only blocks with every session independently accepted enter `all_pass`. The rest are `unknown`. Each group shows lower, equal, higher and unmeasured usage separately for parent and combined tokens. These groups help explain the outcomes. Keep all assignments in the overall comparison to avoid selecting only successful runs.
+
 Copilot totals include the parent and subagents. Combined tokens add external API usage once, including measured failed calls. Failed checks and subsequent parent writes indicate possible rework. Session span includes idle gaps. Time in parent turns excludes gaps between turns. Copilot nanoAIU at shutdown and estimated external USD use different units. Compare similar workloads with independent checks before drawing conclusions about cost or quality.
 
 A session continued under a changed policy keeps its original assignment and is marked as mixed once it starts a follow-up under the new policy. A call still marked `started` has no recorded outcome. An interruption can leave it in that state even if the service processed the request.

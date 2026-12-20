@@ -187,6 +187,42 @@ class AdaptiveTest(unittest.TestCase):
             _call(self.folder, ref, *args[2:], brief)
         self.assertFalse((self.folder / "pilot.sqlite").exists())
 
+    def test_pipe_failure_preserves_the_dispatch_claim_and_worker_meter(self):
+        from shadowgauge.core import digest
+        from shadowgauge.pilot_request import _call, bridge
+
+        self.setup_hook()
+        brief = {"mode": "work", "task": "Review calc.py"}
+        cap = store.upcoming(self.folder, self.cfg, SID, "after_edit")
+        ref = store.reserve(
+            self.folder,
+            self.cfg,
+            cap,
+            "review",
+            digest(brief),
+            phase="after_edit",
+            claim=digest(brief),
+        )
+        deadline = time.monotonic() + 20
+        request = bridge(self.folder, self.cfg, ref, deadline)
+
+        def lost_reply(*args, **kwargs):
+            _call(self.folder, ref, self.cfg["backup"], store.policy(self.cfg), deadline, brief)
+            raise BrokenPipeError
+
+        with (
+            patch("shadowgauge.pilot_request.subprocess.run", side_effect=lost_reply),
+            patch(
+                "shadowgauge.core.timed_request",
+                return_value={"status": "ok", "input": 7, "output": 3},
+            ),
+        ):
+            store.record(self.folder, ref, request(None, brief), {})
+        call = store.rows(self.folder)[0]["calls"][-1]
+        self.assertEqual(call["status"], "internal_error")
+        self.assertTrue(call["dispatched"])
+        self.assertEqual((call["input"], call["output"]), (7, 3))
+
     def test_adaptive_call_in_time_delivers_once(self):
         result = self._hook_process(8)
         self.assertIn("evidence", json.loads(result.stdout)["additionalContext"])

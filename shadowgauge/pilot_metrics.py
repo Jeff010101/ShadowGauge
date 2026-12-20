@@ -102,6 +102,24 @@ def _composition(members):
     return "same" if len(profiles) == 1 else "different"
 
 
+def _classify(native, hybrid):
+    """Return (kind, side): sign of Native minus mean Hybrid, or the missing side."""
+    if native is None or None in hybrid:
+        if native is None:
+            return "missing", "both" if None in hybrid else "native_only"
+        return "missing", "hybrid_only"
+    # n - sum(h)/len(h) compared to zero, without float rounding.
+    delta = native * len(hybrid) - sum(hybrid)
+    return "positive" if delta > 0 else "negative" if delta < 0 else "zero", None
+
+
+def _check_group(members):
+    statuses = [check_status(r.get("independent")) for r in members]
+    if "fail" in statuses:
+        return "any_fail"
+    return "all_pass" if all(s == "pass" for s in statuses) else "unknown"
+
+
 def _summarize_blocks(by_id):
     """Count complete/incomplete blocks and sign of Native minus mean Hybrid."""
     out = {"complete": 0, "incomplete": 0, "missing_counts": {}}
@@ -110,6 +128,12 @@ def _summarize_blocks(by_id):
     for metric in metrics:
         out[metric] = {"measured": 0, "positive": 0, "zero": 0, "negative": 0}
         out["missing_counts"][metric] = {"native_only": 0, "hybrid_only": 0, "both": 0}
+    out["by_check"] = {
+        group: {
+            metric: {"positive": 0, "zero": 0, "negative": 0, "missing": 0} for metric in metrics
+        }
+        for group in ("all_pass", "any_fail", "unknown")
+    }
     for members in by_id.values():
         sizes = [r.get("block_size") for r in members]
         size = sizes[0]
@@ -129,20 +153,15 @@ def _summarize_blocks(by_id):
         composition[_composition(members)] += 1
         native = session_values(natives[0])
         hybrid = [session_values(r) for r in hybrids]
+        checked = out["by_check"][_check_group(members)]
         for metric in metrics:
-            n = native[metric]
-            h = [v[metric] for v in hybrid]
-            if n is None or None in h:
-                side = "native_only" if n is None else "hybrid_only"
-                if n is None and None in h:
-                    side = "both"
+            kind, side = _classify(native[metric], [v[metric] for v in hybrid])
+            checked[metric][kind] += 1
+            if kind == "missing":
                 out["missing_counts"][metric][side] += 1
                 continue
-            # n - sum(h)/len(h) compared to zero, without float rounding.
-            delta = n * len(h) - sum(h)
-            counts = out[metric]
-            counts["measured"] += 1
-            counts["positive" if delta > 0 else "negative" if delta < 0 else "zero"] += 1
+            out[metric]["measured"] += 1
+            out[metric][kind] += 1
     return out, composition
 
 
