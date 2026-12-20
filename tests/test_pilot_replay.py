@@ -136,19 +136,32 @@ class ReplayTest(unittest.TestCase):
     def test_only_legacy_reports_can_omit_missing_counts(self):
         saved = self._save([dict(r, block=1, block_size=2) for r in _rows()])
         blocks = saved["comparisons"][0]["blocks"]
-        self.assertEqual(saved["report_version"], 2)
+        self.assertEqual(saved["report_version"], 3)
+        del saved["comparisons"][0]["composition"]
+        self.assertEqual(verify_report(saved), ["comparisons"])
+        saved["report_version"] = 2
+        self.assertEqual(verify_report(saved), [])
         blocks["missing_counts"]["combined_tokens"]["both"] += 1
         self.assertEqual(verify_report(saved), ["comparisons"])
         del blocks["missing_counts"]
         self.assertEqual(verify_report(saved), ["comparisons"])
-        saved["report_version"] = 3
-        with self.assertRaisesRegex(ValueError, "version"):
-            verify_report(saved)
+        for version in (4, True, None, 2.0):
+            saved["report_version"] = version
+            with self.assertRaisesRegex(ValueError, "version"):
+                verify_report(saved)
         del saved["report_version"]
         original = json.dumps(saved)
         self.assertEqual(verify_report(saved), [])
         self.assertEqual(json.dumps(saved), original)
         blocks["combined_tokens"]["measured"] += 1
+        self.assertEqual(verify_report(saved), ["comparisons"])
+
+    def test_block_composition_recomputes_from_observed_models(self):
+        rows = [dict(r, block=1, block_size=2, actual_models=["m1"]) for r in _rows()]
+        saved = self._save(rows)
+        self.assertEqual(saved["comparisons"][0]["composition"]["same"], 1)
+        self.assertEqual(verify_report(saved), [])
+        saved["rows"][1]["actual_models"] = ["m2"]
         self.assertEqual(verify_report(saved), ["comparisons"])
 
     def test_altered_rows_detected(self):

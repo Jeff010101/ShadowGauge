@@ -196,6 +196,44 @@ class PilotBlocksEvidenceTest(unittest.TestCase):
     def blocks(self, rows, policy="p"):
         return next(i for i in comparisons(rows) if i["policy"] == policy)["blocks"]
 
+    def test_composition_describes_whole_blocks_without_changing_denominators(self):
+        rows = [
+            dict(
+                _brow("hybrid" if j else "native", block, size, 7, 4),
+                category="fix",
+                actual_models=["m1"],
+                model="ignored",
+            )
+            for block, size in enumerate((2, 4, 2, 4), 1)
+            for j in range(size)
+        ]
+        rows[0]["actual_models"] = ["openai/M1"]
+        rows[5]["category"] = "test"
+        rows[6]["actual_models"] = ["m2"]
+        rows[10].update(policy="mixed-p", assigned_policy="p")
+        rows.append(_brow("native", 5, 2, 7, 4))
+        (item,) = comparisons(rows)
+        self.assertEqual(item["composition"], {"same": 1, "different": 2, "unknown": 1})
+        self.assertEqual(item["blocks"]["combined_tokens"]["measured"], 4)
+        self.assertEqual(item["blocks"]["incomplete"], 1)
+        self.assertEqual(item["native"]["sessions"], 5)
+        self.assertEqual(item["hybrid"]["sessions"], 8)
+
+    def test_selected_model_cannot_substitute_for_observations(self):
+        native = dict(_brow("native", 1, 2, 5, 4), model="m1", category="fix", actual_models=["m1"])
+        for change in (
+            {"actual_models": None},
+            {"actual_models": ["m1", "m2"]},
+            {"actual_models": ["auto"]},
+            {"actual_models": ["router/model"]},
+            {"model_changed": True},
+            {"category": "unknown"},
+            {"category": None},
+        ):
+            with self.subTest(change=change):
+                (item,) = comparisons([native, dict(native, arm="hybrid", **change)])
+                self.assertEqual(item["composition"], {"same": 0, "different": 0, "unknown": 1})
+
     def test_pair_and_quad_complete_with_signs(self):
         rows = [
             _brow("native", 1, 2, 100, 50),

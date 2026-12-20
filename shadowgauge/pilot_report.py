@@ -13,7 +13,7 @@ from .offload import offload
 from .pilot_metrics import METRICS, check_status, comparisons
 
 ARMS = ("native", "hybrid", "observe")
-REPORT_VERSION = 2
+REPORT_VERSION = 3
 CSS = (
     "body{font:14px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:16px;color:#222}"
     "h1{font-size:22px}h2{font-size:17px;margin-top:28px}.wrap{overflow-x:auto}"
@@ -472,6 +472,13 @@ def _comparison_table(cohorts):
             )
         )
         blocks = cohort["blocks"]
+        if blocks["complete"]:
+            mix = cohort["composition"]
+            parts.append(
+                f"<p>Across complete blocks, {mix['same']} shared the same observed parent model "
+                f"and task category, {mix['different']} differed and {mix['unknown']} lacked "
+                "stable evidence. All assignments remain in the comparison.</p>"
+            )
         if blocks["complete"] or blocks["incomplete"]:
             parts.append(
                 f"<p>This window contains {blocks['complete']} complete and "
@@ -552,12 +559,17 @@ def verify_report(saved):
         return json.dumps(value, sort_keys=True, allow_nan=False)
 
     fresh = report_data(rows)
-    if "report_version" not in saved:
-        # Unversioned exports predate the per-arm missing measurement counts.
-        for cohort in fresh["comparisons"]:
-            del cohort["blocks"]["missing_counts"]
-    elif type(saved["report_version"]) is not int or saved["report_version"] != REPORT_VERSION:
+    # Project the recomputed data onto the historical schema, never alter the input.
+    version = saved.get("report_version")
+    if "report_version" in saved and (
+        type(version) is not int or version not in (2, REPORT_VERSION)
+    ):
         raise ValueError("Unsupported pilot report version.")
+    for cohort in fresh["comparisons"]:
+        if version is None or version == 2:
+            del cohort["composition"]
+        if version is None:
+            del cohort["blocks"]["missing_counts"]
     return [
         key
         for key in ("incidents", "comparisons", "aggregates")

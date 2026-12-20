@@ -3,6 +3,7 @@
 import math
 from collections import Counter, defaultdict
 
+from .metrics import model_key
 from .offload import calls_of
 
 METRICS = {
@@ -80,9 +81,31 @@ def _valid_block_id(value):
     return type(value) is int and value > 0
 
 
+def _composition(members):
+    """Describe the assigned sessions without filtering the comparison."""
+    profiles = set()
+    for row in members:
+        policy = row.get("policy")
+        observed = row.get("actual_models")
+        category = row.get("category")
+        if (
+            (row.get("assigned_policy") or policy) != policy
+            or row.get("model_changed")
+            or not isinstance(observed, list)
+            or len(observed) != 1
+            or not (model := model_key(observed[0]))
+            or not isinstance(category, str)
+            or category.strip().casefold() in ("", "unknown", "skipped")
+        ):
+            return "unknown"
+        profiles.add((model, category.strip()))
+    return "same" if len(profiles) == 1 else "different"
+
+
 def _summarize_blocks(by_id):
     """Count complete/incomplete blocks and sign of Native minus mean Hybrid."""
     out = {"complete": 0, "incomplete": 0, "missing_counts": {}}
+    composition = {"same": 0, "different": 0, "unknown": 0}
     metrics = ("combined_tokens", "parent_tokens")
     for metric in metrics:
         out[metric] = {"measured": 0, "positive": 0, "zero": 0, "negative": 0}
@@ -103,6 +126,7 @@ def _summarize_blocks(by_id):
             out["incomplete"] += 1
             continue
         out["complete"] += 1
+        composition[_composition(members)] += 1
         native = session_values(natives[0])
         hybrid = [session_values(r) for r in hybrids]
         for metric in metrics:
@@ -119,7 +143,7 @@ def _summarize_blocks(by_id):
             counts = out[metric]
             counts["measured"] += 1
             counts["positive" if delta > 0 else "negative" if delta < 0 else "zero"] += 1
-    return out
+    return out, composition
 
 
 def comparisons(rows):
@@ -174,6 +198,6 @@ def comparisons(rows):
             item["difference"][key] = (
                 a - b if a is not None and b is not None and policy != "unknown" else None
             )
-        item["blocks"] = _summarize_blocks(block_groups.get(policy, {}))
+        item["blocks"], item["composition"] = _summarize_blocks(block_groups.get(policy, {}))
         result.append(item)
     return result

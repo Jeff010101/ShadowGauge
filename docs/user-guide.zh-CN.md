@@ -93,7 +93,7 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 如果在 VS Code 启用了 [M2 会话实验](context-offload.md)，请在 `pilot.html` 或 `pilot.json` 中按最初的分配策略查看 Native 和 Hybrid 两组。每项指标都显示已测会话数和分配总数。任一组缺少数据时，报告会留空该项差值。差值按 Native 均值减去 Hybrid 均值计算，正值表示 Hybrid 在这项指标上用得更少。
 
-报告还按原始分配顺序统计每个随机区组。每组包含一次 Native 和一次或三次 Hybrid 会话，分别对比主模型和全部模型的 token 用量。跨过时间窗口边界的残缺组仍计入会话汇总。只有组内数据齐全，才统计 Hybrid 均值比 Native 更低、持平或更高的次数。不同会话的任务难度可能不同。
+报告还按原始分配顺序统计每个随机区组。每组包含一次 Native 和一次或三次 Hybrid 会话，分别对比主模型和全部模型的 token 用量。跨过时间窗口边界的残缺组仍计入会话汇总。只有组内数据齐全，才统计 Hybrid 均值比 Native 更低、持平或更高的次数。报告还会统计有多少完整区组的实际主模型和任务类型一致、有差异或无法确认。模型或策略中途改变时记为无法确认。所有会话仍按最初的分组参加汇总。即使模型和任务类型一致，任务难度也可能不同。
 
 使用生成报告时的版本运行 `python -I ShadowGauge.pyz verify-report /path/to/pilot.json`，可离线复算异常、对比和汇总数据。命令不会修改文件。结果一致仅表示汇总与保存的会话记录相符，无法证明原始记录完整。
 
