@@ -29,8 +29,12 @@ The parent assesses each proposal against the request before choosing. ShadowGau
 | --- | --- |
 | `Acceptable` | Which proposals independently met the requirements as submitted. Values include `a`, `b`, `both`, `neither` and `unknown`. |
 | `Quality` | Which was stronger overall. Values include `a`, `b`, `equal` and `unknown`. |
-| `Parent choice` | What the parent said it used. Values include `a`, `b`, `mix`, `tie` and `reject`. |
+| `Parent decision` | The explicit review verdict, when available. A tie can still have a chosen label. |
+| `Parent choice` | The label the parent chose, or its response if it chose neither label. |
+| `Identical proposals` | Whether the two proposals shown to the parent were identical. A blank or dash means the evidence is unavailable. |
 | `Readback` | Whether the complete set of files matched A or B at the checkpoint. `same` means both match, `unchanged` means no change and `unmatched` means neither proposal matches. |
+
+When the parent picks a label between identical proposals, the export keeps its choice. The summary counts that pick under `same` and gives neither worker exclusive credit. Explicit quality and acceptability ratings still count. For generated artifacts, equality requires matching generators and matching output files.
 
 For structured text edits, the `Files a`, `Files b`, `Files same`, `Files unchanged` and `Files other` columns count files that match only A, only B, both, the original, or none of them. The counts cover just the changes proposed by workers visible to the parent. An unused input file contributes nothing. Missing evidence stays blank or appears as a dash. A new readback replaces the previous counts for the same pending task.
 
@@ -47,6 +51,8 @@ In `status`, `shadow.handoff.ratings` counts live reviews with matching executio
 - `different` means the parent differs from both workers. Start here for the primary comparison.
 - `same` means the parent matches at least one worker. Keep these observations to study usability and choice when models overlap.
 - `unknown` means available model IDs cannot establish the relationship.
+
+These groups compare IDs reported by clients and services. A proxy can forward different labels to the same backend. Check routing independently before making a claim about distinct models or providers.
 
 The CSV keeps the dispatch model in `Main model` and the model recorded on the parent's decision in `Review model`. `Model group` uses the latter when available, otherwise the dispatch model. Filter out missing review models if you need confirmed reviewer identity. `B reported models` lists distinct routes observed across calls. `Verified` flags a unique file match, including for a single delivery. Filter on `Delivery` and `Env match` before counting competitive adoption.
 

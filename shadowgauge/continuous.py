@@ -628,6 +628,7 @@ def manage_paired(folder, cfg, action):
                     "stage",
                     "decision",
                     "selected",
+                    "identical",
                     "score_eligible",
                     "worker_strategy",
                     "worker_policy",

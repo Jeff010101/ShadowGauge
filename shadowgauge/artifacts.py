@@ -229,6 +229,11 @@ def inspect_pair(engine, run):
         views[label] = {"complete": bool(proof), "outputs": details, "issue": issue}
         run[arm]["artifacts_ready"] = bool(proof)
     p["proofs"] = proofs
+    # Equal generators can render different outputs. Compare the entire deliverable.
+    if all(proofs.values()):
+        run["identical"] = p["attempts"]["a"] == p["attempts"]["b"] and proofs["X"] == proofs["Y"]
+    else:
+        run.pop("identical", None)
     run["artifacts_inspected"] = True
     return {
         "pair": run["id"],

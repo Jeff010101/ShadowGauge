@@ -20,12 +20,30 @@ def exclusion(row):
     return ""
 
 
+def attributed(row, value):
+    """The parent can pick a label even when the deliverables are indistinguishable."""
+    if value in ("a", "b") and (row.get("identical") or row.get("selected") == "same"):
+        return "same"
+    return value
+
+
+def verdicts(rows):
+    return Counter(attributed(r, r["decision"]) for r in rows)
+
+
+def verified_edits(rows):
+    """A verified copy of identical proposals cannot be attributed to either worker."""
+    return Counter(
+        attributed(r, r["selected"])
+        for r in rows
+        if r["stage"] == "verified" and r.get("kind") != "answer"
+    )
+
+
 def measure(rows):
     decided = [r for r in rows if r.get("decision")]
     valid = [r for r in decided if not exclusion(r)]
-    counts = Counter(r["decision"] for r in valid)
-    applied = Counter(r["selected"] for r in rows if r["stage"] == "verified")
-    return len(decided), len(valid), counts, applied
+    return len(decided), len(valid), verdicts(valid), verified_edits(rows)
 
 
 def paired_latency(rows):
@@ -118,17 +136,14 @@ def primary_comparison(row):
 def choice_summary(group):
     """Selection includes tie-breaks. Combined and rejected pairs stay in the denominator."""
     n = len(group)
-    selected = Counter(r.get("selected") for r in group)
+    selected = Counter(attributed(r, r.get("selected")) for r in group)
     return {
         "valid": n,
-        "verdicts": dict(Counter(r["decision"] for r in group)),
+        "verdicts": dict(verdicts(group)),
+        "identical_choices": selected["same"],
         "selected": {arm: selected[arm] for arm in ("a", "b")},
         "selection_rate": {arm: selected[arm] / n if n else None for arm in ("a", "b")},
-        "verified_edits": dict(
-            Counter(
-                r["selected"] for r in group if r["stage"] == "verified" and r["kind"] != "answer"
-            )
-        ),
+        "verified_edits": dict(verified_edits(group)),
     }
 
 
@@ -192,7 +207,6 @@ def paired_summary(runs, nudges, *, assignments=None, since=0):
     eligible = {row[3] for row in nudges if row[1] == "eligible"}
     valid = [r for r in runs if not exclusion(r)]
     dispatched = eligible.intersection(r.get("opportunity") for r in runs)
-    applied = [r for r in runs if r["kind"] != "answer" and r["stage"] == "verified"]
     artifacts = [r for r in runs if r["kind"] == "artifact"]
     latest = max(nudges, key=lambda n: n[0], default=None)
     latest_runs = [r for r in runs if latest and r.get("opportunity") == latest[3]]
@@ -209,9 +223,7 @@ def paired_summary(runs, nudges, *, assignments=None, since=0):
             "pairs_started": len(latest_runs),
             "valid_pairs": sum(not exclusion(r) for r in latest_runs),
             "stages": dict(Counter(r["stage"] for r in latest_runs)),
-            "verified_edits": dict(
-                Counter(r["selected"] for r in latest_runs if r["stage"] == "verified")
-            ),
+            "verified_edits": dict(verified_edits(latest_runs)),
         }
         if latest
         else None,
@@ -238,8 +250,8 @@ def paired_summary(runs, nudges, *, assignments=None, since=0):
         "blind_decisions": sum(bool(r.get("decision")) for r in runs),
         "valid_pairs": len(valid),
         "valid_by_kind": dict(Counter(r["kind"] for r in valid)),
-        "verdicts": dict(Counter(r["decision"] for r in valid)),
-        "verified_edits": dict(Counter(r["selected"] for r in applied)),
+        "verdicts": dict(verdicts(valid)),
+        "verified_edits": dict(verified_edits(runs)),
         "exclusions": dict(Counter(reason for r in runs if (reason := exclusion(r)))),
     }
 

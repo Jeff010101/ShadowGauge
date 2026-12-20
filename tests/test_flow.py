@@ -99,6 +99,17 @@ class Flow(unittest.TestCase):
         self.assertRaises(ValueError, self.e.choose, rid, "X", "stale")
         self.assertEqual(self.code.read_text(), "current\n")
 
+    def test_identical_explicit_pair_keeps_readback_without_worker_credit(self):
+        rid = self.begin(**BRIEF)["pair"]
+        self.e.submit(rid, BOTH, "shared_only")
+        self.e.review(rid)
+        self.e.choose(rid, "X", "same", alignment="matched")
+        self.code.write_text(BOTH)
+        self.assertTrue(self.e.confirm(rid)["verified"])
+        rows, _ = self.e.store.metrics()
+        self.assertTrue(rows[0]["identical"])
+        self.assertEqual(measure(rows), (1, 1, {"same": 1}, {"same": 1}))
+
     def test_one_sided_failure_not_a_win(self):
         self.cfg["b"]["model"] = "unavailable"
         rid = self.ready()

@@ -4,7 +4,7 @@ import json
 import secrets
 from collections import Counter
 
-from .metrics import model_key
+from .metrics import attributed, model_key
 
 VERDICTS = ("a", "b", "tie", "neither")
 FILE_MATCH_KEYS = ("a", "b", "same", "unchanged", "other")
@@ -275,6 +275,10 @@ def parent_group(row):
     return "candidate_only" if parent in routes else "neither"
 
 
+def _choice(row):
+    return attributed(row, row.get("parent_vote") or "unknown")
+
+
 def preference(reviews):
     """Separate quality from selection. Compare choices only on acceptable ties."""
     rated = [r for r in reviews if r.get("quality") in ("a", "b", "equal")]
@@ -284,7 +288,9 @@ def preference(reviews):
     }
     by_first = {k: Counter() for k in ("a", "b", "unknown")}
     for row in equal:
-        vote = row.get("parent_vote")
+        vote = _choice(row)
+        if vote == "same":
+            continue
         if vote not in ("a", "b", "mix", "tie", "reject"):
             vote = "unknown"
         by_model[parent_group(row)][vote] += 1
@@ -355,9 +361,7 @@ def review_outcomes(reviews):
             "reviews": len(rows),
             "acceptable": dict(Counter(r.get("acceptable") or "unknown" for r in rows)),
             "quality": dict(Counter(r.get("quality") or "unknown" for r in rows)),
-            "choices_when_both_equal": dict(
-                Counter(r.get("parent_vote") or "unknown" for r in equal)
-            ),
+            "choices_when_both_equal": dict(Counter(map(_choice, equal))),
         }
     return result
 
@@ -371,7 +375,7 @@ def handoffs(rows):
     answers = [r for r in reviews if r.get("read_only")]
     edits = [r for r in reviews if not r.get("read_only")]
     matched = [r for r in edits if r.get("verified") and r.get("parity")]
-    votes_by_parent = Counter(r.get("parent_vote") or "unknown" for r in answers)
+    votes_by_parent = Counter(map(_choice, answers))
     late = [r for r in live if r.get("handoff") == "native" and r.get("verdict") in VERDICTS]
     primary = [r for r in matched if parent_overlap(r) == "different"]
     files = [
@@ -410,7 +414,7 @@ def handoffs(rows):
         "answer_votes": dict(votes_by_parent),
         "primary_answer_votes": dict(
             Counter(
-                r["parent_vote"]
+                _choice(r)
                 for r in answers
                 if r.get("parent_vote") and r.get("parity") and parent_overlap(r) == "different"
             )

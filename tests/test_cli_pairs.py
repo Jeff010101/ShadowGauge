@@ -490,16 +490,41 @@ class CliPairsTest(unittest.TestCase):
         self.assertNotIn("payload", observations[0])
 
     def test_identical_proposals_do_not_prove_exclusive_adoption(self):
+        import csv
+
+        from shadowgauge.report import shadow_section
+
         rid, _ = self._begin()
         cli_pairs.run(self.folder, rid)
         self.worker.worker(rid, content=CANDIDATE["content"], context="shared_only")
         self.engine.review(rid)
-        self.engine.choose(rid, "X", "identical", alignment="matched")
+        self.engine.choose(
+            rid,
+            "tie",
+            "identical",
+            alignment="matched",
+            take=self._label(rid, "b"),
+            quality="equal",
+            acceptable="both",
+        )
         (self.root / "app.py").write_text(CANDIDATE["content"])
         self.engine.confirm(rid)
         outcome = cli_pairs.observation(self._row(rid))
         self.assertFalse(outcome["verified"])
         self.assertEqual(outcome["selected"], "same")
+        summary = shadow_review.summary([outcome])
+        live = summary["handoff"]
+        self.assertEqual(live["ratings"]["all"]["choices_when_both_equal"], {"same": 1})
+        self.assertEqual(live["preference"]["quality_known"], 1)
+        for group in ("by_model", "by_first"):
+            self.assertFalse(any(live["preference"][group].values()))
+        shadow_section(summary, [outcome], self.folder)
+        with (self.folder / "shadow.csv").open(encoding="utf-8-sig", newline="") as f:
+            record = next(csv.DictReader(f))
+        self.assertEqual(record["Parent decision"], "tie")
+        self.assertEqual(record["Parent choice"], "b")
+        self.assertEqual(record["Identical proposals"], "True")
+        self.assertEqual(record["Readback"], "same")
 
     def test_already_applied_cli_files_require_exact_match_to_explicit_label(self):
         (self.root / "extra.py").write_text(BASE)

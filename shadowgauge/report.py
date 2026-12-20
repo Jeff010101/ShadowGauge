@@ -87,7 +87,7 @@ def section(rows, mode):
         + card(
             "Candidate adoption rate",
             pct(applied["b"], edits),
-            f"{applied['b']} / {edits} decided edits · file match",
+            f"{applied['b']} / {edits} decided edits · {applied['same']} matched both",
         )
         + card("Usable API responses", pct(good, completed), f"{good} / {completed} recorded calls")
         + card(
@@ -100,6 +100,7 @@ def section(rows, mode):
         "a": "A wins",
         "b": "B wins",
         "tie": "Tie",
+        "same": "Identical",
         "combined": "Combined",
         "reject": "Both rejected",
     }
@@ -184,7 +185,7 @@ header{border-bottom:1px solid #cfdadd;padding-bottom:18px;letter-spacing:.02em}
 em{font-style:normal;color:#087d72}nav{margin:26px 0 14px}h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-.03em}h2{font-size:18px;margin:26px 0 12px}h3{font-size:16px;margin-bottom:12px}
 mark{color:#7b4a11;background:#fff0d0;padding:5px 12px;font-weight:650;border-radius:6px}section,article{background:white;border:1px solid #dee5e8;border-radius:12px;padding:20px}
 .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}strong{font-size:29px;display:block;letter-spacing:-1px;color:#006c60;margin:4px 0}section{margin-top:14px}
-.bar{height:17px;display:flex;border-radius:5px;overflow:hidden;background:#edf0f1;gap:1px}.a{background:#395daa}.b{background:#008576}.tie{background:#93bbb9}.combined{background:#e4a042}.reject{background:#b85543}
+.bar{height:17px;display:flex;border-radius:5px;overflow:hidden;background:#edf0f1;gap:1px}.a{background:#395daa}.b{background:#008576}.tie{background:#93bbb9}.same{background:#8895a9}.combined{background:#e4a042}.reject{background:#b85543}
 .legend{justify-content:flex-start;gap:12px 30px;margin:14px 0}.legend i{display:inline-block;border-radius:3px;width:10px;height:10px;margin-right:7px}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:13px}td,th{padding:9px;border-bottom:1px solid #edf0f2}
 th{background:#f6f8fa;color:#4d606b;font-weight:550}td:first-child,th:first-child{text-align:left}tr:hover{background:#edf9f7}p{font-size:13px;margin:10px 0 0}
@@ -218,7 +219,7 @@ def judge_section(rows, summary):
         votes = stats["verdicts"]
         return [
             k,
-            *(votes.get(choice, 0) for choice in ("a", "b", "tie", "combined", "reject")),
+            *(votes.get(choice, 0) for choice in ("a", "b", "tie", "same", "combined", "reject")),
             *(
                 f"{stats['selected'][arm]} ({pct(stats['selected'][arm], k)})" if k else "—"
                 for arm in ("a", "b")
@@ -231,6 +232,7 @@ def judge_section(rows, summary):
         "A wins",
         "B wins",
         "Tie",
+        "Identical",
         "Combined",
         "Both rejected",
         "Chose A",
@@ -260,11 +262,11 @@ def judge_section(rows, summary):
         [[*key, *outcomes(choice_summary(group))] for key, group in sorted(buckets.items())],
     )
     return f"""<section><h3>Primary comparison · Judge model differs from both execution models</h3>
-    <p>{headline} A is the client-native subagent and B is the candidate API. Only valid blind reviews with verifiable models for all three parties are counted.</p>
+    <p>{headline} A is the client-native subagent and B is the candidate API. The primary comparison requires reported model IDs for all three parties.</p>
     {group_table}
-    <p>Choice rates use all valid blind reviews in each group as the denominator. A pick after a tie counts as a choice, and sole wins are counted separately. Merged and both-rejected outcomes are not assigned to either side. Only writes verified by file readback count.</p>
+    <p>Choice rates use all valid blind reviews in each group. A pick after a tie counts as a choice when proposals differ. Identical proposals cannot earn a sole win or exclusive adoption. The export preserves the original decision and pick.</p>
     <details><summary>View by task, execution model, and judge model</summary>{detail}</details>
-    <p>Models are based on host events and service responses. Different models may still belong to the same family. Task difficulty and candidate quality also affect choice rates, so group differences alone cannot confirm a preference.</p></section>"""
+    <p>Model IDs come from host events and service responses. Different labels can route to the same backend. Task difficulty and candidate quality also affect choice rates, so group differences alone cannot confirm a preference.</p></section>"""
 
 
 def experiment_section(groups):
@@ -353,9 +355,8 @@ def experiment_section(groups):
     counts = table(["Group", "Assigned", "Started"], totals)
     return f"""<section><h3>Random encouragement · Self-selected model</h3>{body}
     <p>Counts only {WORKER_POLICY}. Each subtask has a 50% chance of prompting the main model to check the current task.model candidates and choose a model itself. Both groups are compared with B.
-    Delegation args come from host logs and may precede the hook backfill. The choice-run match rate counts only tasks where both the main model choice and the actual model are verifiable.
-    A model switch requires identifying both the delegating main model and the execution model. Unknown models are excluded from the model distribution.
-    Choice rate is computed over valid blind reviews within each group. The primary comparison also requires the judge and both execution models to differ.</p>
+    The choice-run match rate compares the parent's request with the worker ID reported by the host. A model switch requires both parent and worker IDs. Unknown IDs stay outside the distribution.
+    Choice rates use valid blind reviews in each group. The primary comparison requires the judge ID to differ from each worker ID.</p>
     {earlier}<details><summary>Task assignment and starts for all policies</summary>{counts}
     <p>Tasks not started after assignment may still be waiting to be claimed or authorized. Fixed execution models do not take part in random grouping.</p></details></section>"""
 
@@ -395,6 +396,7 @@ def _quality_table(h):
                 sum(choices.values()),
                 choices.get("a", 0),
                 choices.get("b", 0),
+                choices.get("same", 0),
             ]
         )
     return (
@@ -412,11 +414,12 @@ def _quality_table(h):
                 "Both acceptable and equal",
                 "Chose A in this subset",
                 "Chose B in this subset",
+                "Picked between identical proposals",
             ],
             rows,
         )
         + "<p>The parent can rate both proposals equally and still choose one. Missing ratings stay unknown. "
-        "A is the native worker and B is the candidate API.</p>"
+        "Identical proposals give no evidence of preference for either worker. Model groups compare reported IDs. A proxy can route different IDs to the same backend.</p>"
         + f"<p>Python cross-checks on comparable live edits: both passed {checks['pass']}, "
         f"at least one failed {checks['fail']}, incomplete {checks['incomplete']}. "
         "Passing the same tests alone does not establish equal quality.</p>"
@@ -670,6 +673,8 @@ def shadow_section(summary, rows, folder):
         "Linked worktree",
         "Partial inputs",
         "Applied before choice",
+        "Parent decision",
+        "Identical proposals",
     ]
     for role in ("Judge", "Audit"):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
@@ -712,6 +717,8 @@ def shadow_section(summary, rows, folder):
                 v(row.get("linked_worktree")),
                 v(row.get("partial_inputs")),
                 v(row.get("applied_before_choice")),
+                v(row.get("decision")),
+                v(row.get("identical")),
             ]
         )
         for role in ("judge", "audit"):
@@ -801,12 +808,13 @@ def shadow_section(summary, rows, folder):
                     "Combined",
                     "Tie",
                     "Rejected",
+                    "Identical",
                     "Unconfirmed",
                 ],
                 [
                     [
                         label,
-                        *[h[key].get(k, 0) for k in ("a", "b", "mix", "tie", "reject")],
+                        *[h[key].get(k, 0) for k in ("a", "b", "mix", "tie", "reject", "same")],
                         h[key].get("unknown", 0) if key == "answer_votes" else "—",
                     ]
                     for key, label in (
@@ -1079,6 +1087,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
         "Client",
         "Trigger source",
         "Readback result",
+        "Identical proposals",
     ]
     lines = []
     for r in rows:
@@ -1144,6 +1153,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
                 "cursor-cli" if r.get("cursor_cli") else r.get("client", "—"),
                 r.get("trigger", "—"),
                 r.get("readback", "—"),
+                r.get("identical", "—"),
             ]
         )
     _csv(store.folder / "pairs.csv", head, lines)

@@ -565,6 +565,8 @@ def _seal_results(r, a, b, elapsed_ms):
     """Record native delivery and randomize labels before the parent's first review."""
     order = ["a", "b"] if secrets.randbits(1) else ["b", "a"]
     p = r["payload"]
+    if a.get("content") is not None and b.get("content") is not None and "plan" not in p:
+        r["identical"] = a["content"] == b["content"]
     if r.get("cli_pair"):
         if a.get("content") is None:
             way, first = "recover", "b"
@@ -574,7 +576,6 @@ def _seal_results(r, a, b, elapsed_ms):
             way, first = "native", "a"
         r.update(
             handoff=way,
-            identical=a.get("content") == b.get("content"),
             cutoff=time.time(),
             presented_first=first,
         )

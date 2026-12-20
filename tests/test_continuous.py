@@ -394,7 +394,7 @@ class ContinuousPairingTest(unittest.TestCase):
         self.prompt("s", "Review tests")
         self.assertTrue(session_start(self.folder, self.event("s", toolName="view"), tool=True))
 
-    def artifact_pair(self, key):
+    def artifact_pair(self, key, native="# A"):
         frozen = self.engine.prepare(
             kind="artifact",
             artifacts=["result.json"],
@@ -407,7 +407,7 @@ class ContinuousPairingTest(unittest.TestCase):
             return_value={"status": "ok", "ms": 1, "content": "# B"},
         ):
             pair = worker.worker(frozen["ticket"])["pair"]
-            worker.worker(pair, context="shared_only", content="# A")
+            worker.worker(pair, context="shared_only", content=native)
         candidates = self.engine.review(pair)["candidates"]
         self.assertEqual(set(candidates), {"X", "Y"})
         spaces = {k: Path(v["workspace"]) for k, v in candidates.items()}
@@ -419,6 +419,15 @@ class ContinuousPairingTest(unittest.TestCase):
     def write_artifacts(self, spaces):
         for label, space in spaces.items():
             (space / "result.json").write_text(json.dumps({"label": label}), "utf8")
+
+    def test_equal_generators_require_equal_artifacts_for_identical_credit(self):
+        pair, spaces = self.artifact_pair(self.start("art"), native="# B")
+        self.write_artifacts(spaces)
+        self.engine.inspect(pair)
+        self.assertFalse(self.engine.store.metrics()[0][0]["identical"])
+        shutil.copyfile(spaces["X"] / "result.json", spaces["Y"] / "result.json")
+        self.engine.inspect(pair)
+        self.assertTrue(self.engine.store.metrics()[0][0]["identical"])
 
     def test_artifact_happy_path_copies_winner_then_confirms(self):
         key = self.start("art")

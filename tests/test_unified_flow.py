@@ -922,6 +922,27 @@ class RunUnitTest(unittest.TestCase):
 
 
 class MeasurementTest(unittest.TestCase):
+    def test_identical_answers_do_not_suggest_worker_preference(self):
+        from shadowgauge.shadow_review import handoffs
+
+        row = {
+            "source": "delegate",
+            "handoff": "review",
+            "parity": True,
+            "read_only": True,
+            "identical": True,
+            "parent_vote": "a",
+            "acceptable": "both",
+            "quality": "equal",
+            "parent_model": "p",
+            "a": {"model": "a"},
+            "b": {"model": "b"},
+        }
+        stats = handoffs([row])
+        self.assertEqual(stats["answer_votes"], {"same": 1})
+        self.assertEqual(stats["primary_answer_votes"], {"same": 1})
+        self.assertEqual(stats["ratings"]["all"]["quality"], {"equal": 1})
+
     def test_live_and_offline_denominators(self):
         from shadowgauge.shadow_review import summary
 

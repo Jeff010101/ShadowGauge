@@ -411,6 +411,7 @@ def finish(store, cfg, row, trace, active):
     row["read_only"] = bool(unit.get("read_only"))
     if len(unit.get("order", [])) == 2:
         row["presented_first"] = unit["order"][0]
+        row["identical"] = unit["a"] == unit["b"]
     if "b_time" in unit:
         row["lead_ms"] = round(1000 * (unit["cutoff"] - unit["b_time"]))
     row["native_files"] = len((unit.get("a") or {}).get("files", {}))

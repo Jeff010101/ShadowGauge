@@ -353,6 +353,21 @@ class JudgeComparisonTests(unittest.TestCase):
         self.assertEqual(primary["selection_rate"], {"a": 0.2, "b": 0.4})
         self.assertEqual(primary["verified_edits"], {"a": 1})
 
+    def test_identical_outputs_preserve_decisions_without_exclusive_credit(self):
+        rows = [
+            self.row(identical=True, opportunity="t"),
+            self.row(identical=True, opportunity="t", decision="tie", selected="b"),
+        ]
+        stats = paired_summary(rows, [(1, "eligible", True, "t")])
+        primary = stats["judge_groups"]["neither"]
+        self.assertEqual(primary["selected"], {"a": 0, "b": 0})
+        self.assertEqual(primary["identical_choices"], 2)
+        self.assertEqual(measure(rows), (2, 2, {"same": 1, "tie": 1}, {"same": 2}))
+        for group in (stats, primary, stats["last_request"]):
+            self.assertEqual(group["verified_edits"], {"same": 2})
+        self.assertEqual(rows[0]["decision"], "a")
+        self.assertEqual(rows[1]["selected"], "b")
+
     def test_requested_agent_is_not_evidence_of_actual_model_change(self):
         policy = "shadowgauge-light:gpt-5.6-luna"
         named = [

@@ -131,6 +131,8 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 
 The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Failed direct calls can include a provider request ID and send time for private troubleshooting. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
 
+Check `Parent decision`, `Parent choice` and `Readback` separately. If both workers delivered the same result, the report keeps the choice and ratings without crediting either worker alone. Model groups compare reported IDs. Different labels can share a backend.
+
 ## Other clients
 
 Use the same endpoint and scope. Replace `vscode` with the client ID and replace `--unified` with the flags below. Use the same client ID for status, reporting and removal.
