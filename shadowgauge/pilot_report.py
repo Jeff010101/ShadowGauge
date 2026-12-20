@@ -501,21 +501,45 @@ def _comparison_table(cohorts):
     return "".join(parts)
 
 
-def make_report(rows, folder):
+def report_data(rows):
+    """Pure calculation of the report data from session rows (no IO)."""
     rows = [r for r in (rows or []) if isinstance(r, dict)]
-    out = Path(folder)
-    out.mkdir(parents=True, exist_ok=True)
-    by_arm, by_cat = _group(rows, False), _group(rows, True)
-    data = {
+    return {
         "rows": rows,
         "incidents": incidents(rows),
         "comparisons": comparisons(rows),
         "aggregates": {
-            "by_arm": by_arm,
-            "by_category": by_cat,
+            "by_arm": _group(rows, False),
+            "by_category": _group(rows, True),
             "total": _aggregate(rows),
         },
     }
+
+
+def verify_report(saved):
+    """Check derived sections against saved rows without contacting a client."""
+    rows = saved.get("rows") if isinstance(saved, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("Expected a pilot report with a list of session rows.")
+
+    def canonical(value):
+        # Python equality treats boolean true as a count of one.
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+
+    fresh = report_data(rows)
+    return [
+        key
+        for key in ("incidents", "comparisons", "aggregates")
+        if canonical(saved.get(key)) != canonical(fresh[key])
+    ]
+
+
+def make_report(rows, folder):
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    data = report_data(rows)
+    rows = data["rows"]
+    by_arm, by_cat = data["aggregates"]["by_arm"], data["aggregates"]["by_category"]
     (out / "pilot.json").write_text(
         json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )

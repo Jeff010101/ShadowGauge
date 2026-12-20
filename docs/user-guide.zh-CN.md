@@ -91,6 +91,8 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 报告还按原始分配顺序统计每个随机区组。每组包含一次 Native 和一次或三次 Hybrid 会话，分别对比主模型和全部模型的 token 用量。跨过时间窗口边界的残缺组仍计入会话汇总。只有组内数据齐全，才统计 Hybrid 均值比 Native 更低、持平或更高的次数。不同会话的任务难度可能不同。
 
+使用生成报告时的版本运行 `python -I ShadowGauge.pyz verify-report /path/to/pilot.json`，可离线复算异常、对比和汇总数据。命令不会修改文件。结果一致仅表示汇总与保存的会话记录相符，无法证明原始记录完整。
+
 Copilot 的用量已包含主模型和子代理。总 token 数只再加一次外部 API 用量，其中包括有记录的失败调用。Copilot 的 nanoAIU 和外部 API 估算费用分别列出。独立验收缺失时记为未知。判断成本和质量时，还要核对两组任务是否可比。
 
 ## 8. 卸载

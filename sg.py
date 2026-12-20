@@ -25,6 +25,8 @@ def parser():
     p = argparse.ArgumentParser(prog="shadowgauge")
     p.add_argument("--data", type=Path, default=Path(sys.argv[0]).resolve().parent / ".shadowgauge")
     actions = p.add_subparsers(dest="action", required=True)
+    verify = actions.add_parser("verify-report", help="Recompute saved pilot.json metrics offline")
+    verify.add_argument("report", type=Path)
     compare = actions.add_parser(
         "context-report", help="Compare two isolated Copilot event logs locally"
     )
@@ -268,6 +270,17 @@ def main():
         args = argparse.Namespace(action="pair-tool", folder=Path(sys.argv[2]))
     else:
         args = parser().parse_args()
+    if args.action == "verify-report":
+        from shadowgauge.pilot_report import verify_report
+
+        try:
+            changed = verify_report(json.loads(args.report.read_text(encoding="utf-8")))
+        except (ValueError, TypeError, AttributeError, OverflowError, KeyError) as err:
+            raise ValueError("Cannot read session records from this pilot report.") from err
+        if changed:
+            raise ValueError("Report differs in " + ", ".join(changed))
+        print("Report matches the saved session rows.")
+        return
     if args.action == "context-report":
         from shadowgauge.context_report import compare
 

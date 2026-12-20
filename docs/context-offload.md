@@ -43,3 +43,13 @@ The report reconstructs each policy's randomized blocks in assignment order. Eac
 Copilot totals include the parent and subagents. Combined tokens add external API usage once, including measured failed calls. Failed checks and subsequent parent writes indicate possible rework. Session span includes idle gaps. Time in parent turns excludes gaps between turns. Copilot nanoAIU at shutdown and estimated external USD use different units. Compare similar workloads with independent checks before drawing conclusions about cost or quality.
 
 Use [pause, resume or uninstall](user-guide.md#data-and-controls) to manage the experiment.
+
+## Verify a saved report
+
+Keep the report local. Use the same ShadowGauge revision that produced it. Replace the path below with the file shown by the report command.
+
+```sh
+python -I ShadowGauge.pyz verify-report /path/to/pilot.json
+```
+
+This offline check recomputes incidents, comparisons and aggregates from the saved session rows. It leaves the file untouched and exits with a nonzero status for an unreadable report or a mismatch. A difference can reflect a change in the calculations between revisions. A match establishes consistency with the saved rows. It cannot establish their origin or completeness.
