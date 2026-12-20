@@ -17,7 +17,7 @@ Open the printed `report.html` path. The demo uses fixed responses over loopback
 
 **[Connect your coding assistant](docs/user-guide.md)** · [中文快速入门](docs/user-guide.zh-CN.md) · [Roadmap](docs/roadmap.md) · [Read the metrics](docs/personal-evaluation.md) · [Run a session experiment](docs/context-offload.md) · [Contribute](CONTRIBUTING.md)
 
-For a private trial, check [M1 readiness](docs/roadmap.md#when-to-invite-colleagues) before sharing. Run `python build.py --bundle trial.zip` to package the executable and standalone CLI instructions in [English](docs/quickstart.md) and [Chinese](docs/quickstart.zh-CN.md). Participants use their own accounts and keep their raw data local. [Combine voluntary contributions](docs/personal-evaluation.md#combine-voluntary-contributions) offline.
+For a private trial, check [M1 readiness](docs/roadmap.md#when-to-invite-colleagues) before sharing. Run `python build.py --bundle trial.zip` to package the executable and standalone instructions for VS Code Copilot, Codex CLI and Claude Code in [English](docs/quickstart.md) and [Chinese](docs/quickstart.zh-CN.md). Participants use their own accounts and keep their raw data local. [Combine voluntary contributions](docs/personal-evaluation.md#combine-voluntary-contributions) offline.
 
 ## Where it fits
 

@@ -1,4 +1,4 @@
-# ShadowGauge for Codex CLI and Claude Code
+# ShadowGauge for Codex CLI, Claude Code and VS Code Copilot
 
 [中文](quickstart.zh-CN.md)
 
@@ -6,38 +6,70 @@ Use your usual coding assistant. ShadowGauge compares delegated work with a seco
 
 ## Set up once
 
-Use Python 3.11 or newer and a signed-in client with subagents. Unpack the zip outside your project on the machine running the client. Keep it there. From that directory, check the offline demo with `python3 -I ShadowGauge.pyz demo`. Look for two PASS lines.
+Use Python 3.11 or newer and a signed-in client with subagents. Unpack the zip outside the project on the client machine. Keep ShadowGauge.pyz there and run the commands from that directory.
 
-The candidate service can receive task text, selected files and proposals. Both workers can incur charges. Use a project approved for that service. Set `SHADOWGAUGE_B_KEY` in your client environment through your secret manager. Keep the key out of commands and project files.
+The candidate service can receive task text, selected files and proposals. Both workers can incur charges. Use a project approved for that service. The examples use `--all-tasks`, which includes selected hidden and Git-ignored files. To narrow file access, replace it with `'--allow', 'src/*.py'` in PowerShell or `--allow 'src/*.py'` in Bash.
 
-In Bash, set the client to `codex` or `claude`. Replace the project path, full Chat Completions URL and route with the values for your trial.
+Set `SHADOWGAUGE_B_KEY` through your secret manager in the environment that launches the client. Keep keys out of commands and project files. If VS Code was already open, restart it from that environment. Setting the key in an integrated terminal only affects that shell and its children.
+
+Choose **one** shell. Set the client to `vscode`, `codex` or `claude`. Substitute your project root, full Chat Completions URL and model or route. The example gives the API 600 seconds for long tasks. Adjust `--timeout` as needed. The parent can proceed while a late candidate finishes.
+
+### PowerShell
+
+```powershell
+python -I ShadowGauge.pyz demo
+$sg = (Resolve-Path ./ShadowGauge.pyz).Path
+$client = 'vscode'
+$project = 'C:\path\to\project'
+$setup = @('install', $client, $project, '--unified', '--all-tasks',
+  '--url', 'https://api.example.com/v1/chat/completions',
+  '--model', 'your-route', '--timeout', '600')
+python -I $sg @setup --dry-run
+```
+
+### Bash
 
 ```bash
+python3 -I ShadowGauge.pyz demo
 sg="$PWD/ShadowGauge.pyz"
 client=codex
 project=/path/to/project
 setup=(install "$client" "$project" --unified --all-tasks
-  --url https://api.example.com/v1/chat/completions --model your-route)
+  --url https://api.example.com/v1/chat/completions --model your-route --timeout 600)
 python3 -I "$sg" "${setup[@]}" --dry-run
 ```
 
-Review the managed paths. To narrow file access, replace `--all-tasks` with one or more `--allow 'src/*.py'` patterns. Then install and check that `key_available` is true.
+## Install after review
+
+Check for two PASS lines from the offline demo and review the files listed by the preview. Install in the same shell, then check that `key_available` is true.
+
+```powershell
+python -I $sg @setup
+python -I $sg status $client $project
+```
 
 ```bash
 python3 -I "$sg" "${setup[@]}"
 python3 -I "$sg" status "$client" "$project"
-cd "$project"
-"$client"
 ```
 
-Review project trust, hooks and MCP tools when prompted. Enable subagents in Codex. Start a new conversation and work normally. A delegated task can produce a blind comparison. If the second result is late, work continues. A parent-only request may produce no pair. Run `status` again after a task to check `hook_seen`. Keep the managed files local.
+## Work normally
 
-## Optional handoff
+- **VS Code Copilot** — Open the exact project folder locally. Session events must be available under `~/.copilot/session-state`. Review trust and hooks, run **Developer: Reload Window** and open a new Copilot Agent chat.
+- **Codex CLI or Claude Code** — Start the client in the project directory. Enable subagents in Codex. Review trust, hooks and MCP tools when prompted and start a new conversation.
 
-From the same shell, run `python3 -I "$sg" contribute "$client" "$project"`. It prints the path of a cumulative JSON file. Share only that file if you choose. It contains counts, the client type, a route fingerprint, a random series ID and a revision. Repeated exports are linkable. Nothing is uploaded by this command. Keep the original logs and reports private.
+Ask for a normal development task. A delegation can trigger a blind comparison. A parent-only task may produce no pair. Repeat the status command to check `hook_seen`. Keep the managed files local.
 
-For your own assistant to interpret the results, run `python3 -I "$sg" report "$client" "$project"` and ask it to explain the local report if permitted. Keep quality, preference and verified edits separate. Pairing alone cannot measure savings.
+## Optional handoff and controls
 
-## Stop
+| Action | PowerShell | Bash |
+| --- | --- | --- |
+| Export counts | `python -I $sg contribute $client $project` | `python3 -I "$sg" contribute "$client" "$project"` |
+| Local report | `python -I $sg report $client $project` | `python3 -I "$sg" report "$client" "$project"` |
+| Pause | `python -I $sg pause $client $project` | `python3 -I "$sg" pause "$client" "$project"` |
+| Resume | `python -I $sg resume $client $project` | `python3 -I "$sg" resume "$client" "$project"` |
+| Uninstall | `python -I $sg uninstall $client $project` | `python3 -I "$sg" uninstall "$client" "$project"` |
 
-Use `python3 -I "$sg" pause "$client" "$project"` to stop new evaluations. Replace `pause` with `resume` to restart or `uninstall` to remove the integration. Uninstall preserves local metrics. Keep the archive until you have removed the integration.
+After an observed delegation, `contribute` prints the path to a cumulative JSON file. Nothing is uploaded. Share only that file if you choose. It contains counts, client type, a route fingerprint, a random series ID and a revision. Repeated exports are linkable. Keep logs and reports private.
+
+Your own assistant can explain the local report if permitted. Separate quality, preference and verified edits. Pairing alone cannot measure savings. Uninstall preserves local metrics. Remove the archive only after uninstalling.

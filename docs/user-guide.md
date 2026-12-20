@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [中文快速入门](user-guide.zh-CN.md) · [Metrics](personal-evaluation.md) · [Session experiments](context-offload.md)
 
-Received a trial zip? Follow the [CLI quickstart](quickstart.md). Normal development collects observations locally. You can [contribute cumulative counts](personal-evaluation.md#combine-voluntary-contributions) without reading a report or sharing raw logs.
+Received a trial zip? Follow the [trial quickstart](quickstart.md). Normal development collects observations locally. You can [contribute cumulative counts](personal-evaluation.md#combine-voluntary-contributions) without reading a report or sharing raw logs.
 
 Use the offline demo to check your environment. Then try a small project with a coding assistant and a Chat Completions endpoint. Start with a scoped install and review the files it will manage.
 
