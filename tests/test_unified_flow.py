@@ -226,6 +226,27 @@ class HandoffFlow(unittest.TestCase):
         self.assertNotIn("finish_reason", row["a"])
         self.assertNotIn("private fragment", json.dumps(row))
 
+    def test_incomplete_action_without_backup_does_not_reach_parent_as_a_patch(self):
+        broken = '{"action":"finish","files":{"a.py":"private fragment'
+        out = self.deliver(response=broken)
+        self.assertIn("No complete proposal", out["modifiedResponse"])
+        self.assertNotIn("private fragment", str(out))
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["native_json_error"], "unexpected_end")
+        self.assertEqual((unit["handoff"], unit["order"]), ("continue", []))
+        self.assertNotIn("a", unit)
+        self.assertEqual(self.deliver(response=broken), {})
+
+    def test_incomplete_action_recovery_returns_only_the_ready_proposal(self):
+        self.publish_b()
+        out = self.deliver(response='{"action":"finish","files":{"a.py":"private fragment')
+        self.assertIn("x=3", out["modifiedResponse"])
+        self.assertNotIn("private fragment", str(out))
+        self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "recover")
+
+    def test_unstructured_native_advice_still_passes_through_without_a_backup(self):
+        self.assertEqual(self.deliver(response="Review the import before editing."), {})
+
     def test_rejected_native_is_distinct_from_no_response(self):
         self.publish_b()
         self.deliver(response=json.dumps({"action": "finish", "files": {"other.py": "x"}}))

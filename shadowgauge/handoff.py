@@ -400,7 +400,16 @@ def deliver(folder, cfg, event):
         result["native_json_error"] = details["json_error"]
     order = result["order"]
     if not order:
-        put(store, rid, **result)
+        if not put(store, rid, **result):
+            return {}
+        # An empty hook response forwards the original text, including partial file bodies.
+        if details.get("json_error") == "unexpected_end" and re.match(
+            r'\s*\{\s*"(?:action|files)"\s*:', event["response"]
+        ):
+            return {
+                "modifiedResponse": "No complete proposal is available. The worker returned "
+                "incomplete JSON. Continue from the current sources without waiting or resending."
+            }
         return {}
     proposals = {"a": native, "b": unit.get("b")}
     choices = {k: proposals[arm] for k, arm in zip("XY", order)}
