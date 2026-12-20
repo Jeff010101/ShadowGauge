@@ -299,6 +299,7 @@ def _observe(events, key, agent, trace, progress):
 
 
 def _evaluate(store, cfg, row, prompt, events, key, child, active):
+    from .core import digest
     from .handoff import get, publish, put
     from .shadow_agent import CONTRACT, agent, freeze, paired_checks, safe
     from .shadow_review import judge_pair
@@ -318,6 +319,11 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
             base = unit["base"]
             prompt = unit["task"]
             row.update(source="delegate", runtime="frozen")
+            if unit.get("seed"):
+                # Compare frozen inputs only within this request, never across sessions.
+                row["brief_sha256"] = digest(
+                    {k: unit.get(k) for k in ("opportunity", "task", "seed", "tree", "mounts")}
+                )
             row.update(
                 {
                     k: unit.get(k)

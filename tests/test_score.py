@@ -34,6 +34,20 @@ def pair(seq, **kwargs):
 
 
 class ScoreTest(unittest.TestCase):
+    def test_repeat_diagnostic_does_not_publish_inputs_or_discount_attempts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = [
+            pair(i, started=True, opportunity="private-turn", brief_sha256="private-digest")
+            for i in range(3)
+        ]
+        stats = shadow_review.summary(rows)
+        page = shadow_section(stats, rows, root)
+        self.assertIn("2 of 3 checked launches repeated", page)
+        self.assertEqual(stats["reviewed"], 3)
+        for text in (page, (root / "shadow.csv").read_text("utf-8-sig")):
+            self.assertNotIn("private-digest", text)
+            self.assertNotIn("private-turn", text)
+
     def export(self, rows):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         summary = shadow_review.summary(rows)

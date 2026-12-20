@@ -1222,6 +1222,25 @@ class RunUnitTest(unittest.TestCase):
 
 
 class MeasurementTest(unittest.TestCase):
+    def test_equal_inputs_count_as_repeated_only_within_a_single_request(self):
+        from shadowgauge.shadow_review import summary
+
+        row = {"source": "delegate", "started": True, "opportunity": "t", "brief_sha256": "one"}
+        data = summary(
+            [
+                row,
+                dict(row, worker_choice="other"),
+                dict(row, opportunity="new"),
+                dict(row, brief_sha256="two"),
+                dict(row, brief_sha256=None),
+                dict(row, source="parent"),
+                dict(row, started=False),
+            ]
+        )
+        self.assertEqual(data["input_repeats"], {"checked": 4, "repeated": 1})
+        self.assertEqual(data["started"], 5)
+        self.assertNotIn("brief_sha256", json.dumps(data))
+
     def test_two_successful_calls_do_not_establish_comparability(self):
         from shadowgauge.shadow_review import summary
 

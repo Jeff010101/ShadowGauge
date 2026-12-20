@@ -718,10 +718,19 @@ def summary(rows, dispatches=None):
     n = len(judged)
     launches = _launches(rows, dispatches)
     observed = launches["observed"]
+    inputs = Counter(
+        (r["opportunity"], r["brief_sha256"])
+        for r in rows
+        if r.get("source") == "delegate"
+        and r.get("started")
+        and r.get("opportunity")
+        and r.get("brief_sha256")
+    )
     primary = [r for r in judged if _overlap(r) == "different" and r.get("comparable") is True]
     usage = review_usage(rows)
     return {
         **launches,
+        "input_repeats": {"checked": inputs.total(), "repeated": inputs.total() - len(inputs)},
         **offline,
         "handoff": handoffs(rows),
         "passive": offline_summary([r for r in rows if r.get("source") == "passive"]),

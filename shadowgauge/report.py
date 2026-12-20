@@ -864,12 +864,19 @@ def shadow_section(summary, rows, folder):
             "Completed",
             "Live decisions",
             "Background verdicts",
-            "Unique tasks reviewed",
+            "Delegations reviewed",
             "Launch coverage",
             "Review coverage",
         ],
         stats,
     )
+    repeats = summary["input_repeats"]
+    if repeats["repeated"]:
+        top += (
+            f"<p>{repeats['repeated']} of {repeats['checked']} checked launches repeated "
+            "the same task and file snapshot within one request. Each attempt counts toward "
+            "usage and coverage. These attempts are not independent samples.</p>"
+        )
     gaps = summary["launch_gaps"]
     if gaps["reasons"]:
         top += table(

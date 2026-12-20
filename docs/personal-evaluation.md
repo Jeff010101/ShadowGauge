@@ -143,7 +143,9 @@ The **Delegation coverage** table distinguishes launches from reviews. `shadow.l
 
 Use `status` for totals by role and `reliability.csv` for individual executions. A failed call cannot give the other side a quality win. A successful delivery can still receive a poor review. An API compatibility error describes what the endpoint rejected. The error alone cannot identify which component introduced the field.
 
-In VS Code, the hook replaces `SG_FILES` with the frozen JSON workspace. If Copilot returns a background agent ID, collect that result with `read_agent`. A changed prompt in the task history is expected. Resending the same task creates another billable attempt. Count repeated dispatches separately from distinct work.
+In VS Code, the hook replaces `SG_FILES` with the frozen JSON workspace. If Copilot returns a background agent ID, collect that result with `read_agent`. A changed prompt in the task history is expected. Resending the same task creates another billable attempt.
+
+`input_repeats.checked` counts launches with a request ID and a local fingerprint of the task and frozen files. Within each request, `input_repeats.repeated` counts launches after the first with matching inputs, even if the worker model changes. The report flags these attempts because they can give one task extra weight. Paraphrases can go undetected. Coverage, votes and usage still count each attempt. The fingerprint stays out of the HTML, CSV and shared contribution.
 
 `missing_brief` means the delegated worker received the original file list instead of the shared task and returned no usable structured proposal. Check the client hook log for a timeout. This is a local delivery failure. The API result remains visible separately.
 
