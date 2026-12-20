@@ -23,6 +23,15 @@ def _model(name):
     return name if model_key(name) and len(name) <= 100 else None
 
 
+def _receipt(text):
+    """A worker can include a summary. Ambiguous completions cannot identify a pair."""
+    if isinstance(text, str):
+        ids = set(re.findall(r"\b[a-f0-9]{24}\b", text))
+        if len(ids) == 1:
+            return ids.pop()
+    return None
+
+
 def _claude(path, sid, agent, pair):
     """Count the final usage of each message once across streamed content blocks."""
     messages = {}
@@ -67,7 +76,7 @@ def _claude(path, sid, agent, pair):
                         submitted = True
                     elif not re.fullmatch("[0-9a-f]{32}", ref or ""):
                         return
-                finished = block.get("type") == "text" and block.get("text", "").strip() == pair
+                finished = block.get("type") == "text" and _receipt(block.get("text")) == pair
     if not submitted or not finished:
         return
     models, inputs, read, written, outputs = zip(*messages.values())
@@ -140,7 +149,7 @@ def _codex(path, sid, agent, pair):
                 and submitted
                 and turn
                 and data.get("turn_id") == turn
-                and data.get("last_agent_message", "").strip() == pair
+                and _receipt(data.get("last_agent_message")) == pair
             ):
                 if not _counts(usage, "input_tokens", "output_tokens", "total_tokens"):
                     return
@@ -244,7 +253,7 @@ def _completed(client, event, status):
             and path == parent.with_suffix("") / "subagents" / f"agent-{agent}.jsonl"
             and _local(path, parent.parent)
         ):
-            yield path, agent, event.get("last_assistant_message", "").strip()
+            yield path, agent, event.get("last_assistant_message")
         return
     parent = Path(event["transcript_path"])
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
@@ -264,7 +273,7 @@ def _completed(client, event, status):
         today = home / "sessions" / time.strftime("%Y/%m/%d")
         paths = [p for d in {parent.parent, today} for p in d.glob(f"rollout-*-{agent}.jsonl")]
         if len(paths) == 1 and _local(paths[0], home / "sessions"):
-            yield paths[0], agent, reply["completed"].strip()
+            yield paths[0], agent, reply["completed"]
 
 
 def collect(folder, client, event, completed=None):
@@ -280,13 +289,17 @@ def _collect(folder, client, event, completed):
     store = Store(folder)
     if client == "claude" and event.get("hook_event_name") == "Stop":
         return _reviewers(store, event)
-    for path, agent, pair in _completed(client, event, completed):
-        if not re.fullmatch("[a-f0-9]{24}", pair):
+    for path, agent, message in _completed(client, event, completed):
+        pair = _receipt(message)
+        if not pair:
             continue
         with store.db() as db:
+            # The next prompt can arrive before the previous worker's usage.
+            # Its scoped unit retains the original turn and session until expiry.
             owner = db.execute(
-                """SELECT 1 FROM runs r JOIN pair_sessions s
-                  ON s.turn=json_extract(r.data,'$.opportunity')
+                """SELECT 1 FROM runs r JOIN units u
+                  ON u.id=r.id AND u.turn=json_extract(r.data,'$.opportunity')
+                  JOIN pair_sessions s ON s.session=u.session
                   WHERE r.id=? AND s.session=? AND json_extract(r.data,'$.client')=?
                   AND json_extract(r.data,'$.cli_pair') AND json_extract(r.data,'$.a.status')='ok'
                   AND json_extract(r.data,'$.a.usage_source') IS NULL""",

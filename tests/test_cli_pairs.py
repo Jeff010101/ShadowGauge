@@ -1263,6 +1263,15 @@ class CliPairsTest(unittest.TestCase):
         self.assertTrue(result["model_incomplete"])
         self.assertNotIn("model", result)
 
+    def test_usage_rejects_ambiguous_worker_receipts(self):
+        from shadowgauge.native_usage import _receipt
+
+        rid = "a" * 24
+        self.assertEqual(_receipt(rid), rid)
+        self.assertEqual(_receipt(f"Ref {rid}\nsubmitted {rid}."), rid)
+        for value in (None, 12, "a" * 32, rid + "0", "z" + rid, rid + " / " + "b" * 24):
+            self.assertIsNone(_receipt(value))
+
     def test_codex_stop_collects_async_worker_usage_once(self):
         self.cfg.update(client="codex")
         rid, _ = self._begin()
@@ -1275,7 +1284,8 @@ class CliPairsTest(unittest.TestCase):
         def rows(*items):
             return "\n".join(json.dumps({"type": k, "payload": p}) for k, p in items) + "\n"
 
-        note = json.dumps({"agent_path": agent, "status": {"completed": rid}})
+        reply = f"Submitted edits for {rid}. A short summary follows."
+        note = json.dumps({"agent_path": agent, "status": {"completed": reply}})
         parent = sessions / f"rollout-2025-01-01T00-00-00-{sid}.jsonl"
         parent.write_text(
             rows(
@@ -1325,19 +1335,28 @@ class CliPairsTest(unittest.TestCase):
                 ),
                 (
                     "event_msg",
-                    {"type": "task_complete", "turn_id": "w1", "last_agent_message": rid},
+                    {"type": "task_complete", "turn_id": "w1", "last_agent_message": reply},
                 ),
             )
         )
         with mock.patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(self.root.parent)}):
             self._hook("Stop", turn_id="old", transcript_path=str(parent))
             self.assertNotIn("usage_source", self._row(rid)["a"])
+            with self.engine.store.db() as db:
+                db.execute("UPDATE pair_sessions SET turn='next'")
+                db.execute("INSERT INTO nudges VALUES('next',?,'eligible',0)", (time.time(),))
+                db.execute("UPDATE units SET session='other' WHERE id=?", (rid,))
+            self._hook("Stop", turn_id="current", transcript_path=str(parent))
+            self.assertNotIn("usage_source", self._row(rid)["a"])
+            with self.engine.store.db() as db:
+                db.execute("UPDATE units SET session=? WHERE id=?", (digest(sid), rid))
             for _ in range(2):
                 self._hook("Stop", turn_id="current", transcript_path=str(parent))
         arm = self._row(rid)["a"]
         self.assertEqual((arm["usage_source"], arm["usage_calls"]), ("codex_turn", 1))
         self.assertEqual((arm["input"], arm["output"], arm["cache_read"]), (120, 30, 40))
         self.assertEqual(arm["host_total_tokens"], 150)
+        self.assertNotIn("short summary", json.dumps(self._row(rid)))
         self.assertNotIn(agent, json.dumps(self._row(rid)))
         self.assertNotIn(str(sessions), json.dumps(self._row(rid)))
 

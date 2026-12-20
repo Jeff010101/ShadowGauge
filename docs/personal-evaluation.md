@@ -152,7 +152,7 @@ Model and token fields depend on the host. A model name reported by a client may
 
 ### Native worker usage
 
-For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
+For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. A summary can accompany the ID. Multiple distinct IDs leave the usage unattributed. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
 
 | Source | How to interpret the counts |
 | --- | --- |
