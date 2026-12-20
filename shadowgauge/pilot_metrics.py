@@ -72,13 +72,56 @@ def session_values(row):
     return values
 
 
+def _valid_block_id(value):
+    return type(value) is int and value > 0
+
+
+def _summarize_blocks(by_id):
+    """Count complete/incomplete blocks and sign of Native minus mean Hybrid."""
+    out = {"complete": 0, "incomplete": 0}
+    for metric in ("combined_tokens", "parent_tokens"):
+        out[metric] = {"measured": 0, "positive": 0, "zero": 0, "negative": 0}
+    for members in by_id.values():
+        sizes = [r.get("block_size") for r in members]
+        size = sizes[0]
+        natives = [r for r in members if r.get("arm") == "native"]
+        hybrids = [r for r in members if r.get("arm") == "hybrid"]
+        ok = (
+            type(size) is int
+            and size in (2, 4)
+            and all(type(s) is int and s == size for s in sizes)
+            and len(natives) == 1
+            and len(hybrids) == size - 1
+        )
+        if not ok:
+            out["incomplete"] += 1
+            continue
+        out["complete"] += 1
+        native = session_values(natives[0])
+        hybrid = [session_values(r) for r in hybrids]
+        for metric in ("combined_tokens", "parent_tokens"):
+            n = native[metric]
+            h = [v[metric] for v in hybrid]
+            if n is None or any(x is None for x in h):
+                continue
+            # n - sum(h)/len(h) compared to zero, without float rounding.
+            delta = n * len(h) - sum(h)
+            counts = out[metric]
+            counts["measured"] += 1
+            counts["positive" if delta > 0 else "negative" if delta < 0 else "zero"] += 1
+    return out
+
+
 def comparisons(rows):
     """Native minus Hybrid. Don't estimate a difference from a subset of either arm."""
     groups = defaultdict(lambda: {"native": [], "hybrid": []})
+    block_groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
         if row.get("mode") == "compare" and row.get("arm") in ("native", "hybrid"):
             policy = row.get("assigned_policy") or row.get("policy") or "unknown"
             groups[policy][row["arm"]].append(row)
+            if policy != "unknown" and _valid_block_id(row.get("block")):
+                block_groups[policy][row["block"]].append(row)
     result = []
     fields = tuple(METRICS) + tuple(
         f"{scope}_{part}"
@@ -121,5 +164,6 @@ def comparisons(rows):
             item["difference"][key] = (
                 a - b if a is not None and b is not None and policy != "unknown" else None
             )
+        item["blocks"] = _summarize_blocks(block_groups.get(policy, {}))
         result.append(item)
     return result

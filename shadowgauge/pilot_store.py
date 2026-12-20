@@ -284,17 +284,29 @@ def record(folder, ref, stats, changes):
 
 def rows(folder, since=0):
     with ledger(folder) as db:
-        sessions = {
-            r["session"]: dict(r)
-            for r in db.execute(
-                """SELECT session,started,mode,arm,
-            policy,category,status,quality,hook_ms,requested FROM sessions WHERE started>=?""",
-                (since,),
-            )
-        }
-        for trace in db.execute("SELECT data FROM traces WHERE started>=?", (since,)):
+        # Replay assign() in insertion order across the append-only ledger.
+        # Filtering first would regroup unrelated sessions at a window boundary.
+        sessions, counts = {}, {}
+        for record in db.execute(
+            """SELECT session,started,mode,arm,policy,category,status,quality,hook_ms,requested
+            FROM sessions ORDER BY rowid"""
+        ):
+            row = dict(record)
+            version = row["policy"]
+            if row["mode"] == "compare" and row["arm"] in ("native", "hybrid") and version:
+                size = 4 if "h75" in version.split("-")[1:-1] else 2
+                seen = counts.get(version, 0)
+                counts[version] = seen + 1
+                row.update(block=seen // size + 1, block_size=size)
+            if row["started"] >= since:
+                sessions[row["session"]] = row
+        for trace in db.execute(
+            """SELECT t.data FROM traces t LEFT JOIN sessions s USING(session)
+            WHERE coalesce(s.started,t.started)>=?""",
+            (since,),
+        ):
             item = json.loads(trace[0])
-            row = sessions.setdefault(
+            row = sessions.get(
                 item["session"],
                 {
                     "mode": "unknown",
@@ -305,7 +317,7 @@ def rows(folder, since=0):
                     "quality": "unknown",
                 },
             )
-            row.update(item)
+            sessions[item["session"]] = item | row
         for check in db.execute("SELECT * FROM checks"):
             if check["session"] in sessions:
                 sessions[check["session"]][check["source"]] = check["result"]

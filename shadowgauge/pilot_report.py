@@ -232,7 +232,7 @@ def _group(rows, with_category):
     for row in rows:
         key = [
             str(row.get("mode") or "unknown"),
-            str(row.get("policy") or "-"),
+            str(row.get("assigned_policy") or row.get("policy") or "-"),
             _arm(row),
         ]
         if with_category:
@@ -457,6 +457,35 @@ def _comparison_table(cohorts):
                 ],
             )
         )
+        blocks = cohort["blocks"]
+        if blocks["complete"] or blocks["incomplete"]:
+            parts.append(
+                f"<p>This window contains {blocks['complete']} complete and "
+                f"{blocks['incomplete']} incomplete randomized blocks. Each complete block compares one Native session "
+                "with the mean of its Hybrid sessions. Counts below require every measurement "
+                "in a block. Different tasks can vary in difficulty.</p>"
+            )
+            parts.append(
+                _table(
+                    [
+                        "Tokens per session",
+                        "Measured blocks",
+                        "Hybrid lower",
+                        "Equal",
+                        "Hybrid higher",
+                    ],
+                    [
+                        [
+                            METRICS[key],
+                            blocks[key]["measured"],
+                            blocks[key]["positive"],
+                            blocks[key]["zero"],
+                            blocks[key]["negative"],
+                        ]
+                        for key in ("parent_tokens", "combined_tokens")
+                    ],
+                )
+            )
         records = []
         for key, label in METRICS.items():
             values = [label]

@@ -179,5 +179,133 @@ class PilotMetricsTest(unittest.TestCase):
         self.assertEqual(item["difference"][key], 0)
 
 
+def _brow(arm, block, size, combined, parent, policy="p"):
+    return {
+        "mode": "compare",
+        "arm": arm,
+        "policy": policy,
+        "block": block,
+        "block_size": size,
+        "copilot_usage": {"inputTokens": combined, "outputTokens": 0},
+        "parent_usage": {"inputTokens": parent, "outputTokens": 0},
+        "calls": [],
+    }
+
+
+class PilotBlocksEvidenceTest(unittest.TestCase):
+    def blocks(self, rows, policy="p"):
+        return next(i for i in comparisons(rows) if i["policy"] == policy)["blocks"]
+
+    def test_pair_and_quad_complete_with_signs(self):
+        rows = [
+            _brow("native", 1, 2, 100, 50),
+            _brow("hybrid", 1, 2, 60, 60),
+            _brow("native", 2, 4, 100, 10),
+            _brow("hybrid", 2, 4, 100, 10),
+            _brow("hybrid", 2, 4, 90, 10),
+            _brow("hybrid", 2, 4, 110, 10),
+            _brow("native", 3, 2, 10, 5),
+            _brow("hybrid", 3, 2, 20, 5),
+        ]
+        b = self.blocks(rows)
+        self.assertEqual((b["complete"], b["incomplete"]), (3, 0))
+        self.assertEqual(
+            b["combined_tokens"], {"measured": 3, "positive": 1, "zero": 1, "negative": 1}
+        )
+        self.assertEqual(
+            b["parent_tokens"], {"measured": 3, "positive": 0, "zero": 2, "negative": 1}
+        )
+
+    def test_incomplete_blocks(self):
+        rows = [
+            _brow("native", 1, 2, 1, 1),  # missing hybrid
+            _brow("native", 2, 4, 1, 1),  # wrong counts: 1 native + 2 hybrid
+            _brow("hybrid", 2, 4, 1, 1),
+            _brow("hybrid", 2, 4, 1, 1),
+            _brow("native", 3, 2, 1, 1),  # inconsistent size
+            _brow("hybrid", 3, 4, 1, 1),
+            _brow("native", 4, 3, 1, 1),  # invalid size
+            _brow("hybrid", 4, 3, 1, 1),
+            _brow("hybrid", 4, 3, 1, 1),
+            _brow("native", 5, None, 1, 1),  # missing size
+            _brow("hybrid", 5, None, 1, 1),
+            _brow("native", 6, True, 1, 1),  # bool size
+            _brow("native", 7, 2, 1, 1),  # two natives, no hybrid
+            _brow("native", 7, 2, 1, 1),
+        ]
+        b = self.blocks(rows)
+        self.assertEqual((b["complete"], b["incomplete"]), (0, 7))
+        for metric in ("combined_tokens", "parent_tokens"):
+            self.assertEqual(b[metric], {"measured": 0, "positive": 0, "zero": 0, "negative": 0})
+
+    def test_missing_block_ids_fabricate_nothing(self):
+        zero = {"measured": 0, "positive": 0, "zero": 0, "negative": 0}
+        ids = [None, True, 0, -1, "1", 1.0]
+        rows = []
+        for i, bid in enumerate(ids):
+            rows.append(_brow("native", bid, 2, 10, 10))
+            rows.append(_brow("hybrid", bid, 2, 5, 5))
+        rows.append({"mode": "compare", "arm": "native", "policy": "p"})
+        b = self.blocks(rows)
+        self.assertEqual((b["complete"], b["incomplete"]), (0, 0))
+        self.assertEqual(b["combined_tokens"], zero)
+        self.assertEqual(b["parent_tokens"], zero)
+        (item,) = comparisons(rows)
+        self.assertEqual(item["native"]["sessions"], 7)
+        self.assertEqual(item["hybrid"]["sessions"], 6)
+
+    def test_missing_metric_leaves_only_that_metric_unmeasured(self):
+        rows = [
+            _brow("native", 1, 2, 100, 50),
+            _brow("hybrid", 1, 2, 60, None),
+            _brow("native", 2, 2, 100, 50),
+            _brow("hybrid", 2, 2, 60, 40),
+        ]
+        b = self.blocks(rows)
+        self.assertEqual((b["complete"], b["incomplete"]), (2, 0))
+        self.assertEqual(
+            b["combined_tokens"], {"measured": 2, "positive": 2, "zero": 0, "negative": 0}
+        )
+        self.assertEqual(
+            b["parent_tokens"], {"measured": 1, "positive": 1, "zero": 0, "negative": 0}
+        )
+        rows[0]["parent_usage"] = {"inputTokens": None, "outputTokens": 0}
+        b = self.blocks(rows)
+        self.assertEqual(b["parent_tokens"]["measured"], 1)
+        self.assertEqual(b["combined_tokens"]["measured"], 2)
+
+    def test_separate_policies_have_own_blocks(self):
+        rows = [
+            _brow("native", 1, 2, 10, 10, policy="a"),
+            _brow("hybrid", 1, 2, 5, 5, policy="a"),
+            _brow("native", 1, 2, 5, 5, policy="b"),
+            _brow("native", 2, 2, 5, 5, policy="b"),
+        ]
+        a, b = self.blocks(rows, "a"), self.blocks(rows, "b")
+        self.assertEqual((a["complete"], a["incomplete"]), (1, 0))
+        self.assertEqual((b["complete"], b["incomplete"]), (0, 2))
+        self.assertEqual(a["combined_tokens"]["positive"], 1)
+        self.assertEqual(b["combined_tokens"]["measured"], 0)
+
+    def test_existing_means_and_differences_unchanged(self):
+        rows = [
+            _brow("native", 1, 2, 100, 50),
+            _brow("hybrid", 1, 2, 60, 40),
+            _brow("native", 2, 2, 80, 30),
+        ]
+        plain = [{k: v for k, v in r.items() if k not in ("block", "block_size")} for r in rows]
+        (with_blocks,) = comparisons(rows)
+        (without,) = comparisons(plain)
+        for key in ("native", "hybrid", "difference"):
+            self.assertEqual(with_blocks[key], without[key])
+        self.assertEqual(with_blocks["native"]["sessions"], 2)
+        self.assertEqual(with_blocks["native"]["mean"]["combined_tokens"], 90)
+        self.assertEqual(with_blocks["difference"]["combined_tokens"], 30)
+        self.assertEqual(without["blocks"]["complete"], 0)
+        self.assertEqual(
+            (with_blocks["blocks"]["complete"], with_blocks["blocks"]["incomplete"]), (1, 1)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

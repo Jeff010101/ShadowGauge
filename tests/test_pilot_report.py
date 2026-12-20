@@ -163,6 +163,29 @@ class PilotReportTest(unittest.TestCase):
         self.assertIn("p&lt;1&gt;", html)
         self.assertEqual(data["comparisons"][0]["native"]["independent"]["unknown"], 2)
 
+    def test_windowed_block_summary_uses_original_assignment(self):
+        usage = {"inputTokens": 10, "outputTokens": 2}
+        base = {
+            "mode": "compare",
+            "policy": "p",
+            "block_size": 2,
+            "block": 1,
+            "parent_usage": usage,
+            "copilot_usage": usage,
+        }
+        rows = [
+            dict(base, arm="native"),
+            dict(base, arm="hybrid", policy="mixed-p", assigned_policy="p"),
+            dict(base, arm="native", block=2),
+        ]
+        html, data = build(rows)
+        self.assertIn("1 complete and 1 incomplete randomized blocks", html)
+        self.assertIn("Hybrid lower", html)
+        item = data["comparisons"][0]
+        self.assertEqual(item["blocks"]["combined_tokens"]["zero"], 1)
+        self.assertEqual(item["hybrid"]["changed_policy"], 1)
+        self.assertEqual({r["policy"] for r in data["aggregates"]["by_arm"]}, {"p"})
+
     def test_independent_check_breakdown_empty_arm(self):
         rows = [{"mode": "compare", "policy": "p", "arm": "hybrid", "session": "1"}]
         html, _ = build(rows)
