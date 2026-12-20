@@ -36,6 +36,7 @@ class StepTests(unittest.TestCase):
         self.assertIsNone(self.run_step({"action": "search", "query": "x"}))
         self.assertIn("overlay", self.state)
         self.assertEqual([h["action"] for h in self.state["history"]], ["read", "search"])
+        self.assertEqual(self.state["history"][-1]["query"], "x")
 
     def test_test_action_uses_overlay_and_returns_feedback(self):
         files = {"a.py": "x = 3\n", "test_a.py": "import unittest\n"}

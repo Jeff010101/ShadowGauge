@@ -4,13 +4,40 @@ import re
 from collections import Counter
 
 WORKER_POLICY = "catalog_dispatch"
+ALIGNMENT_ISSUES = (
+    "missing_criteria",
+    "private_hints",
+    "different_sources",
+    "different_tools",
+    "other",
+)
+
+
+# Only these labels can cross the boundary into reports and offline counts.
+INPUT_GAPS = (
+    *ALIGNMENT_ISSUES,
+    "parent_different",
+    "parent_unknown",
+    "native_extra",
+    "native_unknown",
+    "observed_tools",
+    "partial_brief",
+    "partial_review",
+)
+
+
+def delivery_gaps(row):
+    return [
+        "partial_brief" if view == "worker" else "partial_review"
+        for view, (served, total) in row.get("pages", {}).items()
+        if served < total
+    ]
 
 
 def incomplete_delivery(row):
-    for view, (served, total) in row.get("pages", {}).items():
-        if served < total:
-            return "partial_brief" if view == "worker" else "partial_review"
-    return ""
+    """Scoring keeps its original first exclusion reason."""
+    gaps = delivery_gaps(row)
+    return gaps[0] if gaps else ""
 
 
 def exclusion(row):

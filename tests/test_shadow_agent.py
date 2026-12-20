@@ -87,6 +87,17 @@ class ShadowAgentTests(unittest.TestCase):
         self.assertNotIn("request_id", info)
         self.assertNotIn("request_time", info)
 
+    def test_replacements_check_the_expanded_python_assignment(self):
+        target = "token"
+        old = f"{target} = api_key(s)"
+        base = {"a.py": f"def run():\n    {old}\n"}
+        change = {"old": old, "new": f"{target} = value.strip()"}
+        action = {"action": "finish", "files": {"a.py": [change]}}
+        self.assertIn("value.strip()", sa.step(base, {}, action)["files"]["a.py"])
+        change["new"] = f"{target} = 'fixture-value'"
+        with self.assertRaisesRegex(ValueError, "invalid proposal"):
+            sa.step(base, {}, action)
+
     def test_replacements_become_complete_files_for_both_workers(self):
         request = {
             "action": "finish",

@@ -119,7 +119,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
 | `shadow.launch_gaps` | Delegations without a comparison so far, including missed siblings in partially covered requests. An untracked dispatch has no known cause. |
 | `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
-| `shadow.hook_skips` | Skipped edits or delegations by reason. Repeated edits are separate events. |
+| `shadow.hook_skips` | Skipped preparations, edits and delegations by reason. Retries count as separate events. |
 | `last_request.active_named_sg_workers` | Active native workers named `sg-developer` or `shadowgauge`. |
 | `last_request.sg_hook_timeouts` | Copilot hook timeouts attributed to ShadowGauge, grouped by hook. Check for missing evidence before interpreting a result. |
 | `shadow.handoff.audits` | Background opinions on live reviews, model overlap and agreement. |
@@ -136,7 +136,7 @@ The report command prints a local HTML path. Open **API compatibility and execut
 
 For a failed or interrupted attempt, check `observed_tokens` and `token_source` in `reliability.csv`. A blank means usage is unknown. A reported zero is a measurement. Keep these counts separate from matched comparisons.
 
-If no comparison started, check `shadow.requests.unmeasured_with_skips` in `status`. Its companion `skips_by_request` counts each affected request once per reason. Reasons can overlap.
+A `prepare_sensitive_source` event means the source check stopped a comparison before sending anything to the candidate. It has no effect on quality scores. If no comparison started, check `shadow.requests.unmeasured_with_skips` in `status`. Its companion `skips_by_request` counts each affected request once per reason. Reasons can overlap.
 
 To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. The `file_matches` field reproduces the live file counts. It is `null` when no eligible row has a complete breakdown, including older exports. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 
@@ -163,6 +163,8 @@ Use the same endpoint and scope. Replace `vscode` with the client ID and replace
 Start a new session after installation. For remote development, install where the agent runs and verify access to the candidate from that environment.
 
 For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. The native worker returns an ID. The first `sg_review` shows all proposals available at that instant, without waiting. Reopening the review keeps the same proposals and labels. Later responses are for background evaluation only. Generated artifacts retain the paired rendering and inspection workflow.
+
+When a CLI review is excluded, look at `Input gaps` in `shadow.csv`. Alignment covers the requirements and working context of that subtask. A difference between solutions is a quality question. See [CLI evidence](personal-evaluation.md#cli-evidence) for the labels.
 
 The CLI tools split large briefs and reviews into pages automatically. Reading more pages does not launch another API worker. Missing pages exclude the pair from matched comparisons.
 

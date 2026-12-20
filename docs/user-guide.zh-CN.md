@@ -50,6 +50,8 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 
 Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对 ID。主模型第一次调用 `sg_review` 时，如果两份方案都已就绪，就直接盲评。只有一份时立即继续，不等待另一路。再次查看时保持原来的方案和标签。之后到达的结果仅供后台评测。
 
+如果某次 CLI 评审没有计入同条件对比，请查看 `shadow.csv` 的 `Input gaps` 列。输入是否一致取决于该子任务的要求和工作上下文。两份方案写法不同，留给质量评审判断。各项含义见 [CLI 证据说明](personal-evaluation.md#cli-evidence)。
+
 两个 CLI 都会自动分页传递较长的任务材料和评审结果。取下一页不会再次启动 API 任务。缺页的样本会保留记录，但不计入同条件对比。
 
 要核对原生子代理用量，请查看导出 CSV 的 `A usage source` 列。ShadowGauge 在本地读取对应子代理的记录，只提取用量和模型信息，不复制对话内容。缺失的用量保留为未知，报告会区分哪一路缺少完整计数。若 `Native redispatched` 为 `True`，原生侧只计入最后一次执行的用量，报告会单独列出。已安装 Claude Code 集成的用户，请等当前任务结束，在原安装命令后加 `--replace --dry-run` 预览，再用 `--replace` 注册 `SubagentStop` 钩子并新开会话。
@@ -95,7 +97,7 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 查看失败或中断的尝试时，按 `reliability.csv` 的 `token_source` 区分用量来源。`observed_tokens` 留空表示用量未知，0 表示实际记录为零。这些用量与配对对比单独统计。
 
-对照没有启动时，可在 `status` 里查看 `shadow.requests.unmeasured_with_skips`，了解其中有多少个请求出现过跳过记录。`skips_by_request` 按原因分别统计请求数，同一个请求可能涉及多个原因。
+`shadow.hook_skips` 里的 `prepare_sensitive_source` 表示源码检查在发送给对照服务前拦下了这次尝试。重试按次记录，不计入 API 失败或质量评分。对照没有启动时，可在 `status` 里查看 `shadow.requests.unmeasured_with_skips`，了解其中有多少个请求出现过跳过记录。`skips_by_request` 按原因分别统计请求数，同一个请求可能涉及多个原因。
 
 运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。`file_matches` 复算报告中的逐文件匹配数。如果没有符合条件且统计完整的记录，或旧版导出缺少这些列，结果为 `null`。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
 

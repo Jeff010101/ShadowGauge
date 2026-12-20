@@ -175,12 +175,23 @@ class Codex(UsageCase):
         for records in (
             [],
             [tok(1, 1, total=1)],
+            [tok(1, 1, total=1), tok(2, 2, delta={"input_tokens": 1, "output_tokens": 1})],
+            [tok(1, 0, total=True), tok(2, 1, delta={"input_tokens": 1, "output_tokens": 1})],
             [tok(1, 1), START, tok(2, 3)],
             [tok(1, 1, thread="foreign")],
             [tok(2, 2), tok(2, 2)],
             [CALL, tok(3, 4), END],
         ):
             self.assertIsNone(failed(*records))
+
+        first = tok(1, 1)
+        del first["payload"]["turn_token_usage"]["total_tokens"]
+        self.assertEqual(
+            failed(first, tok(2, 2, delta={"input_tokens": 1, "output_tokens": 1}))[
+                "observed_tokens"
+            ],
+            4,
+        )
 
     def test_final_record_of_turn_only(self):
         r = self.run_(
@@ -215,6 +226,13 @@ class Codex(UsageCase):
         )
         self.assertIsNone(self.run_(START, page, tok(10, 5), END))
         self.assertEqual(self.run_(START, page, CALL, tok(10, 5), END)["input"], 10)
+
+        def failed(*items):
+            usage = [tok(5, 2), tok(8, 4, delta={"input_tokens": 3, "output_tokens": 2})]
+            return nu._codex(self.write([head(), START, *items, *usage]), SID, AG, None)
+
+        self.assertEqual(failed(page), {"observed_tokens": 12, "token_source": "codex_turn"})
+        self.assertIsNone(failed(page, CALL))
 
     def test_successful_execution_before_submission_is_extra_context(self):
         def shell(code):

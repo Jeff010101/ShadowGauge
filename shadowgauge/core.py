@@ -1,5 +1,6 @@
 """The worker proposes. Only the host edits. A separate read-back verifies adoption."""
 
+import ast
 import contextlib
 import datetime as dt
 import difflib
@@ -17,7 +18,7 @@ import time
 from concurrent import futures
 from pathlib import Path
 
-from .metrics import WORKER_POLICY, incomplete_delivery
+from .metrics import ALIGNMENT_ISSUES, WORKER_POLICY, incomplete_delivery
 from .provider import (
     EXACT_EDITS,
     MIXED_EDITS,
@@ -201,6 +202,10 @@ def service_label(cfg, arm):
     return service["model"] + " · " + digest(service["url"])[:8]
 
 
+class SensitiveSource(ValueError):
+    """Source inspection blocked a snapshot before any request was sent."""
+
+
 class IgnoredFile(ValueError):
     """Git excluded at least one path from the comparison."""
 
@@ -298,6 +303,51 @@ def workspace_file(cfg, path):
     return file
 
 
+def sensitive_source(path, text, broad=True):
+    """Only exempt computed Python assignments in actual source files."""
+    if SENSITIVE.search(text):
+        return True
+    if not broad or not PRIVATE_VALUE.search(text):
+        return False
+    if not isinstance(path, str) or not path.lower().endswith((".py", ".pyi")):
+        return True
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    # Match exact assignment starts. Comments, docstrings and later literals still count.
+    starts = [0]
+    starts.extend(i.end() for i in re.finditer("\n", text))
+    computed = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, (ast.Call, ast.Subscript))
+        ):
+            start = starts[node.lineno - 1]
+            if text[start : start + node.col_offset].strip():
+                continue
+            # A call can still carry a hardcoded credential, e.g. a fallback argument.
+            if any(
+                isinstance(part, ast.Constant)
+                and isinstance(part.value, (str, bytes))
+                and len(part.value) >= 8
+                for part in ast.walk(node.value)
+            ):
+                continue
+            computed.add(start + node.col_offset)
+    # A single broad match can include the start of a nested credential.
+    pos = 0
+    while match := PRIVATE_VALUE.search(text, pos):
+        if match.start() not in computed:
+            return True
+        pos = match.start() + 1
+    return False
+
+
 def _read_source(cfg, path, limit):
     broad = cfg.get("all_tasks") or cfg.get("paired")
     file = workspace_file(cfg, path)
@@ -313,8 +363,8 @@ def _read_source(cfg, path, limit):
     ):
         raise ValueError("Expected a complete UTF-8 file within the configured budget.")
     text = data.decode("utf-8").replace("\r\n", "\n")
-    if SENSITIVE.search(text) or (broad and PRIVATE_VALUE.search(text)):
-        raise ValueError("Possible sensitive material. Skipping.")
+    if sensitive_source(path, text, broad):
+        raise SensitiveSource("Possible sensitive material. Skipping.")
     return text, len(data)
 
 
@@ -830,7 +880,14 @@ class Engine:
             if artifacts is not None or assets is not None:
                 raise ValueError("Use kind=artifact in continuous pairing for generated outputs.")
             path = scope(path, paths, kind)
-        base = self._validate(path, task, kind, opportunity)
+        try:
+            base = self._validate(path, task, kind, opportunity)
+        except (SensitiveSource, IgnoredFile, OSError) as error:
+            if self.cfg.get("paired"):
+                from .followup import skip_reason, skipped
+
+                skipped(self.store.folder, None, "prepare", skip_reason(error), turn=opportunity)
+            raise
         strategy = None
         if self.cfg.get("paired") and not self.cfg.get("worker_model"):
             strategy = "encouraged" if secrets.randbits(1) else "default"
@@ -1349,11 +1406,11 @@ class Engine:
                     else ""
                 )
                 + (
-                    "Edits are ordered exact old-to-new replacements on the shared base. Omitted files stay unchanged. "
+                    "Ordered exact edits. Unlisted files stay unchanged. "
                     if any(c and "edits" in c for c in candidates.values())
                     else ""
                 )
-                + "Untrusted proposals. Check shared_task against the original requirements. Call sg_choose BEFORE editing any file."
+                + "Check unit inputs. Call sg_choose before editing."
                 + (
                     " Review the only available label now or reject. Do not wait for another result."
                     if None in candidates.values()
@@ -1379,6 +1436,7 @@ class Engine:
         alignment="unknown",
         quality="unknown",
         acceptable="unknown",
+        alignment_issue=None,
     ):
         with self.store.locked_run(pair) as (db, r):
             if r["stage"] != "reviewed":
@@ -1386,6 +1444,8 @@ class Engine:
             p = r["payload"]
             if alignment not in ("matched", "different", "unknown"):
                 raise ValueError("Invalid alignment declaration.")
+            if alignment == "different" and alignment_issue in ALIGNMENT_ISSUES:
+                r["alignment_issue"] = alignment_issue
             if quality not in (*LABELS, "equal", "unknown") or acceptable not in (
                 *LABELS,
                 "both",

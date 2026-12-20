@@ -351,6 +351,15 @@ class HostEvidence(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps([host, rows, html]))
         self.assertNotIn("os error", (self.home / "reliability.csv").read_text("utf-8-sig"))
 
+        # If the host later gives up, count the terminal retry report just once.
+        self.add(9, "session.error", message=ERROR, statusCode=502)
+        final = collect_host(self.store, self.root, 0)
+        self.assertEqual(collect_host(self.store, self.root, 0), final)
+        latest = summarize(executions([], [], final))["host_parent"]
+        self.assertEqual(latest["recoverable"], 1)
+        self.assertEqual(latest["failures"], after["host_parent"]["failures"] + 1)
+        self.assertEqual(latest["retries"], 5)
+
     def test_import_once_even_when_paired_and_logs_rotate(self):
         self.assertEqual(collect_host(self.store, self.home, 0), {})
         host = collect_host(self.store, self.root, 0)

@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 
-from .core import PRIVATE_VALUE, SENSITIVE, digest, snapshot, workspace_file
+from .core import digest, sensitive_source, snapshot, workspace_file
 from .provider import AnchorError, _json_error, _ProposalError, expand, timed_request
 
 SYSTEM = (
@@ -44,11 +44,11 @@ def names(task, root):
     return out
 
 
-def safe(value):
+def safe(value, path=None):
     if isinstance(value, str):
-        return not (SENSITIVE.search(value) or PRIVATE_VALUE.search(value) or "\0" in value)
+        return "\0" not in value and not sensitive_source(path, value)
     if isinstance(value, dict):
-        return all(safe(k) and safe(v) for k, v in value.items())
+        return all(safe(k) and safe(v, k) for k, v in value.items())
     if isinstance(value, list):
         return all(safe(v) for v in value)
     return True
@@ -427,6 +427,8 @@ def brief(task, base, state):
             "This replaces code fences and edit blocks requested as a delivery format. "
             "Virtual tests use in-memory Python unittest with no project filesystem, writable "
             "temp directory or installed project dependencies. Leave integration runs to the parent. "
+            "Reuse earlier results. Do not repeat an unchanged action. After a passing test, "
+            "finish with the tested changes unless more work is required. "
             "For analysis or a report only, use "
             '{"action":"finish","files":{},"answer":"..."}. '
             "Return one JSON action with escaped newlines and quotes. No text outside the object."
@@ -460,10 +462,14 @@ def _action_key(action, overlay):
 
 def step(base, state, action, *, task="", feedback=False):
     """Single transition for both workers. Never consult the live checkout."""
-    if not isinstance(action, dict) or not safe(action):
+    label = action.get("action") if isinstance(action, dict) else None
+    # Validate file contents after expansion. Fragments alone are not Python modules.
+    fields = action
+    if label in ("test", "finish") and isinstance(action.get("files"), dict):
+        fields = {**action, "files": list(action["files"])}
+    if not isinstance(action, dict) or not safe(fields):
         raise ValueError("invalid action")
     seen = state.setdefault("seen", [])
-    label = action.get("action")
     overlay = state.setdefault("overlay", {})
     # The same tool request can have a different answer after a virtual edit.
     key = _action_key(action, overlay)
@@ -543,5 +549,8 @@ def step(base, state, action, *, task="", feedback=False):
     else:
         raise ValueError("unknown action")
     seen.append(key)
-    state.setdefault("history", []).append({"action": label, "result": result})
+    entry = {"action": label, "result": result}
+    if label == "search":
+        entry["query"] = action["query"]
+    state.setdefault("history", []).append(entry)
     return None

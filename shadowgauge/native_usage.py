@@ -178,9 +178,16 @@ def _codex(path, sid, agent, pair):
                 outputs += delta["output_tokens"]
                 calls += 1
                 usage = data.get("turn_token_usage")
-                if not _counts(usage, "input_tokens", "output_tokens") or (inputs, outputs) != (
-                    usage["input_tokens"],
-                    usage["output_tokens"],
+                if (
+                    not _counts(usage, "input_tokens", "output_tokens")
+                    or (inputs, outputs) != (usage["input_tokens"], usage["output_tokens"])
+                    or (
+                        "total_tokens" in usage
+                        and (
+                            not _counts(usage, "total_tokens")
+                            or usage["total_tokens"] != inputs + outputs
+                        )
+                    )
                 ):
                     invalid_usage = True
             elif (

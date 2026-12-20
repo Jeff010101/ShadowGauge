@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from .checkouts import Checkouts, OutsideCheckout, location
-from .core import IgnoredFile, digest, snapshot
+from .core import IgnoredFile, SensitiveSource, digest, snapshot
 from .tool_info import arguments, exit_code, validation
 
 
@@ -16,6 +16,8 @@ def skip_reason(error):
         return "launch_failed"
     if isinstance(error, OutsideCheckout):
         return "outside_checkout"
+    if isinstance(error, SensitiveSource):
+        return "sensitive_source"
     if isinstance(error, IgnoredFile):
         return "git_ignored"
     if isinstance(error, FileNotFoundError):
@@ -23,8 +25,8 @@ def skip_reason(error):
     return "unavailable_or_out_of_scope"
 
 
-def skipped(folder, session, source, reason):
-    """Count skipped hook events without creating a comparison or keeping a path."""
+def skipped(folder, session, source, reason, *, turn=None):
+    """Count skipped hook or preparation events without creating a comparison or keeping a path."""
     import sqlite3
     from contextlib import closing
 
@@ -37,9 +39,9 @@ def skipped(folder, session, source, reason):
                 turn TEXT, source TEXT, reason TEXT, count INTEGER, PRIMARY KEY(turn,source,reason))""")
             db.execute(
                 """INSERT INTO hook_skips SELECT turn,?,?,1 FROM pair_sessions
-                WHERE session=? AND turn IS NOT NULL
+                WHERE (session=? OR turn=?) AND turn IS NOT NULL
                 ON CONFLICT(turn,source,reason) DO UPDATE SET count=count+1""",
-                (source, reason, session),
+                (source, reason, session, turn),
             )
     except sqlite3.Error:
         pass

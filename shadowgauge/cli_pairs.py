@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import handoff, shadow
 from .core import Store, _replacements, digest, scrub, shared_brief
 from .integrations import load
-from .metrics import incomplete_delivery
+from .metrics import ALIGNMENT_ISSUES, INPUT_GAPS, delivery_gaps
 from .provider import expand, timed_request
 
 
@@ -268,11 +268,28 @@ def end_turn(store, cfg, session, turn, units):
                     del row["payload"]
 
 
+def _input_gaps(row, delivery):
+    """Preserve independent evidence, including disagreements with self-reports."""
+    gaps = sorted(delivery)
+    if row.get("alignment") == "different":
+        issue = row.get("alignment_issue")
+        gaps.append(issue if issue in ALIGNMENT_ISSUES else "parent_different")
+    elif row.get("alignment") != "matched":
+        gaps.append("parent_unknown")
+    native = row.get("a") or {}
+    if native.get("extra_sources"):
+        gaps.append("observed_tools")
+    context = native.get("reported_context", native.get("context"))
+    if context != "shared_only":
+        gaps.append("native_extra" if context == "extra" else "native_unknown")
+    return [g for g in dict.fromkeys(gaps) if g in INPUT_GAPS]
+
+
 def observation(r):
     """Project a content-free MCP record onto the common handoff reporting fields."""
-    gap = incomplete_delivery(r)
+    gaps = delivery_gaps(r)
     aligned = (
-        not gap
+        not gaps
         and r.get("alignment") == "matched"
         and r.get("a", {}).get("context") == "shared_only"
     )
@@ -294,6 +311,8 @@ def observation(r):
         out.setdefault("reason", r["b"]["status"])
     # The shared report uses selected for file evidence. A vote alone has no readback.
     out.pop("selected", None)
+    if r.get("handoff") == "review" and r.get("decision"):
+        out["input_gaps"] = _input_gaps(r, gaps)
     if r["stage"] == "verified":
         out["selected"] = "same" if r.get("identical") else r.get("selected")
     elif r["stage"] == "unchanged":
@@ -303,8 +322,8 @@ def observation(r):
     if r.get("candidate_finished") and r.get("cutoff"):
         out["lead_ms"] = round(1000 * (r["cutoff"] - r["candidate_finished"]))
     out.update(r.get("evaluation", {}))
-    if gap and r.get("decision"):
-        out.setdefault("reason", gap)
+    if gaps and r.get("decision"):
+        out.setdefault("reason", gaps[0])
     # A worker can finish without the parent ever fetching a proposal.
     # Only the first review freezes delivery, including when B arrived in the gap.
     if r.get("handoff") and r.get("review_ts"):

@@ -6,11 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from shadowgauge.core import Engine
+from shadowgauge.core import Engine, snapshot
 from shadowgauge.demo import config, fixture
 from shadowgauge.integrations import install, uninstall
 from shadowgauge.protocol import handle, schema
 from shadowgauge.report import generate, measure
+from shadowgauge.shadow_agent import safe
 
 
 def call(engine, tool, **args):
@@ -204,6 +205,41 @@ class GroupFlow(unittest.TestCase):
         self.assertFalse(self.e.confirm(pair)["verified"])
         self.assertEqual(self.e.store.metrics()[0][0]["stage"], "unchanged")
         self.assertEqual(self.e.store.metrics()[0][0]["readback"], "match")
+
+    def test_project_mode_distinguishes_python_expressions_from_credentials(self):
+        cfg = dict(self.cfg, paired=True)
+        path = "app.py"
+        code = (
+            "def normalize(value):\n"
+            "    token = value.strip().casefold()\n"
+            "    token = token[len(prefix) :]\n"
+            "    token = re.sub(pattern, replacement, token)\n"
+            "    token = api_key(s)\n"
+        )
+        (self.ws / path).write_text(code)
+        self.assertEqual(snapshot(cfg, path), code)
+        self.assertTrue(safe({"files": {path: code}}))
+        self.assertFalse(safe({"answer": code}))
+        self.assertFalse(safe({"config.ini": code}))
+        for extra in (
+            "token = 'fixture-value'",
+            "token=unquoted_example",
+            "# token=unquoted_example",
+            '"""\ntoken = examplevalue()\n"""',
+            "access_token = 'fixture-value'",
+            "access_token = 'fixture-value'.strip()",
+            "token = load(access_token='fixture-value')",
+            "api_key = os.getenv('X', 'fixture-value')",
+            "password = decode_value(b'fixture-value')",
+            "a=1\rb=2\ntoken = f(x)\naccess_token = 'fixture-value'",
+            "# Bearer fictitious_example",
+            "token = api_key(s)  # password=unquoted_example",
+        ):
+            with self.subTest(extra=extra):
+                (self.ws / path).write_text(code + extra)
+                with self.assertRaisesRegex(ValueError, "sensitive"):
+                    snapshot(cfg, path)
+                self.assertFalse(safe({path: code + extra}))
 
     def test_single_sensitive_file_stops_entire_pair(self):
         (self.ws / "test_f.py").write_text("password = 'fixture-only'")

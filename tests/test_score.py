@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 
 from shadowgauge import shadow_review
+from shadowgauge.cli_pairs import observation
+from shadowgauge.metrics import incomplete_delivery
 from shadowgauge.report import shadow_section
 from shadowgauge.score import score_export
 
@@ -398,6 +400,56 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(h["ratings"]["all"]["reviews"], 2)
         self.assertEqual(h["adopted"], {"a": 0, "b": 1})
         self.assertEqual(h["unattributed"], 1)
+
+    def test_input_gaps_round_trip_without_changing_choices(self):
+        path, summary = self.export(
+            [
+                pair(1, input_gaps=["private_hints", "observed_tools"], parity=False),
+                pair(2, input_gaps=["private_hints"], parity=False),
+                pair(3, input_gaps=["partial_review"], handoff="native"),
+                pair(4, selected="b", verified=True),
+            ]
+        )
+        evidence = score_export(path)
+        self.assertEqual(evidence["input_gaps"], {"private_hints": 2, "observed_tools": 1})
+        self.assertEqual(evidence["input_gaps"], summary["handoff"]["input_gaps"])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        pos = rows[0].index("Input gaps")
+        rows[1][pos] += " arbitrary_text private_hints"
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(rows)
+        self.assertEqual(score_export(path), evidence)
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:pos] + r[pos + 1 :] for r in rows)
+        old = score_export(path)
+        self.assertIsNone(old["input_gaps"])
+        self.assertEqual(old["live"], evidence["live"])
+
+    def test_both_incomplete_views_survive_export_in_either_order(self):
+        rows = []
+        for idx, first in enumerate(("worker", "review")):
+            pages = dict.fromkeys([first, "worker", "review"], (1, 2))
+            row = pair(
+                idx,
+                kind="test",
+                stage="selected",
+                review_ts=1,
+                decision="a",
+                alignment="matched",
+                pages=pages,
+            )
+            row["a"]["context"] = "shared_only"
+            out = observation(row)
+            self.assertEqual(out["input_gaps"], ["partial_brief", "partial_review"])
+            self.assertEqual(incomplete_delivery(row), out["input_gaps"][idx])
+            self.assertEqual(out["reason"], incomplete_delivery(row))
+            self.assertFalse(out["parity"])
+            rows.append(out)
+        path, summary = self.export(rows)
+        counts = {"partial_brief": 2, "partial_review": 2}
+        self.assertEqual(summary["handoff"]["input_gaps"], counts)
+        self.assertEqual(score_export(path)["input_gaps"], counts)
 
     def test_unchecked_edit_choice_is_distinct_from_mismatch_or_adoption(self):
         path, summary = self.export(

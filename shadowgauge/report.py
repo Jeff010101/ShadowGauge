@@ -756,7 +756,7 @@ def shadow_section(summary, rows, folder):
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
     extra.extend(["B calls with usage", "B request ms", "Read only", "Late judge group"])
     extra.extend(SELECTION_COLUMNS)
-    extra.append("Native redispatched")
+    extra.extend(["Native redispatched", "Input gaps"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -820,6 +820,7 @@ def shadow_section(summary, rows, folder):
                 v(late_group(row)),
                 *(v(value) for value in selection_evidence(row)),
                 v(row.get("retried", False) if row.get("source") == "delegate" else None),
+                v(" ".join(row.get("input_gaps", ()))),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -861,10 +862,10 @@ def shadow_section(summary, rows, folder):
         )
     if skips := summary.get("hook_skips"):
         top += table(
-            ["Skipped hook event", "Count"],
+            ["Skipped hook or preparation event", "Count"],
             [[k.replace("_", " "), v] for k, v in sorted(skips.items())],
         )
-        top += "<p>Repeated edits can produce several events in one request. Skips do not count as API failures or votes.</p>"
+        top += "<p>Retries or repeated edits can produce several events in one request. Skips do not count as API failures or votes.</p>"
     if requests := summary.get("requests"):
         missing = ", ".join(
             f"{k.replace('_', ' ')} ({n})" for k, n in sorted(requests["reasons"].items())
@@ -885,6 +886,13 @@ def shadow_section(summary, rows, folder):
                 "These events alone cannot explain a missing comparison.</p>"
             )
     h = summary["handoff"]
+    if issues := h.get("input_gaps"):
+        top += "<h3>CLI input differences and missing evidence</h3>"
+        top += table(
+            ["Observation", "Reviews"],
+            [[k.replace("_", " "), n] for k, n in sorted(issues.items())],
+        )
+        top += "<p>One review can have several observations. Unknown inputs indicate missing evidence.</p>"
     if groups := h.get("model_selection"):
         top += "<h3>Native worker model selection</h3>"
         top += table(

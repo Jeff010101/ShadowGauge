@@ -608,6 +608,7 @@ def handoffs(rows):
         "paths": dict(Counter(r["handoff"] for r in live if r.get("handoff"))),
         "parity": sum(r.get("parity") is True for r in live),
         "reviews": len(offered),
+        "input_gaps": dict(Counter(g for r in reviews for g in r.get("input_gaps", ()))),
         "applied_before_choice": sum(bool(r.get("applied_before_choice")) for r in offered),
         "adopted": votes(matched),
         "verified_by_delivery": verified_by_delivery(live),

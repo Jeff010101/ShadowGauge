@@ -4,6 +4,7 @@ import csv
 import re
 from collections import Counter
 
+from .metrics import INPUT_GAPS
 from .shadow_review import (
     FILE_MATCH_KEYS,
     SELECTION_COLUMNS,
@@ -65,6 +66,7 @@ def _sample(r):
         "retried": {"True": True, "False": False}.get(r.get("Native redispatched")),
         "file_matches": {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS},
         "source": "delegate",
+        "input_gaps": set(r.get("Input gaps", "").split()).intersection(INPUT_GAPS),
         "handoff": r["Delivery"],
         "selection": (
             r.get("Selection policy"),
@@ -132,6 +134,7 @@ def score_export(path):
         "choices_without_readback": live["choices_without_readback"]
         if "Read only" in names
         else None,
+        "input_gaps": live["input_gaps"] if "Input gaps" in names else None,
         "file_matches": live["file_matches"],
         "verified_by_delivery": verified_by_delivery(rows),
         "late_distinct": late_distinct(paired),

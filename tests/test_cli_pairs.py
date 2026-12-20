@@ -13,6 +13,7 @@ from unittest import mock
 from shadowgauge import (
     cli_pairs,
     continuous,
+    followup,
     handoff,
     hosts,
     reliability,
@@ -92,6 +93,21 @@ class CliPairsTest(unittest.TestCase):
         self.calls.append((service, json.loads(json.dumps(brief))))
         return dict(CANDIDATE if len(self.calls) == 1 else JUDGE)
 
+    def test_refused_snapshots_are_events_without_dispatch_or_api_failure(self):
+        (self.root / "app.py").write_text(f"token = {secrets.token_hex(8)!r}")
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "sensitive"):
+                self._begin()
+        by_turn = {}
+        counts = followup.skip_counts(self.engine.store, 0, by_turn=by_turn)
+        self.assertEqual(counts, {"prepare_sensitive_source": 2})
+        self.assertEqual(by_turn, {self.turn: {"prepare_sensitive_source"}})
+        self.assertFalse(self.calls)
+        self.spawn.assert_not_called()
+        self.assertFalse(self.engine.store.metrics()[0])
+        (self.root / "app.py").write_text(BASE)
+        self.assertTrue(self._begin()[0])
+
     def _begin(self):
         ticket = self.engine.prepare("app.py", "Return 2 from f.", "fix", self.handle)["ticket"]
         reply = self.worker.worker(ticket)
@@ -143,6 +159,8 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(found.group(1), rid)
         total = int(found.group(2))
         self.assertGreater(total, 1)
+        self.assertIn(f'Fetch {name} with the same {key} and part="2"', header)
+        self.assertNotIn("sg_choose", header)
         bodies = [body]
         for i in range(2, total + 1):
             head, chunk = self._text(self._tool(name, **{key: rid, "part": str(i)})).split("\n", 1)
@@ -191,6 +209,26 @@ class CliPairsTest(unittest.TestCase):
         self.timed.assert_not_called()
         self.assertEqual(self._row(rid)["stage"], "running")
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
+
+    def test_review_avoids_paging_derived_diffs_without_losing_content(self):
+        from shadowgauge.protocol import _cli_text
+
+        task = "Keep the file boundary. " * 20
+        content = "π" * 700
+        body = {
+            "shared_task": task,
+            "candidates": {
+                "X": {"files": [{"path": "a.py", "content": content, "diff": "-" * 4000}]},
+                "Y": {"content": content + "!", "diff": "+" * 4000},
+            },
+        }
+        self.assertGreater(len(json.dumps(body, ensure_ascii=False).encode()), 9000)
+        decoded = json.loads(_cli_text(None, "review", body, None, 9000))
+        self.assertEqual(decoded["shared_task"], task)
+        self.assertEqual(
+            decoded["candidates"]["X"]["files"], [{"path": "a.py", "content": content}]
+        )
+        self.assertEqual(decoded["candidates"]["Y"], {"content": content + "!"})
 
     def test_compact_review_and_choice_replay_the_exact_proposal(self):
         from shadowgauge.provider import edited_files
@@ -1189,6 +1227,53 @@ class CliPairsTest(unittest.TestCase):
         (self.root / "lib.py").write_text("revision")
         self._hook("Stop")
         self.assertEqual(self._row(rid)["file_matches"]["b"], 2)
+
+    def test_review_records_only_closed_input_gap_labels(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.engine.review(rid)
+        args = {"pair": rid, "decision": "X", "reason": "PRIVATE", "alignment": "different"}
+        self.assertTrue(
+            self._tool("sg_choose", **args, alignment_issue="private detail")["isError"]
+        )
+        self._text(self._tool("sg_choose", **args, alignment_issue="missing_criteria"))
+        row = self._row(rid)
+        self.assertFalse(row["score_eligible"])
+        self.assertEqual(row["alignment_issue"], "missing_criteria")
+        self.assertNotIn("PRIVATE", str(row))
+        obs = cli_pairs.observation(row)
+        self.assertFalse(obs["parity"])
+        self.assertEqual(obs["input_gaps"], ["missing_criteria"])
+
+    def test_worker_and_parent_evidence_stay_distinct(self):
+        row = {
+            "kind": "test",
+            "stage": "selected",
+            "handoff": "review",
+            "review_ts": 1,
+            "decision": "a",
+            "alignment": "different",
+            "a": {"context": "extra"},
+        }
+        self.assertEqual(
+            cli_pairs.observation(row)["input_gaps"], ["parent_different", "native_extra"]
+        )
+        row.update(alignment="matched", pages={"worker": [1, 2]})
+        row["a"].update(reported_context="shared_only", extra_sources=True)
+        obs = cli_pairs.observation(row)
+        self.assertEqual(obs["input_gaps"], ["partial_brief", "observed_tools"])
+        self.assertFalse(obs["parity"])
+        row.update(a={"context": "shared_only"}, pages={})
+        obs = cli_pairs.observation(row)
+        self.assertTrue(obs["parity"])
+        self.assertEqual(obs["input_gaps"], [])
+        row.update(alignment="unknown", a={})
+        self.assertEqual(
+            cli_pairs.observation(row)["input_gaps"], ["parent_unknown", "native_unknown"]
+        )
+        row.pop("decision")
+        self.assertNotIn("input_gaps", cli_pairs.observation(row))
 
     def test_readback_requires_an_edit_checkpoint(self):
         row = {
