@@ -113,6 +113,31 @@ class ExampleAPICredentialTests(unittest.TestCase):
         reply.status = 200
         reply.read.return_value = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
 
+    def test_direct_failure_collects_only_validated_service_trace_headers(self):
+        rid = "ref_" + "X7" * 12
+        with patch("http.client.HTTPSConnection") as https:
+            reply = https.return_value.getresponse.return_value
+            headers = {"x-exampleapi-request-id": rid}
+            reply.getheader.side_effect = headers.get
+            self.unit_reply(https, '{"action":"finish","files":{},"answer":"ok"}')
+            self.assertNotIn("request_id", request(self.service, {"mode": "unit"}))
+            self.unit_reply(https, "unparseable")
+            failure = request(self.service, {"mode": "unit"})
+            self.assertEqual(failure["request_id"], rid)
+            self.assertIn("T", failure["request_time"])
+            reply.status = 502
+            reply.read1.return_value = b"private body"
+            self.assertEqual(request(self.service, {})["request_id"], rid)
+            for unsafe in (rid + "\nother", "private body", self.secret, "=" + rid):
+                headers["x-exampleapi-request-id"] = unsafe
+                self.assertNotIn("request_id", request(self.service, {}))
+            headers["x-request-id"] = "req_" + "a" * 32
+            self.assertEqual(request(self.service, {})["request_id"], headers["x-request-id"])
+            self.file.write_text(rid)
+            headers.clear()
+            headers["x-exampleapi-request-id"] = rid
+            self.assertNotIn("request_id", request(self.service, {}))
+
     def test_unit_request_wire_carries_contract_system_and_contract_last_brief(self):
         from shadowgauge.shadow_agent import CONTRACT, brief
 

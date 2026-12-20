@@ -247,6 +247,8 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             "budget_source",
             "output_budget",
             "connection_reason",
+            "request_id",
+            "request_time",
             "failure",
             "format_reason",
             "format_recovered",

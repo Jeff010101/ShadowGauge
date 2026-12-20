@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -252,7 +253,33 @@ def _final_verdict(value):
     return match[1] if match else None
 
 
+def _response_id(response, token):
+    """Accept only known service trace formats, never message IDs or free text."""
+    header = getattr(response, "getheader", None)
+    if not header:
+        return None
+    for name, pattern in (
+        ("x-exampleapi-request-id", r"ref_[A-Za-z0-9]{24}"),
+        (
+            "x-request-id",
+            r"(?:req_)?[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+        ),
+    ):
+        value = header(name)
+        if isinstance(value, str) and token not in value and re.fullmatch(pattern, value):
+            return value
+    return None
+
+
 def request(s, brief):
+    trace = {}
+    result = _request(s, brief, trace)
+    if result.get("status") != "ok":
+        result.update(trace)
+    return result
+
+
+def _request(s, brief, trace):
     token = api_key(s)
     u = endpoint(s["url"])
     if not token:
@@ -298,9 +325,12 @@ def request(s, brief):
     conn = connect(u.hostname, u.port, timeout=s["timeout"])
     try:
         # Redirects are never followed. Do not include error bodies or tokens in telemetry.
+        sent = datetime.now().astimezone().isoformat(timespec="milliseconds")
         conn.request("POST", u.path, body.encode(), headers)
         sock = getattr(conn, "sock", None)  # getresponse may detach a closing connection
         response = conn.getresponse()
+        if rid := _response_id(response, token):
+            trace.update(request_id=rid, request_time=sent)
         if response.status != 200:
             if response.status < 400:
                 return dict(result, status=f"http_{response.status}")

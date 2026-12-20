@@ -262,6 +262,10 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "retry_ms": arm.get("retry_ms"),
         "retry_reason": arm.get("retry_reason"),
         "redispatches": 0,
+        "request_id": arm.get("request_id"),
+        "request_time": arm.get("request_time"),
+        "retry_of_id": arm.get("retry_of_id"),
+        "retry_of_time": arm.get("retry_of_time"),
     }
 
 

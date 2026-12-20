@@ -865,6 +865,10 @@ def reliability_section(rows, folder):
         "retry_ms",
         "retry_reason",
         "redispatches",
+        "request_id",
+        "request_time",
+        "retry_of_id",
+        "retry_of_time",
     )
     _csv(
         folder / "reliability.csv",

@@ -379,7 +379,8 @@ def evaluate(cfg, row, unit, active):
 
     a, b = unit.get("a"), unit.get("b")
     if not a or not b:
-        row.update(stage="failed", reason="missing_native" if not a else row["b"]["status"])
+        reason = "invalid_native" if unit.get("native_format") else "missing_native"
+        row.update(stage="failed", reason=reason if not a else row["b"]["status"])
         return
     if not safe(a) or not safe(b):
         row.update(stage="unscored", reason="sensitive_output")

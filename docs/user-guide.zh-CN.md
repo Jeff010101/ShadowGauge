@@ -73,7 +73,7 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 python -I ShadowGauge.pyz report codex ../my-project --days 30
 ```
 
-打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。配对客户端另有 `pairs.csv`。
+打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。配对客户端另有 `pairs.csv`。
 
 在 VS Code 统一模式下，若只更新托管的 Copilot 指令或代理说明，`--replace` 会保留进行中的评测和已保存的回放输入。更换服务、权限或钩子可能会中断评测，建议等当前任务结束再操作。
 

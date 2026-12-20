@@ -66,6 +66,9 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
             break
         # One formatting retry with the same assignment. Do not feed rejected text back.
         evidence["judge_retry_reason"] = status
+        if reply.get("request_id"):
+            evidence["judge_retry_of_id"] = reply["request_id"]
+            evidence["judge_retry_of_time"] = reply.get("request_time")
         payload = {
             **payload,
             "prompt": payload["prompt"] + " No reasoning, commentary or markdown.",
@@ -79,6 +82,9 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
     model = reply.get("model")
     if len(attempts) > 1:
         evidence["judge_retry_ms"] = _count(reply.get("ms"))
+    if reply.get("request_id"):
+        evidence["judge_request_id"] = reply["request_id"]
+        evidence["judge_request_time"] = reply.get("request_time")
     if reply.get("failure"):
         evidence["judge_failure"] = reply["failure"]
     if verdict is None and reply.get("format_reason") in (

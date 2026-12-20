@@ -78,6 +78,8 @@ Use `status` for totals by role and `reliability.csv` for individual executions.
 | `calls`, `retries`, `redispatches` | Worker steps, repeated requests and native task relaunches are distinct. A successful judge retry keeps the first formatting error in `retry_reason`. |
 | `ms`, `retry_wait_ms`, `retry_ms` | Execution duration, reported retry delay and measured duration of repeated calls. These can overlap. Parallel sums cannot establish the user's added wait. |
 
+For a failed direct call, `request_id` and `request_time` identify the response and local send time if a recognized trace header was present. When a judge retries, `retry_of_id` and `retry_of_time` refer to the first failed call, even if the retry succeeded. A trace ID helps the provider locate a request. It does not establish fault. Keep these IDs private when sharing reports.
+
 Blank fields indicate missing evidence. Direct API requests report local retries only. Providers may retry internally. Simulations and replays are excluded. In unified mode, running `status` or `report` imports available failure metadata from enrolled local sessions. Event logs can rotate before import. ShadowGauge retains normalized labels and measurements without copying error bodies, prompts or request headers into reliability records.
 
 The background judge can return an explanation followed by a single JSON verdict on its own final line. The CSV marks this as `final_verdict` in `Judge format recovered`. Multiple verdict objects, extra keys or text after the verdict invalidate this recovery. `Judge format error` records the final format failure when available. Explanations are discarded.

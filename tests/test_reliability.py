@@ -90,6 +90,33 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(shadow_review.summary(rows)["verdicts"]["tie"], 1)
         self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_failed_attempt_ids_reach_local_export_without_conflating_retries(self):
+        first = {"status": "invalid", "request_id": "ref_" + "a" * 24, "request_time": "t1"}
+        last = {"status": "http_500", "request_id": "ref_" + "b" * 24, "request_time": "t2"}
+        ok = {"status": "ok", "content": "tie"}
+        candidate = shadow_agent.agent(
+            {"b": {"timeout": 4, "model": "mix"}},
+            "task",
+            {},
+            time.time(),
+            lambda: True,
+            Mock(return_value=last),
+        )
+        verdict = shadow_review.blind("job", {}, {}, {}, Mock(side_effect=[first, ok]))
+        failed = shadow_review.blind("job", {}, {}, {}, Mock(side_effect=[first, last]))
+        self.assertEqual(failed["judge_request_id"], last["request_id"])
+        rows = executions([], [{"ts": time.time(), "b": candidate, **verdict}])
+        with tempfile.TemporaryDirectory() as tmp:
+            report.reliability_section(rows, Path(tmp))
+            with (Path(tmp) / "reliability.csv").open(encoding="utf-8-sig", newline="") as f:
+                data = {r["actor"]: r for r in csv.DictReader(f)}
+        self.assertEqual(data["candidate"]["request_id"], last["request_id"])
+        self.assertEqual(data["candidate"]["request_time"], "t2")
+        self.assertEqual(data["judge"]["retry_of_id"], first["request_id"])
+        self.assertEqual(data["judge"]["retry_of_time"], "t1")
+        self.assertFalse(data["judge"]["request_id"])
+        self.assertEqual(data["judge"]["group"], "success")
+
     def test_candidate_api_failure_is_not_a_vote(self):
         ask = Mock(return_value={"status": "http_400", "failure": diagnose(ERROR, 502), "ms": 35})
         candidate = shadow_agent.agent(

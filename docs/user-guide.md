@@ -129,7 +129,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `shadow.parent` and `shadow.passive` | Background results for direct edits and regular subagents. |
 | `reliability` | Delivery failures, API compatibility, observed retries and time by role. |
 
-The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules.
+The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Failed direct calls can include a provider request ID and send time for private troubleshooting. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules.
 
 ## Other clients
 

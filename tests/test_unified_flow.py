@@ -97,6 +97,17 @@ class HandoffFlow(unittest.TestCase):
             self.assertIn("modifiedResponse", self.deliver())
         self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "recover")
 
+    def test_rejected_native_is_distinct_from_no_response(self):
+        self.publish_b()
+        self.deliver(response=json.dumps({"action": "finish", "files": {"other.py": "x"}}))
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["native_format"], "outside_snapshot")
+        row = {}
+        handoff.evaluate(self.cfg, row, unit, lambda: True)
+        self.assertEqual(row["reason"], "invalid_native")
+        handoff.evaluate(self.cfg, row, {}, lambda: True)
+        self.assertEqual(row["reason"], "missing_native")
+
     def log(self, *events):
         """Write a tiny synthetic JSONL log. Events: (type, ts, data, child_or_None, id)."""
         path = self.home / "synthetic" / "events.jsonl"
