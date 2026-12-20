@@ -97,6 +97,20 @@ def register_hashes(db, rid, base, chosen, unit=None, *, cli=False):
         )
 
 
+def sibling_write(db, rid, path, original, current):
+    """Only a verified write in the same turn may advance a pending CLI edit."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='adopted_files'").fetchone():
+        return False
+    return (
+        db.execute(
+            """SELECT 1 FROM adopted_files f JOIN units u USING(session,turn)
+           WHERE u.id=? AND f.unit<>u.id AND f.path=? AND f.original=? AND f.accepted=?""",
+            (rid, _name(path), digest(original), digest(current)),
+        ).fetchone()
+        is not None
+    )
+
+
 def _owner(db, target, session, turn):
     return db.execute(
         "SELECT unit,original,accepted FROM adopted_files WHERE path=? AND session=? AND turn<>?",

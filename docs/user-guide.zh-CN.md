@@ -30,7 +30,7 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
   --allow 'src/*.py' --allow 'tests/*.py' --timeout 180 --dry-run
 ```
 
-确认预览后去掉 `--dry-run` 再安装。安装后执行 `python -I ShadowGauge.pyz status codex ../my-project` 查看状态。VS Code 需要本地 Agent 会话，安装后请重新加载窗口。其他客户端直接开启新会话。之后像平时一样提任务，无需特殊命令。
+确认预览后去掉 `--dry-run` 再安装。安装后执行 `python -I ShadowGauge.pyz status codex ../my-project` 查看状态。VS Code 需要本地 Agent 会话，安装后请重新加载窗口。其他客户端直接开启新会话。之后像平时一样提任务，无需特殊命令。Copilot 运行期间追加的说明，在原始提示与交互 ID 匹配时会并入同一请求。
 
 在 VS Code 统一模式下，如果一次委派同时列出项目外的临时依赖和项目内的文件，原生任务会照常执行。ShadowGauge 只保存已列出且允许读取的项目文件的初始状态。即使脚本批量写入，只要这些文件发生变化，回合结束后就可以做后台评审。此类记录在 `shadow.csv` 中标为 `Partial inputs`，单独统计。脚本改写未列出的文件时仍可能漏测。
 
@@ -52,9 +52,11 @@ Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对
 
 两个 CLI 都会自动分页传递较长的任务材料和评审结果。取下一页不会再次启动 API 任务。缺页的样本会保留记录，但不计入同条件对比。
 
-要核对原生子代理用量，请查看导出 CSV 的 `A usage source` 列。ShadowGauge 在本地读取对应子代理的记录，只提取用量和模型信息，不复制对话内容。缺失的用量保留为未知，报告会区分哪一路缺少完整计数。已安装 Claude Code 集成的用户，请等当前任务结束，在原安装命令后加 `--replace --dry-run` 预览，再用 `--replace` 注册 `SubagentStop` 钩子并新开会话。
+要核对原生子代理用量，请查看导出 CSV 的 `A usage source` 列。ShadowGauge 在本地读取对应子代理的记录，只提取用量和模型信息，不复制对话内容。缺失的用量保留为未知，报告会区分哪一路缺少完整计数。若 `Native redispatched` 为 `True`，原生侧只计入最后一次执行的用量，报告会单独列出。已安装 Claude Code 集成的用户，请等当前任务结束，在原安装命令后加 `--replace --dry-run` 预览，再用 `--replace` 注册 `SubagentStop` 钩子并新开会话。
 
 对已有文件做小改动时，两路都可以只提交要替换的原文和新内容。ShadowGauge 在盲评前基于同一份快照还原完整文件，仍然支持直接提交完整文件，无需额外配置。
+
+如果两个 CLI 子任务修改同一文件，`parallel_changes` 会标出方案中已保留的、经核验的并行改动。主模型仍需判断改动能否配合使用，并决定写入哪些内容。
 
 主模型通常先调用 `sg_choose`，写入后再调用 `sg_confirm`。如果选择时文件已经改变，系统会保留评分和逐文件核对结果，不再返回旧补丁。只有全部文件与选中的方案完全一致才算核验成功。事后选择不计入盲评胜率。如果漏掉确认，Stop 钩子会在本轮结束时核对文件。合并两路结果或打平且未选定一路时，只记录逐文件匹配情况，双方都不计为采纳。CSV 中的 `CLI configured origin vs B` 仅提示两个配置地址是否同源，无法证明实际供应商相同或不同。详见 [CLI 证据说明](personal-evaluation.md#cli-evidence)。
 

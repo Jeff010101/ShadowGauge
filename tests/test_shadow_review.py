@@ -250,6 +250,21 @@ class ShadowReviewTests(unittest.TestCase):
         self.assertEqual(stats["review_lead_ms_median"], 20)
         self.assertEqual(stats["ready_between"], 0)
 
+    def test_funnel_prefers_delegation_evidence_over_parent_skip(self):
+        nudges = [(0, "eligible", 0, 1)]
+        p = {"opportunity": 1, "source": "parent", "reason": "parent_skip"}
+        d = {"opportunity": 1, "source": "delegate", "stage": "failed"}
+        for rows in ([p, d], [d, p]):
+            self.assertEqual(sr.funnel(rows, {}, nudges)["reasons"], {"failed": 1})
+            self.assertEqual(sr.funnel(rows, {1: 1}, nudges)["reasons"], {"failed": 1})
+        for rows in ([p, d, dict(d, reason="late")], [dict(d, reason="late"), d, p]):
+            self.assertEqual(sr.funnel(rows, {}, nudges)["reasons"], {"multiple_reasons": 1})
+        out = sr.funnel([p], {1: 1}, nudges)
+        self.assertEqual(out["reasons"], {"untracked_dispatch": 1})
+        self.assertEqual(out["unmeasured"], 1)
+        self.assertEqual(sr.funnel([p], {}, nudges)["reasons"], {"parent_skip": 1})
+        self.assertEqual(sr.funnel([], {}, nudges, {1: "busy"})["reasons"], {"busy": 1})
+
     def test_ready_between_conditions(self):
         base = {"source": "delegate", "handoff": "review"}
         rows = [

@@ -933,6 +933,88 @@ class CliPairsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Source changed"):
             self.engine.review(rid)
 
+    SRC24 = "".join(f"v{i} = {i}\n" for i in range(1, 25))
+
+    @staticmethod
+    def _line(text, n, tag):
+        lines = text.splitlines(True)
+        lines[n - 1] = f"v{n} = {tag!r}\n"
+        return "".join(lines)
+
+    def _siblings(self, second=19, confirm=True):
+        (self.root / "app.py").write_text(self.SRC24)
+        self.timed.side_effect = [
+            dict(CANDIDATE, content=self._line(self.SRC24, 3, "b")),
+            dict(CANDIDATE, content=self._line(self.SRC24, second, "b")),
+        ]
+
+        def begin(n, task):
+            ticket = self.engine.prepare(
+                "app.py", f"Update v{n} for task {task}.", "fix", self.handle
+            )
+            return self.worker.worker(ticket["ticket"])["pair"]
+
+        r1, r2 = begin(3, 1), begin(second, 2)
+        for rid, n in ((r1, 3), (r2, second)):
+            cli_pairs.run(self.folder, rid)
+            self.worker.worker(rid, content=self._line(self.SRC24, n, "a"), context="shared_only")
+        if confirm:
+            self.engine.review(r1)
+            self.engine.choose(r1, self._label(r1, "b"), "first", alignment="matched")
+            (self.root / "app.py").write_text(self._line(self.SRC24, 3, "b"))
+            self.assertTrue(self.engine.confirm(r1)["verified"])
+        return r1, r2
+
+    def test_second_review_rebases_onto_confirmed_sibling(self):
+        r1, r2 = self._siblings()
+        merged = self._line(self.SRC24, 3, "b")
+        review = self.engine.review(r2)
+        self.assertEqual(review, self.engine.review(r2))
+        self.assertEqual(review["parallel_changes"], ["app.py"])
+        self.assertEqual(
+            {c["content"] for c in review["candidates"].values()},
+            {self._line(merged, 19, "a"), self._line(merged, 19, "b")},
+        )
+        self.assertEqual((self.root / "app.py").read_text(), merged)  # review never writes
+        out = self.engine.choose(r2, self._label(r2, "b"), "second", alignment="matched")
+        both = self._line(merged, 19, "b")
+        self.assertEqual(out["content"], both)
+        self.assertEqual((self.root / "app.py").read_text(), merged)
+        (self.root / "app.py").write_text(both)
+        self.assertTrue(self.engine.confirm(r2)["verified"])
+        self.assertEqual(self._row(r1)["stage"], "verified")
+        self.assertEqual(self._row(r2)["parallel_change_count"], 1)
+        self.assertEqual(self.timed.call_count, 2)
+        self.assertEqual(handoff.get(self.engine.store, r2)["base"]["app.py"], self.SRC24)
+
+    def _assert_rejected(self, r2, current):
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            self.engine.review(r2)
+        self.assertEqual((self.root / "app.py").read_text(), current)
+        self.assertEqual(self._row(r2)["stage"], "ready")
+
+    def test_second_review_preserves_sibling_only_for_the_matching_turn(self):
+        _, rid = self._siblings()
+        with self.engine.store.db() as db:
+            db.execute("UPDATE adopted_files SET turn='other'")
+        self._assert_rejected(rid, self._line(self.SRC24, 3, "b"))
+
+    def test_second_review_rejects_unknown_drift(self):
+        _, r2 = self._siblings(confirm=False)
+        drift = self._line(self.SRC24, 10, "x")
+        (self.root / "app.py").write_text(drift)
+        self._assert_rejected(r2, drift)
+
+    def test_second_review_rejects_overlapping_sibling(self):
+        _, r2 = self._siblings(second=3)
+        self._assert_rejected(r2, self._line(self.SRC24, 3, "b"))
+
+    def test_second_review_rejects_inconsistent_user_change(self):
+        _, r2 = self._siblings()
+        user = self._line(self._line(self.SRC24, 3, "b"), 10, "user")
+        (self.root / "app.py").write_text(user)
+        self._assert_rejected(r2, user)
+
     def _two_file_pair(self):
         (self.root / "lib.py").write_text(BASE)
         native = {"app.py": NATIVE, "lib.py": "def f():\n    return 4\n"}

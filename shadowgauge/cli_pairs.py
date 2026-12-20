@@ -9,10 +9,10 @@ from contextlib import suppress
 from urllib.parse import urlsplit
 
 from . import handoff, shadow
-from .core import Store, digest, scrub, shared_brief
+from .core import Store, _replacements, digest, scrub, shared_brief
 from .integrations import load
 from .metrics import incomplete_delivery
-from .provider import timed_request
+from .provider import expand, timed_request
 
 
 def configured_origin(cfg):
@@ -192,6 +192,46 @@ def edit_targets(payload, current):
         if files is not None:
             payload["attempts"][arm] = {k: files[k] for k in targets}
     return {k: current[k] for k in targets}
+
+
+def preserve_siblings(db, rid, payload, current):
+    """Project the frozen proposals onto verified sibling edits, without touching disk."""
+    from .followup import sibling_write
+
+    single = payload["file"] if isinstance(payload["file"], str) else None
+
+    def files(value):
+        return {single: value} if single else dict(value)
+
+    attempts = {arm: files(v) for arm, v in payload["attempts"].items() if v is not None}
+    base = files(payload["base"])
+    changed = []
+    for path, now in files(current).items():
+        old = base[path]
+        if now == old:
+            continue
+        if not old or not now or not sibling_write(db, rid, path, old, now):
+            return
+        changed.append(path)
+        sibling = _replacements(old, now)
+        try:
+            if expand(old, sibling) != now:
+                return
+            for proposal in attempts.values():
+                text = proposal[path]
+                if text == old:
+                    proposal[path] = now
+                    continue
+                edits = _replacements(old, text)
+                merged = expand(text, sibling)
+                if expand(old, edits) != text or expand(now, edits) != merged:
+                    return
+                proposal[path] = merged
+        except ValueError:
+            return  # Missing, overlapping or ambiguous anchors. Keep the conflict guard.
+    payload.update(base=current, base_hash=digest(current), parallel_changes=changed)
+    for arm, result in attempts.items():
+        payload["attempts"][arm] = result[single] if single else result
 
 
 def end_turn(store, cfg, session, turn, units):

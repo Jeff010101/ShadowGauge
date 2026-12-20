@@ -62,6 +62,7 @@ def _sample(r):
             b["usage_calls"] = metered
     vote = r["Parent choice"]
     return {
+        "retried": {"True": True, "False": False}.get(r.get("Native redispatched")),
         "file_matches": {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS},
         "source": "delegate",
         "handoff": r["Delivery"],

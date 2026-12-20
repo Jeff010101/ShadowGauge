@@ -203,9 +203,11 @@ def worker_comparison(paired):
         for r in paired
         if r.get("source") == "delegate" and r.get("parity") is True and r.get("comparable") is True
     ]
-    usage = {}
-    gaps = Counter()
+    usage = {False: {}, True: {}, None: {}}
+    gaps, attempts = Counter(), Counter()
     for row in rows:
+        retried = row.get("retried", False)
+        attempts[retried] += 1
         a, b = _tokens(row["a"]), _tokens(row["b"])
         if a is None or b is None:
             gaps[a is None, b is None] += 1
@@ -217,14 +219,19 @@ def worker_comparison(paired):
                 if _count(row["a"].get("host_total_tokens")) is not None
                 else "input_output"
             )
-        group = usage.setdefault(source, {"pairs": 0, "a": 0, "b": 0})
+        # The first native attempt is unmetered, so the final worker alone is a floor.
+        group = usage[retried].setdefault(source, {"pairs": 0, "a": 0, "b": 0})
         group["pairs"] += 1
         group["a"] += a
         group["b"] += b
     leads = [r["lead_ms"] for r in rows if type(r.get("lead_ms")) is int]
     return {
         "pairs": len(rows),
-        "tokens": usage,
+        "tokens": usage[False],
+        "redispatched_tokens": usage[True],
+        "unknown_scope_tokens": usage[None],
+        "redispatched": attempts[True],
+        "redispatch_unknown": attempts[None],
         "missing_tokens": sum(gaps.values()),
         "native_only_missing": gaps[True, False],
         "api_only_missing": gaps[False, True],
@@ -301,7 +308,8 @@ def funnel(rows, dispatches, nudges, activity=None):
     """One opportunity per screened request, even with parallel work and retries."""
     activity = activity or {}
     eligible = {turn for _, reason, _, turn in nudges if reason == "eligible"}
-    started, direct, live, skipped = set(), set(), set(), {}
+    started, direct, live = set(), set(), set()
+    delegate, parent = {}, {}
     for r in rows:
         turn = r.get("opportunity")
         if turn not in eligible or r.get("source") == "replay":
@@ -309,15 +317,18 @@ def funnel(rows, dispatches, nudges, activity=None):
         if r.get("started"):
             (direct if r.get("source") == "parent" else started).add(turn)
         elif r.get("source") != "parent" or r.get("reason"):
-            skipped.setdefault(turn, _launch_reason(r))
+            # Do not attribute a multi-cause request to whichever worker reported first.
+            seen = parent if r.get("source") == "parent" else delegate
+            reason = _launch_reason(r)
+            seen[turn] = reason if seen.get(turn, reason) == reason else "multiple_reasons"
         if r.get("handoff") == "review":
             live.add(turn)
     missing = eligible - started - direct
     reasons = Counter(
-        skipped.get(t)
-        or (
-            "untracked_dispatch" if dispatches.get(t) else activity.get(t, "no_observed_delegation")
-        )
+        delegate.get(t)
+        or ("untracked_dispatch" if dispatches.get(t) else None)
+        or parent.get(t)
+        or activity.get(t, "no_observed_delegation")
         for t in missing
     )
     return {

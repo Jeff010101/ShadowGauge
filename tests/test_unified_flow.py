@@ -210,6 +210,78 @@ class HandoffFlow(unittest.TestCase):
         data = {"delivery": "steering", "content": content, "messageId": mid}
         return ("user.message", t, data, child, eid)
 
+    def interaction(self, *, note="Also test zero.", iid="shared", mirror=None):
+        t = time.time()
+        hook = {"hookType": "userPromptSubmitted", "input": {"sessionId": self.sid, "prompt": TASK}}
+        idle = {
+            "delivery": "idle",
+            "content": mirror or TASK,
+            "interactionId": "shared",
+            "transformedContent": "private context",
+        }
+        steering = {"delivery": "steering", "messageId": "n", "content": note, "interactionId": iid}
+        self.log(
+            ("hook.start", t, hook, None, "h"),
+            ("user.message", t + 1, idle, None, "u"),
+            ("tool.execution_start", t + 2, {"toolName": "edit"}, None, "e"),
+            ("user.message", t + 240, steering, None, "s1"),
+            ("user.message", t + 241, dict(steering, content="child text"), "kid", "s2"),
+            ("user.message", t + 242, steering, None, "s3"),
+        )
+        return self.home / "synthetic" / "events.jsonl", t
+
+    def test_steering_retains_one_request_without_copying_context(self):
+        path, since = self.interaction()
+        for _ in range(2):
+            handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        self.assertEqual(self.turn(), "tag")
+        self.assertEqual(len(self.rows("SELECT id FROM nudges")), 1)
+        self.assertEqual(handoff._request(path, self.sid, since), TASK + "\n\nAlso test zero.")
+
+    def test_steer_after_capture_preserves_the_original_file(self):
+        self.interaction()
+        base = {"m.py": "original"}
+        handoff.save(
+            self.store,
+            "direct",
+            self.s,
+            "tag",
+            {
+                "task": TASK,
+                "source": "parent",
+                "base": base,
+                "seed": digest(base),
+                "backup": "install",
+            },
+        )
+        (self.root / "m.py").write_text("changed")
+        with patch("shadowgauge.shadow.spawn") as spawn:
+            handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+            # An explicit budget fitting just the original task must not drop the steer.
+            limited = dict(self.cfg, max_task_bytes=len(TASK.encode()))
+            handoff.checkpoint(self.store.folder, limited, self.s, self.sid)
+            spawn.assert_not_called()
+            self.assertNotIn("a", handoff.get(self.store, "direct"))
+            handoff.checkpoint(self.store.folder, self.cfg, self.s, self.sid)
+            spawn.assert_called_once_with(self.store.folder, self.cfg, "unit-run", "direct")
+        captured = handoff.get(self.store, "direct")
+        self.assertIn(TASK + "\n\nAlso test zero.", captured["task"])
+        self.assertEqual(captured["base"], base)
+        self.assertEqual(handoff.get(self.store, self.rid)["task"], "t")
+
+    def test_steering_needs_both_interaction_and_prompt_match(self):
+        for other in ({"iid": None}, {"iid": "other"}, {"mirror": "another request"}):
+            with self.subTest(other=other):
+                path, since = self.interaction(**other)
+                self.assertEqual(handoff._request(path, self.sid, since), "Also test zero.")
+
+    def test_opt_out_in_a_linked_steer_still_revokes_the_task(self):
+        path, since = self.interaction(note="Do not share this code.")
+        handoff.sync_steering(self.store.folder, self.cfg, self.s, self.sid)
+        self.assertIsNone(self.turn())
+        self.assertIsNone(handoff.get(self.store, self.rid))
+        self.assertIsNone(handoff._request(path, self.sid, since))
+
     def test_sync_steering_eligible_duplicate_and_stale(self):
         now = time.time()
         steer = self.steer(TASK, now)

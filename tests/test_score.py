@@ -258,7 +258,8 @@ class ScoreTest(unittest.TestCase):
             csv.writer(f).writerows(r[:start] for r in rows)
         out = score_export(path)
         self.assertEqual(out["workers"]["missing_tokens"], 2)
-        self.assertEqual(out["workers"]["tokens"]["host_total"]["a"], 42)
+        self.assertEqual(out["workers"]["unknown_scope_tokens"]["host_total"]["a"], 42)
+        self.assertEqual(out["workers"]["tokens"], {})
 
     def test_missing_counters_are_split_by_worker(self):
         ok = {"status": "ok"}
@@ -289,6 +290,40 @@ class ScoreTest(unittest.TestCase):
             page,
         )
         self.assertEqual(score_export(root / "shadow.csv")["workers"], workers)
+
+    def test_redispatched_usage_is_kept_apart(self):
+        rows = [
+            pair(1),
+            dict(pair(2), retried=True),
+            dict(pair(3, a={"status": "ok", "host_total_tokens": 0}), retried=True),
+            dict(pair(4, a={"status": "ok"}), retried=True),
+        ]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        summary = shadow_review.summary(rows)
+        page = shadow_section(summary, rows, root)
+        workers = summary["worker_comparison"]
+        self.assertEqual(workers["tokens"]["host_total"]["pairs"], 1)
+        self.assertEqual(workers["redispatched_tokens"]["host_total"]["pairs"], 2)
+        self.assertEqual(workers["missing_tokens"], 1)
+        self.assertEqual(workers["redispatch_unknown"], 0)
+        self.assertIn("Redispatched, final worker only", page)
+        self.assertEqual(workers["redispatched"], 3)
+        self.assertEqual(
+            workers["redispatched_tokens"]["host_total"], {"pairs": 2, "a": 42, "b": 18}
+        )
+        self.assertEqual(score_export(root / "shadow.csv")["workers"], workers)
+        path = root / "shadow.csv"
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            data = list(csv.reader(f))
+        col = data[0].index("Native redispatched")
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:col] + r[col + 1 :] for r in data)
+        old = score_export(path)["workers"]
+        self.assertEqual(old["redispatch_unknown"], 4)
+        self.assertEqual(old["redispatched_tokens"], {})
+        self.assertEqual(old["tokens"], {})
+        self.assertEqual(old["unknown_scope_tokens"]["host_total"], {"pairs": 3, "a": 84, "b": 27})
+        self.assertEqual(old["timed"], workers["timed"])
 
     def test_missing_counter_breakdown_hidden_when_complete(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

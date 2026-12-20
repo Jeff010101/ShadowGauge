@@ -576,10 +576,47 @@ def _units(store, session, turn):
         }
 
 
-def sync_steering(folder, cfg, session, sid):
-    """A mid-response steer may be logged without a userPromptSubmitted hook."""
+def _instructions(path, sid, since):
+    """Join only a mirrored parent prompt and steering in its own Copilot interaction."""
     from .observe import _events
 
+    prompt = interaction = None
+    seen = set()
+    for kind, ts, data, child in _events(
+        path, since=since - 10, contains=('"userPromptSubmitted"', '"steering"', '"idle"')
+    ):
+        stamp = ts.timestamp()
+        if child or stamp < since - 10:
+            continue
+        if kind == "hook.start" and data.get("hookType") == "userPromptSubmitted":
+            doc = data.get("input") or {}
+            if not isinstance(doc, dict):
+                continue
+            text = doc.get("prompt")
+            if doc.get("sessionId") != sid or not isinstance(text, str) or not text:
+                continue
+            if text.lstrip().startswith("<system_notification>"):
+                continue
+            prompt, interaction = text, None
+            yield stamp, text, None, False
+        elif kind == "user.message":
+            text = data.get("content")
+            iid = data.get("interactionId")
+            if data.get("delivery") == "idle":
+                interaction = iid if isinstance(iid, str) and text == prompt else None
+            elif data.get("delivery") == "steering" and isinstance(text, str):
+                message = str(data.get("messageId") or stamp)
+                if (message, text) in seen:
+                    continue
+                seen.add((message, text))
+                joined = bool(interaction and iid == interaction)
+                if not joined:
+                    interaction = None
+                yield stamp, text, message, joined
+
+
+def sync_steering(folder, cfg, session, sid):
+    """A mid-response steer may be logged without a userPromptSubmitted hook."""
     path = _session(Path(cfg["root"]), session, sid)
     if not path:
         return
@@ -587,14 +624,13 @@ def sync_steering(folder, cfg, session, sid):
     current = _eligible(store, session)
     if not current:
         return
-    for kind, ts, data, child in _events(path, since=current[1] - 10, contains=('"steering"',)):
-        if child or kind != "user.message" or data.get("delivery") != "steering":
+    for stamp, text, message, joined in _instructions(path, sid, current[1]):
+        if not message or stamp <= current[1]:
             continue
-        stamp = ts.timestamp()
-        if stamp <= current[1]:
+        why = _reason(text)
+        if joined and why == "eligible":
             continue
-        tag = digest(session + "\0" + str(data.get("messageId") or stamp))[:16]
-        why = _reason(data.get("content") or "")
+        tag = digest(session + "\0" + message)[:16]
         with store.db() as db:
             changed = db.execute(
                 "UPDATE pair_sessions SET turn=?, initial=NULL,hints=0 WHERE session=? AND turn=?",
@@ -610,28 +646,14 @@ def sync_steering(folder, cfg, session, sid):
 
 
 def _request(path, sid, since):
-    """Use only the actual parent prompt. Exclude chat history, system and tool messages."""
-    from .observe import _events
-
-    result = None
-    for kind, ts, d, child in _events(
-        path, since=since - 10, contains=('"userPromptSubmitted"', '"steering"')
-    ):
-        if not child and kind == "user.message" and d.get("delivery") == "steering":
-            result = (ts.timestamp(), d.get("content") or "")
-        if child or kind != "hook.start" or d.get("hookType") != "userPromptSubmitted":
-            continue
-        doc = d.get("input", {})
-        text = doc.get("prompt", "")
-        if (
-            doc.get("sessionId") == sid
-            and text
-            and not text.lstrip().startswith("<system_notification>")
-        ):
-            result = (ts.timestamp(), text)
-    if not result or result[0] < since - 10 or _reason(result[1]) != "eligible":
-        return None
-    return result[1]
+    """Exclude history, transformed prompts, tool results and child messages."""
+    parts = []
+    for _, text, _, joined in _instructions(path, sid, since):
+        if not joined:
+            parts.clear()
+        parts.append(text)
+    task = "\n\n".join(parts)
+    return task if task and _reason(task) == "eligible" else None
 
 
 def _outputs(unit):
@@ -873,6 +895,25 @@ def checkpoint(folder, cfg, session, sid=None):
         from .cli_pairs import end_turn
 
         end_turn(store, cfg, session, eligible[0], units)
+    elif units and sid:
+        # A steer can arrive after the first edit froze a parent task. Refresh only
+        # its instructions, once at delivery. Never replace an input or a worker brief.
+        direct = [u for u in units.values() if u["source"] == "parent" and "a" not in u]
+        if direct and (path := _session(Path(cfg["root"]), session, sid)):
+            task = _request(path, sid, eligible[1])
+            limit = cfg.get("max_task_bytes")
+            for unit in direct:
+                if task == unit["task"]:
+                    continue
+                if (
+                    task
+                    and task.startswith(unit["task"] + "\n\n")
+                    and (not limit or len(task.encode()) <= limit)
+                ):
+                    unit["task"] = task
+                else:
+                    # Skip this checkpoint only. Never score later edits against a stale prompt.
+                    unit["settled"] = True
     pending = {
         u["receipt"]: (rid, u)
         for rid, u in units.items()

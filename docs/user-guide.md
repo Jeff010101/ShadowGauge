@@ -101,7 +101,7 @@ With no reviewer configured, live evaluations use only the parent. Background ev
 
 Open the exact project root. Review the project hooks and any trust prompts. In VS Code run **Developer: Reload Window** and start a **new Copilot Agent chat**. Use your usual parent model.
 
-Try a normal task with two independent changes under the allowed paths, each with a test. No special command or explicit request for an A/B test is needed. The parent decides whether and how to delegate. It can keep working while a candidate finishes.
+Try a normal task with two independent changes under the allowed paths, each with a test. No special command or explicit request for an A/B test is needed. The parent decides whether and how to delegate. It can keep working while a candidate finishes. Copilot follow-up instructions stay with the original request when the prompt and interaction ID match.
 
 In PowerShell, check progress and generate a report.
 
@@ -160,9 +160,11 @@ For unified CLI comparisons the parent prepares an MCP ticket and the native age
 
 The CLI tools split large briefs and reviews into pages automatically. Reading more pages does not launch another API worker. Missing pages exclude the pair from matched comparisons.
 
-For native worker usage, check `A usage source` in the CSV exports. ShadowGauge reads the matching local worker transcript and keeps counts and model evidence without copying messages. Missing counts stay unknown. The report shows which worker lacked complete counts. On an existing Claude Code installation, finish active work, preview the original install command with `--replace --dry-run`, then use `--replace` to register `SubagentStop`. Start a new session.
+For native worker usage, check `A usage source` in the CSV exports. ShadowGauge reads the matching local worker transcript and keeps counts and model evidence without copying messages. Missing counts stay unknown. The report shows which worker lacked complete counts. When `Native redispatched` is `True`, only the last native worker’s usage is counted and shown separately. On an existing Claude Code installation, finish active work, preview the original install command with `--replace --dry-run`, then use `--replace` to register `SubagentStop`. Start a new session.
 
 For small changes to existing files, both workers can send exact replacements. ShadowGauge reconstructs the complete files from the same snapshot before review. Full-file proposals still work. No extra setup is needed.
+
+If two CLI tasks edit the same file, `parallel_changes` marks verified edits preserved in the proposals. Check that the changes work together. The parent controls what gets written.
 
 The parent calls `sg_choose` before editing and `sg_confirm` after writing the selected files. If the parent has already applied the entire selected proposal, ShadowGauge verifies the files during the choice. If the files have changed, ShadowGauge records the rating and file matches without offering a stale patch. A late choice stays out of blind comparisons. If confirmation is missing, the Stop hook checks the files at the end of the turn. A combined result or a tie without a pick can show file matches without awarding either worker a win. See [CLI evidence](personal-evaluation.md#cli-evidence) for verification and routing details.
 

@@ -755,6 +755,7 @@ def shadow_section(summary, rows, folder):
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
     extra.extend(["B calls with usage", "B request ms", "Read only", "Late judge group"])
     extra.extend(SELECTION_COLUMNS)
+    extra.append("Native redispatched")
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -817,6 +818,7 @@ def shadow_section(summary, rows, folder):
                 v(row.get("read_only")),
                 v(late_group(row)),
                 *(v(value) for value in selection_evidence(row)),
+                v(row.get("retried", False) if row.get("source") == "delegate" else None),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -902,13 +904,31 @@ def shadow_section(summary, rows, folder):
     workers = summary["worker_comparison"]
     if workers["pairs"]:
         top += "<h3>Matched worker comparisons</h3>"
-        if workers["tokens"]:
+        token_rows = [
+            [label, source, group["pairs"], f"{group['a']:,}", f"{group['b']:,}"]
+            for label, field in (
+                ("No redispatch", "tokens"),
+                ("Redispatched, final worker only", "redispatched_tokens"),
+                ("Unknown redispatch history", "unknown_scope_tokens"),
+            )
+            for source, group in workers[field].items()
+        ]
+        if token_rows:
             top += table(
-                ["Native counter", "Pairs with both totals", "Native tokens", "API tokens"],
                 [
-                    [source, group["pairs"], f"{group['a']:,}", f"{group['b']:,}"]
-                    for source, group in workers["tokens"].items()
+                    "Native scope",
+                    "Native counter",
+                    "Pairs with both totals",
+                    "Native tokens",
+                    "API tokens",
                 ],
+                token_rows,
+            )
+        if workers["redispatched"]:
+            top += (
+                f"<p>The native worker was relaunched on {workers['redispatched']} tasks. "
+                "The final worker's token count excludes the earlier attempt. "
+                "Timing and adoption still include these tasks.</p>"
             )
         top += (
             f"<p>Both workers completed {workers['pairs']} comparable tasks. "

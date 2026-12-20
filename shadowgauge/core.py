@@ -726,6 +726,18 @@ def _delivery(run, payload, text, arm):
     return {"edits": cache[arm]} if cache[arm] else full
 
 
+def _replacements(old, new):
+    """Line edits with context. Callers must check exact expansion before use."""
+    a, b = old.splitlines(True), new.splitlines(True)
+    return [
+        {
+            "old": "".join(a[group[0][1] : group[-1][2]]),
+            "new": "".join(b[group[0][3] : group[-1][4]]),
+        }
+        for group in difflib.SequenceMatcher(None, a, b).get_grouped_opcodes(2)
+    ]
+
+
 def _compact_edits(payload, text, full):
     size = len(json.dumps(full, ensure_ascii=False).encode())
     base = payload["base"]
@@ -740,15 +752,7 @@ def _compact_edits(payload, text, full):
         if not old:
             edits.append({"path": path, "old": "", "new": new})
             continue
-        a, b = old.splitlines(True), new.splitlines(True)
-        for group in difflib.SequenceMatcher(None, a, b).get_grouped_opcodes(2):
-            edits.append(
-                {
-                    "path": path,
-                    "old": "".join(a[group[0][1] : group[-1][2]]),
-                    "new": "".join(b[group[0][3] : group[-1][4]]),
-                }
-            )
+        edits.extend({"path": path, **change} for change in _replacements(old, new))
     if len(json.dumps({"edits": edits}, ensure_ascii=False).encode()) < size:
         try:
             if edited_files(base, edits, single) == text:
@@ -1269,7 +1273,7 @@ class Engine:
         }
 
     def review(self, pair, *, part=None):
-        with self.store.edit(pair) as r:
+        with self.store.locked_run(pair) as (db, r):
             if part is not None and r["stage"] != "reviewed":
                 raise ValueError("Start sg_review with just the pair ID.")
             if r["stage"] not in ("ready", "reviewed"):
@@ -1280,11 +1284,19 @@ class Engine:
                 r.get("cli_pair")
                 and r["stage"] == "ready"
                 and r["kind"] not in ("answer", "artifact")
-                and isinstance(current, dict)
             ):
-                from .cli_pairs import edit_targets
+                from .cli_pairs import edit_targets, preserve_siblings
 
-                current = edit_targets(p, current)
+                if isinstance(current, dict):
+                    current = edit_targets(p, current)
+                if current != p["base"]:
+                    preserve_siblings(db, pair, p, current)
+                    if not p.get("parallel_changes"):
+                        raise ValueError(
+                            "Source changed. If a parallel edit awaits sg_confirm, confirm it "
+                            "before retrying review. Otherwise keep the current files and skip this pair."
+                        )
+                    r["parallel_change_count"] = len(p["parallel_changes"])
             if current != p["base"]:
                 raise ValueError("Source changed. Discard this comparison.")
             if "plan" in p:
@@ -1323,7 +1335,15 @@ class Engine:
                     if p.get("changed_references")
                     else {}
                 ),
+                **(
+                    {"parallel_changes": p["parallel_changes"]} if p.get("parallel_changes") else {}
+                ),
                 "next": (
+                    "Proposals preserve verified parallel edits. Check their compatibility. "
+                    if p.get("parallel_changes")
+                    else ""
+                )
+                + (
                     "Recheck changed_references for compatibility. Never revert those files. "
                     if p.get("changed_references")
                     else ""
