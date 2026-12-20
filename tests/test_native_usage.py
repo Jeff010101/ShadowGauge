@@ -63,6 +63,14 @@ class Claude(UsageCase):
         submit = msg("submit", [TOOL])
         done = msg("done", [DONE])
         self.assertTrue(self.run_(*read("Read", "read"), submit, done)["extra_sources"])
+        incomplete = msg("submit", [TOOL], usage=None)
+        self.assertEqual(
+            self.run_(*read("Read", "read"), incomplete, done), {"extra_sources": True}
+        )
+        self.assertIsNone(self.run_(*read("Read", "read", True), incomplete, done))
+        self.assertIsNone(
+            self.run_(*read("Read", "read"), incomplete, msg("x", [DONE], sid="other"))
+        )
         for rows in (
             (*read("Read", "read", True), submit, done),
             (*read("ToolSearch", "read"), submit, done),
@@ -71,6 +79,13 @@ class Claude(UsageCase):
             (*read("Read", "read"), {"type": "user", "message": {"content": "new"}}, submit, done),
         ):
             self.assertNotIn("extra_sources", self.run_(*rows))
+
+    def test_claude_page_read_is_not_a_submission(self):
+        page = msg("page", [dict(TOOL, input={"ref": PAIR, "part": "2"})])
+        self.assertIsNone(self.run_(page, msg("done", [DONE])))
+        self.assertEqual(
+            self.run_(page, msg("submit", [TOOL]), msg("done", [DONE]))["usage_calls"], 3
+        )
 
     def test_mismatched_duplicate(self):
         self.assertIsNone(
@@ -187,6 +202,17 @@ class Codex(UsageCase):
             )
 
         self.assertTrue(self.run_(START, shell(0), CALL, tok(10, 5), END)["extra_sources"])
+        for records in (
+            [],
+            [tok(5, 1, total=5)],
+            [tok(2, 1), tok(2, 1)],
+            [tok(1, 1, delta={"input_tokens": -1})],
+        ):
+            self.assertEqual(
+                self.run_(START, *records, shell(0), CALL, END), {"extra_sources": True}
+            )
+            self.assertIsNone(self.run_(START, *records, shell(1), CALL, END))
+        self.assertIsNone(self.run_(START, shell(0), CALL, tok(1, 1, thread="other"), END))
         for rows in ((shell(1), CALL), (shell(0), START, CALL), (CALL, shell(0))):
             self.assertNotIn("extra_sources", self.run_(START, *rows, tok(10, 5), END))
 

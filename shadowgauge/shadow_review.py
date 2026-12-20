@@ -204,9 +204,11 @@ def worker_comparison(paired):
         if r.get("source") == "delegate" and r.get("parity") is True and r.get("comparable") is True
     ]
     usage = {}
+    gaps = Counter()
     for row in rows:
         a, b = _tokens(row["a"]), _tokens(row["b"])
         if a is None or b is None:
+            gaps[a is None, b is None] += 1
             continue
         source = row["a"].get("usage_source")
         if source not in ("codex_turn", "claude_messages"):
@@ -223,7 +225,10 @@ def worker_comparison(paired):
     return {
         "pairs": len(rows),
         "tokens": usage,
-        "missing_tokens": len(rows) - sum(group["pairs"] for group in usage.values()),
+        "missing_tokens": sum(gaps.values()),
+        "native_only_missing": gaps[True, False],
+        "api_only_missing": gaps[False, True],
+        "both_missing": gaps[True, True],
         "timed": len(leads),
         "api_first": sum(ms > 0 for ms in leads),
         "native_first": sum(ms < 0 for ms in leads),

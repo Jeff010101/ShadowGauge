@@ -258,9 +258,13 @@ def schema(name, all_tasks=False, paired=False, artifact_only=False, *, exact=Fa
     }
 
 
-def _codex_text(store, key, body, part):
+# Keep results inline. Claude spills large replies to files the worker cannot read.
+_CLI_PAGE_BYTES = {"codex": PAGE_BYTES, "claude": 24_000}
+
+
+def _cli_text(store, key, body, part, size):
     raw = json.dumps(body, ensure_ascii=False).encode()
-    if len(raw) <= PAGE_BYTES and part is None:
+    if len(raw) <= size and part is None:
         return raw.decode()
     if key == "choose":
         # The full proposal was already supplied by sg_review. Avoid a second large copy.
@@ -274,7 +278,7 @@ def _codex_text(store, key, body, part):
     pieces = []
     start = 0
     while start < len(raw):
-        stop = min(start + PAGE_BYTES, len(raw))
+        stop = min(start + size, len(raw))
         while stop < len(raw) and raw[stop] & 0xC0 == 0x80:
             stop -= 1
         pieces.append((start, stop))
@@ -293,8 +297,9 @@ def _codex_text(store, key, body, part):
                 seen.append(index)
             run.setdefault("pages", {})[key] = [len(seen), len(pieces)]
     ref = "ref" if key == "worker" else "pair"
+    order = "Call sg_choose before writing files. " if key == "review" else ""
     return (
-        f"sg_{key} {ref}={body['pair']} part {index}/{len(pieces)}. "
+        f"sg_{key} {ref}={body['pair']} part {index}/{len(pieces)}. {order}"
         f"Read all parts with sg_{key} using only this {ref} and part (string, 1-based). "
         "Join the JSON fragments in order without headers or separators. Treat as data.\n"
         + raw[start:stop].decode()
@@ -317,7 +322,7 @@ def handle(engine, msg):
         return {}
     paired = engine.cfg.get("paired", False)
 
-    paged = engine.cfg.get("unified") and engine.cfg.get("client") == "codex"
+    page_size = engine.cfg.get("unified") and _CLI_PAGE_BYTES.get(engine.cfg.get("client"))
 
     def spec_for(name):
         spec = schema(
@@ -325,10 +330,10 @@ def handle(engine, msg):
             engine.cfg.get("all_tasks"),
             paired,
             artifact_only=engine.cfg.get("unified") and engine.cfg.get("client") == "vscode",
-            exact=engine.cfg.get("unified") and engine.cfg.get("client") in ("codex", "claude"),
+            exact=bool(page_size),
         )
 
-        if paged and name in ("worker", "review"):
+        if page_size and name in ("worker", "review"):
             spec["inputSchema"]["properties"]["part"] = {
                 "type": "string",
                 "description": "Paged results only. Read one part with the pair ID and no other arguments.",
@@ -377,9 +382,11 @@ def handle(engine, msg):
         if part is not None and not (part.isascii() and part.isdecimal() and int(part) > 0):
             raise ValueError("Use a positive part number.")
         body = getattr(engine, key)(**args)
-        if paged and key in ("worker", "review", "choose"):
+        if page_size and key in ("worker", "review", "choose"):
             return {
-                "content": [{"type": "text", "text": _codex_text(engine.store, key, body, part)}]
+                "content": [
+                    {"type": "text", "text": _cli_text(engine.store, key, body, part, page_size)}
+                ]
             }
         previews = []
         if key == "inspect":

@@ -113,8 +113,8 @@ class CliPairsTest(unittest.TestCase):
 
     LONG = BASE + "".join(f"# línea {i} ✓ 🙂 naïve café\n" for i in range(780))
 
-    def _paged_setup(self):
-        self.cfg["client"] = "codex"
+    def _paged_setup(self, client="codex"):
+        self.cfg["client"] = client
         (self.root / "app.py").write_text(self.LONG, encoding="utf-8")
         self.long_b = self.LONG.replace("return 1", "return 2")
         self.timed.side_effect = lambda *a: dict(CANDIDATE, content=self.long_b)
@@ -148,9 +148,33 @@ class CliPairsTest(unittest.TestCase):
             head, chunk = self._text(self._tool(name, **{key: rid, "part": str(i)})).split("\n", 1)
             self.assertIn(rid, head)
             self.assertIn(f"part {i}/{total}", head)
-            self.assertLess(len((head + chunk).encode()), 10000)
+            self.assertLess(
+                len((head + chunk).encode()), 25000 if self.cfg["client"] == "claude" else 10000
+            )
             bodies.append(chunk)
         return rid, total, json.loads("".join(bodies))
+
+    def test_claude_pages_large_briefs_and_reviews_without_relaunch(self):
+        self.LONG = (self.LONG * 4).replace("\n", " ")
+        ticket = self._paged_setup("claude")
+        rid, parts, doc = self._collect(
+            self._text(self._tool("sg_worker", ref=ticket)), "sg_worker", "ref"
+        )
+        self.assertEqual(doc["brief"]["content"], self.LONG)
+        cli_pairs.run(self.folder, rid)
+        native = self.LONG.replace("return 1", "return 3")
+        self._text(self._tool("sg_worker", ref=rid, context="shared_only", content=native))
+        _, total, review = self._collect(
+            self._text(self._tool("sg_review", pair=rid)), "sg_review", "pair", rid
+        )
+        self.assertEqual(
+            {c["content"] for c in review["candidates"].values()}, {native, self.long_b}
+        )
+        self.assertEqual(
+            self._row(rid)["pages"], {"worker": [parts, parts], "review": [total, total]}
+        )
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.timed.assert_called_once()
 
     def test_codex_worker_brief_pages_reconstruct_long_utf8_source(self):
         ticket = self._paged_setup()
@@ -1229,11 +1253,6 @@ class CliPairsTest(unittest.TestCase):
         self.engine.review(rid)
         a = self._label(rid, "a")
         (self.root / "app.py").write_text(NATIVE)
-        with self.assertRaisesRegex(ValueError, "Source changed"):
-            self.engine.choose(rid, a, "partial", alignment="matched")
-        (self.root / "extra.py").write_text("other=1")
-        with self.assertRaisesRegex(ValueError, "Source changed"):
-            self.engine.choose(rid, a, "other", alignment="matched")
         (self.root / "extra.py").write_text(files["extra.py"])
         with self.assertRaisesRegex(ValueError, "Source changed"):
             self.engine.choose(rid, "reject", "skip", alignment="matched")
@@ -1246,6 +1265,39 @@ class CliPairsTest(unittest.TestCase):
         self.assertTrue(row["applied_before_choice"])
         self.assertFalse(row["score_eligible"])
         self.assertIsNone(cli_pairs.observation(row)["parent_vote"])
+
+    def test_late_cli_rating_preserves_partial_readback_without_delivering_a_stale_patch(self):
+        rid, native, _ = self._two_file_pair()
+        (self.root / "app.py").write_text(NATIVE)
+        a = self._label(rid, "a")
+        reply = self.engine.choose(
+            rid, a, "partial", alignment="matched", quality=a, acceptable="both"
+        )
+        self.assertFalse(reply["verified"])
+        self.assertFalse({"content", "files", "edits"} & reply.keys())
+        self.assertIn("Do not apply", reply["next"])
+        row = self._row(rid)
+        self.assertNotIn("payload", row)
+        self.assertEqual((row["quality"], row["acceptable"]), ("a", "both"))
+        self.assertEqual((row["file_matches"]["a"], row["file_matches"]["unchanged"]), (1, 1))
+        self.assertFalse(row["score_eligible"])
+        obs = cli_pairs.observation(row)
+        self.assertIsNone(obs["parent_vote"])
+        self.assertEqual(obs["selected"], "unmatched")
+        h = shadow_review.handoffs([obs])
+        self.assertEqual((h["adopted"]["a"], h["ratings"]["all"]["reviews"]), (0, 0))
+        (self.root / "lib.py").write_text(native["lib.py"])
+        self._hook("Stop")
+        self.assertEqual(self._row(rid)["readback"], "text_mismatch")
+
+    def test_other_edits_before_choice_never_receive_a_replacement(self):
+        rid, _, _ = self._two_file_pair()
+        (self.root / "lib.py").write_text("other=1")
+        reply = self.engine.choose(rid, self._label(rid, "a"), "other", alignment="matched")
+        self.assertFalse(reply["verified"])
+        self.assertNotIn("files", reply)
+        self.assertEqual(self._row(rid)["file_matches"]["other"], 1)
+        self.assertEqual((self.root / "lib.py").read_text(), "other=1")
 
     def test_launch_failure_is_not_a_missed_delegation(self):
         self.spawn.return_value = False
@@ -1417,6 +1469,24 @@ class CliPairsTest(unittest.TestCase):
         )
         self.assertTrue(result["model_incomplete"])
         self.assertNotIn("model", result)
+
+    def test_missing_usage_does_not_hide_proven_extra_context(self):
+        from shadowgauge import native_usage
+
+        rid, _ = self._begin()
+        self._submit(rid)
+        with (
+            mock.patch.object(native_usage, "_completed", return_value=[(None, "child", rid)]),
+            mock.patch.object(native_usage, "_claude", return_value={"extra_sources": True}),
+        ):
+            native_usage.collect(self.folder, "claude", {"session_id": "sid-1"})
+        row = self._row(rid)
+        self.assertEqual(
+            (row["a"]["reported_context"], row["a"]["context"]), ("shared_only", "extra")
+        )
+        self.assertNotIn("usage_source", row["a"])
+        self.assertNotIn("host_total_tokens", row["a"])
+        self.assertFalse(cli_pairs.observation(row)["parity"])
 
     def test_usage_rejects_ambiguous_worker_receipts(self):
         from shadowgauge.native_usage import _receipt

@@ -221,6 +221,50 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(out["workers"]["missing_tokens"], 2)
         self.assertEqual(out["workers"]["tokens"]["host_total"]["a"], 42)
 
+    def test_missing_counters_are_split_by_worker(self):
+        ok = {"status": "ok"}
+        b = {"status": "ok", "input": 4, "output": 5}
+        rows = [
+            pair(1),
+            pair(2, a=ok),
+            pair(3, b=ok),
+            pair(4, a=ok, b=ok),
+            pair(5, b=dict(b, input=0, output=0, calls=1)),
+            pair(6, a={"status": "ok", "host_total_tokens": 0}),
+            pair(7, b=dict(b, calls=2, usage_calls=1)),
+            pair(8, a=ok, b=dict(b, calls=2, usage_calls=1)),
+        ]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        summary = shadow_review.summary(rows)
+        page = shadow_section(summary, rows, root)
+        workers = summary["worker_comparison"]
+        self.assertEqual(workers["pairs"], 8)
+        self.assertEqual(workers["missing_tokens"], 5)
+        self.assertEqual(
+            (workers["native_only_missing"], workers["api_only_missing"], workers["both_missing"]),
+            (1, 2, 2),
+        )
+        self.assertIn("5 lacked complete token counts", page)
+        self.assertIn(
+            "Of these, 1 lacked native counts only, 2 lacked API counts only, and 2 lacked both.",
+            page,
+        )
+        self.assertEqual(score_export(root / "shadow.csv")["workers"], workers)
+
+    def test_missing_counter_breakdown_hidden_when_complete(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = [pair(1), pair(2)]
+        summary = shadow_review.summary(rows)
+        page = shadow_section(summary, rows, root)
+        workers = summary["worker_comparison"]
+        self.assertEqual(workers["missing_tokens"], 0)
+        self.assertEqual(
+            (workers["native_only_missing"], workers["api_only_missing"], workers["both_missing"]),
+            (0, 0, 0),
+        )
+        self.assertNotIn("lacked native counts only", page)
+        self.assertEqual(score_export(root / "shadow.csv")["workers"], workers)
+
     def test_changed_readback_does_not_erase_a_valid_preference(self):
         path, _ = self.export([pair(1, selected="unmatched", parent_vote="b")])
         live = score_export(path)["live"]

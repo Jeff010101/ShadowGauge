@@ -35,7 +35,7 @@ def _receipt(text):
 def _claude(path, sid, agent, pair):
     """Count the final usage of each message once across streamed content blocks."""
     messages = {}
-    submitted = finished = extra = at_submission = False
+    submitted = finished = extra = at_submission = invalid_usage = False
     tools = set()
     fields = (
         "input_tokens",
@@ -56,7 +56,7 @@ def _claude(path, sid, agent, pair):
                 if content and not results:
                     messages.clear()
                     tools.clear()
-                    submitted = finished = extra = at_submission = False
+                    submitted = finished = extra = at_submission = invalid_usage = False
                 for block in results:
                     ref = block.get("tool_use_id")
                     if isinstance(ref, str) and ref in tools and not block.get("is_error"):
@@ -67,21 +67,25 @@ def _claude(path, sid, agent, pair):
                 return
             msg = item["message"]
             key, usage = msg.get("id"), msg.get("usage")
+            # A missing counter does not invalidate an observed tool result.
             if not isinstance(key, str) or not key or not _counts(usage, *fields):
-                return
-            data = (_model(msg.get("model")), *(usage[k] for k in fields))
-            prior = messages.get(key)
-            if prior is not None and (prior[:-1] != data[:-1] or prior[-1] > data[-1]):
-                return
-            messages[key] = data
+                invalid_usage = True
+            else:
+                data = (_model(msg.get("model")), *(usage[k] for k in fields))
+                prior = messages.get(key)
+                if prior is not None and (prior[:-1] != data[:-1] or prior[-1] > data[-1]):
+                    invalid_usage = True
+                messages[key] = data
             for block in msg["content"]:
                 if (
                     block.get("type") == "tool_use"
                     and block.get("name") == "mcp__shadowgauge__sg_worker"
                 ):
-                    ref = block["input"].get("ref")
+                    args = block["input"]
+                    ref = args.get("ref")
                     if ref == pair:
-                        submitted, at_submission = True, extra
+                        if "part" not in args:
+                            submitted, at_submission = True, extra
                     elif not re.fullmatch("[0-9a-f]{32}", ref or ""):
                         return
                 elif (
@@ -94,6 +98,8 @@ def _claude(path, sid, agent, pair):
                 finished = block.get("type") == "text" and _receipt(block.get("text")) == pair
     if not submitted or not finished:
         return
+    if invalid_usage:
+        return {"extra_sources": True} if at_submission else None
     models, inputs, read, written, outputs = zip(*messages.values())
     result = {
         "input": sum(inputs) + sum(read) + sum(written),
@@ -132,7 +138,7 @@ def _codex(path, sid, agent, pair):
             if kind == "event_msg" and data.get("type") == "task_started":
                 turn, usage, submitted = data.get("turn_id"), None, False
                 inputs = outputs = calls = 0
-                extra = at_submission = False
+                extra = at_submission = invalid_usage = False
             elif (
                 kind == "event_msg"
                 and turn
@@ -162,7 +168,8 @@ def _codex(path, sid, agent, pair):
                     return
                 delta = data.get("usage")
                 if not _counts(delta, "input_tokens", "output_tokens"):
-                    return
+                    invalid_usage = True
+                    continue
                 inputs += delta["input_tokens"]
                 outputs += delta["output_tokens"]
                 calls += 1
@@ -171,7 +178,7 @@ def _codex(path, sid, agent, pair):
                     usage["input_tokens"],
                     usage["output_tokens"],
                 ):
-                    return
+                    invalid_usage = True
             elif (
                 kind == "event_msg"
                 and data.get("type") == "task_complete"
@@ -180,10 +187,12 @@ def _codex(path, sid, agent, pair):
                 and data.get("turn_id") == turn
                 and _receipt(data.get("last_agent_message")) == pair
             ):
-                if not _counts(usage, "input_tokens", "output_tokens", "total_tokens"):
-                    return
-                if usage["input_tokens"] + usage["output_tokens"] != usage["total_tokens"]:
-                    return
+                if (
+                    invalid_usage
+                    or not _counts(usage, "input_tokens", "output_tokens", "total_tokens")
+                    or usage["input_tokens"] + usage["output_tokens"] != usage["total_tokens"]
+                ):
+                    return {"extra_sources": True} if at_submission else None
                 result = {
                     "input": usage["input_tokens"],
                     "output": usage["output_tokens"],
@@ -348,6 +357,16 @@ def _collect(folder, client, event, completed):
                     a = row["a"]
                     if a.get("usage_source"):
                         continue
+                    if usage.get("extra_sources"):
+                        a["extra_sources"] = True
+                        if a.get("context") == "shared_only":
+                            a.update(reported_context="shared_only", context="extra")
+                            if row.get("score_eligible"):
+                                row.update(
+                                    score_eligible=False, exclude_reason="extra_or_unknown_context"
+                                )
+                    if not usage.get("usage_source"):
+                        continue
                     if a.get("model_conflict"):
                         for key in ("model", "models", "model_source"):
                             usage.pop(key, None)
@@ -356,10 +375,4 @@ def _collect(folder, client, event, completed):
                         a["host_model"] = a["model"]
                     if client == "claude" and "host_total_tokens" in a:
                         a.setdefault("host_reported_tokens", a["host_total_tokens"])
-                    if usage.get("extra_sources") and a.get("context") == "shared_only":
-                        a.update(reported_context="shared_only", context="extra")
-                        if row.get("score_eligible"):
-                            row.update(
-                                score_eligible=False, exclude_reason="extra_or_unknown_context"
-                            )
                     a.update(usage, host_total_tokens=usage["input"] + usage["output"])

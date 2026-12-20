@@ -121,7 +121,7 @@ def worker_message(client, ticket, *, general_worker=False):
     )
     procedure = (
         f"Use only {tool}. If paged, read every part with ref=pair and part before submitting. "
-        if client == "codex"
+        if client in ("codex", "claude")
         else f"Use the same shadowgauge MCP tool {tool} twice. "
     )
     return (
@@ -1395,9 +1395,8 @@ class Engine:
             if already_applied:
                 if not (
                     r.get("cli_pair")
-                    and r["kind"] != "answer"
+                    and r["kind"] not in ("answer", "artifact")
                     and text is not None
-                    and current == text
                 ):
                     raise ValueError("Source changed. Do not apply this pair.")
                 r["applied_before_choice"] = True
@@ -1457,9 +1456,18 @@ class Engine:
                     r["payload"]["offered"] = _offered_hashes(p)
                     if already_applied:
                         result.update(self._confirm(db, r, current))
-                        result["next"] = (
-                            "Selected files already verified. Do not rewrite them or call sg_confirm."
-                        )
+                        if result["verified"]:
+                            result["next"] = (
+                                "Selected files already verified. Do not rewrite them or call sg_confirm."
+                            )
+                        else:
+                            # Record the late rating, but never offer a stale patch or let a
+                            # later rewrite convert this mismatch into a verified adoption.
+                            r.update(stage="decided", readback_ts=time.time())
+                            del r["payload"]
+                            result["next"] = (
+                                "Source changed. Keep the current files. Do not apply this pair or call sg_confirm."
+                            )
                         return result
                 elif isinstance(text, dict):
                     r["payload"]["files_expected"] = _file_hashes(p["file"], text)

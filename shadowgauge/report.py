@@ -913,7 +913,14 @@ def shadow_section(summary, rows, folder):
         top += (
             f"<p>Both workers completed {workers['pairs']} comparable tasks. "
             f"{workers['missing_tokens']} lacked complete token counts. "
-            "Worker totals can include cached inputs and exclude parent work. "
+            + (
+                f"Of these, {workers['native_only_missing']} lacked native counts only, "
+                f"{workers['api_only_missing']} lacked API counts only, "
+                f"and {workers['both_missing']} lacked both. "
+                if workers["missing_tokens"]
+                else ""
+            )
+            + "Worker totals can include cached inputs and exclude parent work. "
             "They cannot establish session savings or billing.</p>"
         )
         if workers["timed"]:
