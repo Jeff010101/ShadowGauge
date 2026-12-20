@@ -145,6 +145,9 @@ def enroll(folder, cfg, session, args, sid=None):
     if args.get("agent_type") != "sg-developer" or not isinstance(prompt, str):
         return {}
     marker = MARK.search(prompt)
+    if not marker and prompt.count("SG_FILES") == 1:
+        # Some Copilot tasks append the manifest to the final sentence.
+        marker = re.search(r"(?<=\s)SG_FILES[ \t]+(\[[^\r\n]*\])\s*\Z", prompt)
     if prompt.startswith(CONTRACT):
         # Copilot sometimes imitates the last rewritten tool call. Use its path
         # list only. Re-authorize and re-read every file from the workspace.
@@ -575,7 +578,8 @@ def edit_paths(event, root=None):
     """Use structured file targets only. Snapshot still enforces project and file scope."""
     from .tool_info import arguments
 
-    args = arguments(event.get("toolArgs", event.get("arguments")))
+    raw = event.get("toolArgs", event.get("arguments"))
+    args = arguments(raw)
     name = event.get("toolName", "edit")
     if name == "str_replace_editor" and args.get("command") not in (
         "create",
@@ -586,6 +590,17 @@ def edit_paths(event, root=None):
         return []
     if name == "apply_patch":
         patch = args.get("input", args.get("patch"))
+        if not args and isinstance(raw, str):
+            # Copilot may supply the patch itself or a JSON string, without an input key.
+            if raw.lstrip().startswith('"'):
+                try:
+                    raw = json.loads(raw)
+                except (ValueError, RecursionError):
+                    return []
+            if isinstance(raw, str) and re.fullmatch(
+                r"\s*\*\*\* Begin Patch\r?\n.*\n\*\*\* End Patch\s*", raw, re.DOTALL
+            ):
+                patch = raw
         if not isinstance(patch, str):
             return []
         paths = re.findall(

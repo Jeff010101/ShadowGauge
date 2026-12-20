@@ -462,6 +462,44 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(skip_counts(self.store, 0), {"edit_outside_checkout": 2})
         self.assertNotIn("private-probe", repr(self.rows("SELECT * FROM hook_skips")))
 
+    def test_copilot_raw_patch_freezes_project_files(self):
+        cfg = {**self.cfg, "client": "vscode"}
+        raw = "*** Begin Patch\n*** Update File: b.py\n@@\n-x=1\n+x=2\n*** End Patch"
+        (self.root / "b.py").write_text("x=1", "utf8")
+        event = {"sessionId": self.sid, "toolName": "apply_patch"}
+        for arg in (raw, json.dumps(raw), raw.replace("\n", "\r\n"), {"input": raw}):
+            self.assertEqual(handoff.edit_paths(dict(event, toolArgs=arg)), ["b.py"])
+        for bad in ("run " + raw, raw + "\ncommand", raw.split("*** End")[0]):
+            self.assertEqual(handoff.edit_paths(dict(event, toolArgs=bad)), [])
+        with (
+            patch.object(handoff, "_session", return_value=self.home / "events.jsonl"),
+            patch.object(handoff, "_request", return_value="Fix b.py"),
+            patch.object(handoff, "sync_steering"),
+        ):
+            on_event(self.store.folder, cfg, dict(event, toolArgs=raw), False, True)
+        parent = handoff.get(self.store, digest("tag\0parent"))
+        self.assertEqual(parent["base"], {"b.py": "x=1"})
+
+    def test_inline_manifest_at_end_of_delegation(self):
+        args = {"agent_type": "sg-developer"}
+
+        def enroll(prompt):
+            return handoff.enroll(self.store.folder, self.cfg, self.s, dict(args, prompt=prompt))
+
+        mark = 'SG_FILES ["a.py"]'
+        with (
+            patch.object(handoff, "_session", return_value=True),
+            patch.object(handoff, "_call", return_value=("inline", "main")),
+        ):
+            self.assertEqual(enroll("Fix it. " + mark + " later"), {})
+            self.assertEqual(enroll("Fix it. " + mark + " " + mark), {})
+            self.assertEqual(enroll("Fix it. " + mark + '"'), {})
+            result = enroll("Return the corrected implementation. " + mark)
+        self.assertIn("modifiedArgs", result)
+        unit = handoff.get(self.store, digest(self.s + "\0inline"))
+        self.assertEqual(unit["task"], "Return the corrected implementation.")
+        self.assertEqual(unit["base"], {"a.py": "x=1"})
+
     def test_expanded_followup_refreezes_sources(self):
         def enroll(doc):
             args = {
