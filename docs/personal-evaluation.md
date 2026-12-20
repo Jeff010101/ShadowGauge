@@ -201,6 +201,8 @@ The CSV field `CLI configured origin vs B` compares the scheme, hostname and eff
 
 For edits to existing files, both workers may send complete files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. When the same task adds a file, an edit with an empty search string supplies the entire new file. Use the same form to populate an empty file. Omitted existing files stay unchanged, including empty files. The reviewer sees complete reconstructed proposals.
 
+For a large multi-file change, either unified worker can use `stage` to keep complete files in its private workspace across replies. This runs no tests and changes no project files. Only `finish` submits the combined proposal for one review. Extra calls count toward time and usage. A single file must still fit in a reply unless the worker uses exact replacements.
+
 Claude Code and Codex workers can finish a call without returning a proposal. For registered attempts, an exact `unavailable` reply counts as a delivery failure and `denied` counts as an interruption. Repeated waits and end-of-turn notifications count once. A replacement preserves the original delegation count. Neither outcome is a quality verdict.
 
 For malformed JSON proposals, `reliability.csv` records the parser category in `json_error` and whether the endpoint reported a normal stop in `finish_reason`. In Copilot the native worker can expose a parse error without an endpoint stop reason. An unexpected end alone cannot establish a service cutoff. Explicit length stops are classified as `output_limit` separately.

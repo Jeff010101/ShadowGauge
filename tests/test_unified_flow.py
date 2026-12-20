@@ -944,6 +944,17 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(unit["handoff"], "review")
         self.assertNotIn("native_format", unit)
 
+    def test_native_stage_waits_for_finish_before_offering_one_pair(self):
+        self.publish_b()
+        out = self.deliver(response=json.dumps({"action": "stage", "files": {"a.py": "x=2"}}))
+        self.assertEqual(out["decision"], "block")
+        self.assertNotIn("x=2", out["reason"])
+        self.assertNotIn("handoff", handoff.get(self.store, self.rid))
+        self.deliver(ts=(time.time() + 5) * 1000, response='{"action":"finish"}')
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["handoff"], "review")
+        self.assertEqual(unit["a"]["files"], {"a.py": "x=2"})
+
     def test_checkpoint_after_chosen_adoption(self):
         self.publish_b()
         self.deliver(ts=(time.time() + 5) * 1000)

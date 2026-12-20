@@ -457,6 +457,9 @@ def brief(task, base, state):
             '{"action":"finish","files":{"path":[{"old":"unique exact text","new":"replacement"}]}}. '
             "Each old string must occur exactly once in the current text. Apply edits in order. "
             "For new files or larger edits, send complete updated files as strings instead. "
+            "If the full proposal may not fit in one reply, save complete files privately with "
+            '{"action":"stage","files":{"path":"complete text"}}. No tests run. '
+            "Finish with only the remaining files. Earlier changes are included automatically. "
             "Read and edit only exact keys from sources. Keep the answer outside files. "
             "This replaces code fences and edit blocks requested as a delivery format. "
             "Virtual tests use in-memory Python unittest with no project filesystem, writable "
@@ -497,9 +500,10 @@ def _action_key(action, overlay):
 def step(base, state, action, *, task="", feedback=False):
     """Single transition for both workers. Never consult the live checkout."""
     label = action.get("action") if isinstance(action, dict) else None
+    writes_files = label in ("test", "stage", "finish")
     # Validate file contents after expansion. Fragments alone are not Python modules.
     fields = action
-    if label in ("test", "finish") and isinstance(action.get("files"), dict):
+    if writes_files and isinstance(action.get("files"), dict):
         fields = {**action, "files": list(action["files"])}
     if not isinstance(action, dict) or not safe(fields):
         raise ValueError("invalid action")
@@ -508,7 +512,7 @@ def step(base, state, action, *, task="", feedback=False):
     # The same tool request can have a different answer after a virtual edit.
     key = _action_key(action, overlay)
     if key in seen:
-        if label in ("read", "search", "test", "finish"):
+        if writes_files or label in ("read", "search"):
             state["repeated_action"] = label
         raise ValueError("repeated action")
     files = {**base, **overlay}
@@ -530,7 +534,7 @@ def step(base, state, action, *, task="", feedback=False):
             p: [i for i, line in enumerate((text or "").splitlines(), 1) if action["query"] in line]
             for p, text in files.items()
         }
-    elif label in ("test", "finish"):
+    elif writes_files:
         changed = action.get("files", {})
         answer = action.get("answer", "")
         if (
@@ -584,10 +588,15 @@ def step(base, state, action, *, task="", feedback=False):
             if not (overlay or answer.strip()):
                 raise ValueError("empty proposal")
             return {"files": dict(overlay), "answer": "" if overlay else answer}
-        # The test already ran against its own edits. Repeating it adds no evidence.
-        if (tested := _action_key(action, overlay)) != key:
-            seen.append(tested)
-        result = check({**base, **overlay, **{k: changed[k] for k in scratch}})
+        # Repeating a stage or test after its own edits adds no evidence.
+        if (applied := _action_key(action, overlay)) != key:
+            seen.append(applied)
+        if label == "stage":
+            if not changed:
+                raise ValueError("empty proposal")
+            result = {"staged": sorted(changed), "next": "Finish with only the remaining files."}
+        else:
+            result = check({**base, **overlay, **{k: changed[k] for k in scratch}})
     else:
         raise ValueError("unknown action")
     seen.append(key)

@@ -104,6 +104,44 @@ class StepTests(unittest.TestCase):
             self.run_step({"action": "test", "files": {"evil.py": "x"}})
         chk.assert_not_called()
 
+    def test_stage_keeps_complete_files_private_until_finish(self):
+        first = {"action": "stage", "files": {"new.py": "z = 1\n"}}
+        second = {"action": "stage", "files": {"new.py": [{"old": "1", "new": "2"}]}}
+        with mock.patch("shadowgauge.shadow_agent.check") as check:
+            self.assertIsNone(self.run_step(first))
+            self.assertIsNone(self.run_step(second))
+            with self.assertRaisesRegex(ValueError, "repeated action"):
+                self.run_step(second)
+            self.assertNotIn("z = ", str(self.state["history"]))
+            out = self.run_step({"action": "finish", "files": {"a.py": "x = 2\n"}})
+        check.assert_not_called()
+        self.assertEqual(out["files"], {"new.py": "z = 2\n", "a.py": "x = 2\n"})
+        self.assertEqual(self.base, self.frozen)
+
+    def test_stage_cannot_publish_scratch_or_bypass_validation(self):
+        for files in ({}, {"test_other.py": "pass"}, {"a.py": "x\0"}):
+            with self.assertRaises(ValueError):
+                self.run_step({"action": "stage", "files": files})
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            step(
+                self.base, self.state, {"action": "stage", "files": {"a.py": "x"}}, task="Read-only"
+            )
+        self.assertEqual(self.state["overlay"], {})
+
+    def test_failed_api_finish_does_not_publish_a_staged_subset(self):
+        ask = mock.Mock(
+            side_effect=[
+                {"status": "ok", "content": {"action": "stage", "files": {"new.py": "private"}}},
+                {"status": "invalid", "format_reason": "invalid_json"},
+            ]
+        )
+        cfg = {"unified": True, "b": {"timeout": 30}}
+        result = agent(cfg, "Edit", self.base, 0, lambda: True, ask)
+        self.assertEqual(ask.call_args.args[1]["changes"], {"new.py": "private"})
+        self.assertEqual(result["status"], "invalid")
+        self.assertNotIn("content", result)
+        self.assertNotIn("private", str(result))
+
     def test_scratch_test_is_private_to_one_check(self):
         name = "tests/helper_test.py"
         with mock.patch("shadowgauge.shadow_agent.check", return_value="pass") as check:
