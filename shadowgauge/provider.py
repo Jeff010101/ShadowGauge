@@ -205,6 +205,14 @@ def api_key(s):
         return None
 
 
+class _ProposalError(ValueError):
+    """Separate a stable diagnostic from the validation message shown to a worker."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 def proposal(text):
     if (
         not isinstance(text, str)
@@ -212,21 +220,21 @@ def proposal(text):
         or "\0" in text
         or len(text.encode()) > MAX_OUTPUT
     ):
-        raise ValueError("Invalid, empty or oversized proposal.")
+        raise _ProposalError("file_content", "Invalid, empty or oversized proposal.")
     return text.replace("\r\n", "\n")
 
 
 def proposed_files(files, base):
     """Validate an entire replacement set before either arm can enter review."""
     if not isinstance(files, list) or len(files) != len(base):
-        raise ValueError("Supply a complete proposal for every path.")
+        raise _ProposalError("file_count", "Supply a complete proposal for every path.")
     result = {}
     for item in files:
         if not isinstance(item, dict) or set(item) != {"path", "content"}:
-            raise ValueError("Expected path and content for each proposed file.")
+            raise _ProposalError("file_keys", "Expected path and content for each proposed file.")
         path = item["path"]
         if not isinstance(path, str) or path not in base or path in result:
-            raise ValueError("Unexpected or duplicate proposed path.")
+            raise _ProposalError("file_path", "Unexpected or duplicate proposed path.")
         text = item["content"]
         result[path] = "" if text == "" and base[path] == "" else proposal(text)
     return {path: result[path] for path in base}
@@ -451,6 +459,8 @@ def _request(s, brief, trace):
             return dict(result, status="incomplete")
         answer = choice["message"].get("content")
         recovered = {}
+        if exact and not isinstance(answer, str):
+            return dict(result, status="invalid", format_reason="missing_content")
         if brief.get("mode") == "unit":
             from .shadow_agent import decode_action
 
@@ -539,8 +549,8 @@ def _request(s, brief, trace):
                 return dict(result, status="invalid", format_reason=action_reason(error))
             result["replacements"] = len(payload["edits"])
         elif "files" in brief:
-            if set(payload) != {"files"}:
-                raise ValueError("Expected only a files array.")
+            if not isinstance(payload, dict) or set(payload) != {"files"}:
+                return dict(result, status="invalid", format_reason="wrong_shape")
             text = proposed_files(
                 payload["files"], {f["path"]: f["content"] for f in brief["files"]}
             )
@@ -551,10 +561,14 @@ def _request(s, brief, trace):
                     result["notes"] = notes
             if brief.get("mode") in ("answer", "locate") and set(payload) != {"content"}:
                 raise ValueError("Expected content only.")
+            if not isinstance(payload, dict) or "content" not in payload:
+                return dict(result, status="invalid", format_reason="wrong_shape")
             text = proposal(payload["content"])
         if any(token in value for value in (text.values() if isinstance(text, dict) else [text])):
-            return dict(result, status="invalid")
+            return dict(result, status="invalid", format_reason="invalid_proposal")
         return dict(result, **recovered, status="ok", content=text)
+    except _ProposalError as error:
+        return dict(result, status="invalid", format_reason=error.reason)
     except TimeoutError:
         return dict(result, status="timeout")
     except ConnectionResetError:

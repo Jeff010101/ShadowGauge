@@ -2,15 +2,38 @@
 
 import http.client
 import json
+import os
 import sqlite3
 import time
 from contextlib import suppress
+from urllib.parse import urlsplit
 
 from . import handoff, shadow
 from .core import Store, digest, scrub, shared_brief
 from .integrations import load
 from .metrics import incomplete_delivery
 from .provider import timed_request
+
+
+def configured_origin(cfg):
+    """Compare the CLI environment with B without storing addresses or inferring providers."""
+
+    def origin(value):
+        if not isinstance(value, str) or any(c.isspace() for c in value):
+            return None
+        with suppress(ValueError):
+            url = urlsplit(value)
+            if url.scheme in ("http", "https") and url.hostname and url.username is None:
+                default = 443 if url.scheme == "https" else 80
+                return url.scheme, url.hostname, url.port if url.port is not None else default
+        return None
+
+    env = {"codex": "OPENAI_BASE_URL", "claude": "ANTHROPIC_BASE_URL"}
+    a = origin(os.environ.get(env[cfg["client"]]))
+    b = origin(cfg["b"].get("url"))
+    if a and b:
+        return "same" if a == b else "different"
+    return None
 
 
 def launch(store, cfg, row):
@@ -150,6 +173,39 @@ def run(folder, rid, review=False):
             )
     if live:
         delivered(store, cfg, row, "b", result)
+
+
+def end_turn(store, cfg, session, turn, units):
+    """Recover missing confirmations and count merged files without awarding a winner."""
+    from .core import Engine, _file_hashes, file_matches, snapshot
+
+    with store.db() as db:
+        pending = db.execute(
+            """SELECT r.id FROM units u JOIN runs r USING(id)
+            WHERE u.session=? AND u.turn=? AND json_extract(r.data,'$.cli_pair')=1
+            AND json_extract(r.data,'$.stage') IN ('selected','decided')
+            AND json_extract(r.data,'$.payload.offered') IS NOT NULL""",
+            (session, turn),
+        ).fetchall()
+    if not pending:
+        return
+    engine = Engine(cfg, store.folder)
+    for (rid,) in pending:
+        unit = units.get(rid)
+        if not unit or unit.get("read_only") or unit.get("backup") != cfg["backup"]:
+            continue
+        with suppress(KeyError, ValueError, TypeError, OSError, sqlite3.Error):
+            # Reading a checkout can invoke Git. Never hold up a concurrent delivery.
+            path = unit["file"]
+            current = snapshot(cfg, path, verification=True)
+            with store.locked_run(rid) as (db, row):
+                if row["stage"] == "selected":
+                    engine._confirm(db, row, current)
+                elif row["stage"] == "decided" and not row.get("readback"):
+                    offered = row["payload"]["offered"]
+                    counts = file_matches(current=_file_hashes(path, current), **offered)
+                    row.update(readback="observed", readback_ts=time.time(), file_matches=counts)
+                    del row["payload"]
 
 
 def observation(r):

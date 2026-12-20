@@ -754,6 +754,132 @@ class CliPairsTest(unittest.TestCase):
         self.assertIsNone(entry["ms"])
         self.assertIsNone(entry["calls"])
 
+    def _two_file_pair(self):
+        (self.root / "lib.py").write_text(BASE)
+        native = {"app.py": NATIVE, "lib.py": "def f():\n    return 4\n"}
+        cand = {"app.py": CANDIDATE["content"], "lib.py": "def f():\n    return 5\n"}
+        self.timed.side_effect = [dict(CANDIDATE, content=cand)]
+        ticket = self.engine.prepare(
+            paths=list(native), task="Change f in both.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        cli_pairs.run(self.folder, rid)
+        self.worker.worker(
+            rid, files=[{"path": k, "content": v} for k, v in native.items()], context="shared_only"
+        )
+        self.engine.review(rid)
+        return rid, native, cand
+
+    def test_claude_stop_records_combined_files_without_win_and_keeps_first_evidence(self):
+        import csv
+
+        from shadowgauge.report import shadow_section
+
+        os.environ["ANTHROPIC_BASE_URL"] = "https://EXAMPLE.invalid:443/private-route"
+        rid, native, cand = self._two_file_pair()
+        self.engine.choose(rid, "combined", "mix both", alignment="matched")
+        # The displayed alternatives are sealed at decision time. Background
+        # evaluator copies may disappear before the hook runs.
+        with self.engine.store.db() as db:
+            db.execute("UPDATE units SET data=json_remove(data,'$.b') WHERE id=?", (rid,))
+        (self.root / "app.py").write_text(native["app.py"])
+        (self.root / "lib.py").write_text(cand["lib.py"])
+        self._hook("Stop")
+        row = self._row(rid)
+        obs = cli_pairs.observation(row)
+        self.assertEqual(row["stage"], "decided")
+        self.assertNotIn("payload", row)
+        self.assertNotIn("private-route", json.dumps(row))
+        shadow_section(shadow_review.summary([obs]), [obs], self.folder)
+        with (self.folder / "shadow.csv").open(encoding="utf-8-sig", newline="") as f:
+            record = next(csv.DictReader(f))
+        self.assertEqual(record["Readback"], "observed")
+        self.assertEqual(record["CLI configured origin vs B"], "same")
+        self.assertEqual(
+            obs["file_matches"], {"a": 1, "b": 1, "same": 0, "unchanged": 0, "other": 0}
+        )
+        self.assertFalse(obs["verified"])
+        h = shadow_review.handoffs([obs])
+        self.assertEqual(h["adopted"], {"a": 0, "b": 0})
+        self.assertEqual(h["primary_adopted"], {"a": 0, "b": 0})
+        (self.root / "lib.py").write_text("x=9\n")
+        self._hook("Stop")
+        again = self._row(rid)
+        self.assertEqual(again["file_matches"], row["file_matches"])
+        self.assertEqual(again["stage"], "decided")
+
+    def test_cli_origin_hint_only_compares_valid_explicit_origins(self):
+        self.cfg["client"] = "codex"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(cli_pairs.configured_origin(self.cfg))
+            for url, expected in (
+                ("https://example.invalid/v1", "same"),
+                ("https://other.invalid", "different"),
+                ("https://example.invalid:8443", "different"),
+                ("http://example.invalid", "different"),
+                ("https://user@example.invalid/v1", None),
+                ("https://example.invalid:invalid", None),
+                ("https://[", None),
+                ("file:///tmp", None),
+            ):
+                os.environ["OPENAI_BASE_URL"] = url
+                self.assertEqual(cli_pairs.configured_origin(self.cfg), expected)
+
+    def test_codex_stop_confirms_forgotten_selected_choice_on_exact_match(self):
+        self.cfg["client"] = "codex"
+        rid, _, cand = self._two_file_pair()
+        self.engine.choose(rid, self._label(rid, "b"), "candidate", alignment="matched")
+        self.assertEqual(self._row(rid)["stage"], "selected")
+        for name, text in cand.items():
+            (self.root / name).write_text(text)
+        self._hook("Stop", turn_id="current")
+        row = self._row(rid)
+        self.assertEqual(row["stage"], "verified")
+        obs = cli_pairs.observation(row)
+        self.assertTrue(obs["verified"])
+        self.assertEqual(obs["selected"], "b")
+        self.assertEqual(obs["file_matches"]["b"], 2)
+
+    def test_claude_stop_with_no_edits_after_tie_without_take_is_not_adoption(self):
+        rid, _, _ = self._two_file_pair()
+        self.engine.choose(rid, "tie", "either", alignment="matched")
+        self._hook("Stop")
+        row = self._row(rid)
+        self.assertNotEqual(row["stage"], "verified")
+        obs = cli_pairs.observation(row)
+        self.assertFalse(obs["verified"])
+        self.assertNotIn(obs.get("selected"), ("a", "b"))
+        self.assertEqual(shadow_review.handoffs([obs])["adopted"], {"a": 0, "b": 0})
+        self.assertEqual((self.root / "app.py").read_text(), BASE)
+        self.assertEqual((self.root / "lib.py").read_text(), BASE)
+        self.assertEqual(obs["file_matches"]["unchanged"], 2)
+
+    def test_stop_never_attributes_another_turn_or_an_unreadable_file(self):
+        rid, native, _ = self._two_file_pair()
+        self.engine.choose(rid, "combined", "mix both", alignment="matched")
+        (self.root / "lib.py").write_bytes(b"\0")
+        self._hook("Stop")
+        self.assertNotIn("file_matches", self._row(rid))
+        with self.engine.store.db() as db:
+            db.execute("UPDATE units SET turn=? WHERE id=?", ("previous", rid))
+        for name, text in native.items():
+            (self.root / name).write_text(text)
+        self._hook("Stop")
+        self.assertNotIn("file_matches", self._row(rid))
+
+    def test_stop_confirmation_respects_drift_and_completed_evidence(self):
+        rid, native, cand = self._two_file_pair()
+        self.engine.choose(rid, self._label(rid, "b"), "best", alignment="matched")
+        (self.root / "app.py").write_text(native["app.py"])
+        self._hook("Stop")
+        self.assertEqual(self._row(rid)["readback"], "text_mismatch")
+        for name, text in cand.items():
+            (self.root / name).write_text(text)
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+        (self.root / "lib.py").write_text("revision")
+        self._hook("Stop")
+        self.assertEqual(self._row(rid)["file_matches"]["b"], 2)
+
     def test_readback_requires_an_edit_checkpoint(self):
         row = {
             "kind": "answer",

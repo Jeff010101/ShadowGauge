@@ -179,6 +179,15 @@ def _file_hashes(path, values):
     return {k: digest(v) for k, v in files.items()}
 
 
+def _offered_hashes(p):
+    """Only proposals visible at review may earn a file match."""
+    offered = {"base": _file_hashes(p["file"], p["base"])}
+    for arm, text in p["attempts"].items():
+        if text is not None:
+            offered[arm] = _file_hashes(p["file"], text)
+    return offered
+
+
 def service_label(cfg, arm):
     """Differentiate two hosts offering the same model without exporting endpoints."""
     if arm not in cfg:
@@ -405,7 +414,8 @@ class Store:
 
                     discard(self, rid)
                 run.pop("payload")
-                run["stage"] = "expired"
+                if run["stage"] != "decided":
+                    run["stage"] = "expired"
                 db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), rid))
 
     @contextlib.contextmanager
@@ -942,7 +952,11 @@ class Engine:
             if self.cfg.get("cursor_cli"):
                 run["cursor_cli"] = True
             if cli_pair:
+                from .cli_pairs import configured_origin
+
                 run["cli_pair"] = True
+                if hint := configured_origin(self.cfg):
+                    run["configured_origin"] = hint
                 if (
                     retried
                     and worker_choice
@@ -1331,12 +1345,7 @@ class Engine:
                     "base_hash": p["base_hash"],
                 }
                 if r.get("cli_pair"):
-                    # Only sealed proposals were visible. A late response cannot earn a file match.
-                    evidence = {"base": _file_hashes(p["file"], p["base"])}
-                    for arm, proposal_text in p["attempts"].items():
-                        if proposal_text is not None:
-                            evidence[arm] = _file_hashes(p["file"], proposal_text)
-                    r["payload"]["offered"] = evidence
+                    r["payload"]["offered"] = _offered_hashes(p)
                     if already_applied:
                         result.update(self._confirm(db, r, current))
                         result["next"] = (
@@ -1354,6 +1363,8 @@ class Engine:
                 )
             else:
                 r["stage"] = "decided"
+                if r.get("cli_pair") and decision in ("combined", "tie"):
+                    r["payload"] = {"offered": _offered_hashes(p)}
                 result["next"] = "Continue with normal host tools. No individual adoption credited."
             if self.cfg.get("paired") and r["stage"] == "decided":
                 result["next"] += (

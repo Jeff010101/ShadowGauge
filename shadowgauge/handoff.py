@@ -851,6 +851,10 @@ def checkpoint(folder, cfg, session, sid=None):
     if not eligible:
         return
     units = _units(store, session, eligible[0])
+    if units and cfg.get("client") in ("codex", "claude"):
+        from .cli_pairs import end_turn
+
+        end_turn(store, cfg, session, eligible[0], units)
     pending = {
         u["receipt"]: (rid, u)
         for rid, u in units.items()

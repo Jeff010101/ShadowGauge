@@ -40,7 +40,7 @@ The parent assesses each proposal against the request before choosing. ShadowGau
 | `Parent decision` | The explicit review verdict, when available. A tie can still have a chosen label. |
 | `Parent choice` | The label the parent chose, or its response if it chose neither label. |
 | `Identical proposals` | Whether the two proposals shown to the parent were identical. A blank or dash means the evidence is unavailable. |
-| `Readback` | Whether the complete set of files matched A or B at the checkpoint. `same` means both match, `unchanged` means no change and `unmatched` means neither proposal matches. |
+| `Readback` | Whether the complete set of files matched A or B at the checkpoint. `same` means both match, `unchanged` means no change and `unmatched` means neither proposal matches. `observed` records a file check after a combined decision or a tie without a pick. Neither worker receives adoption credit. |
 
 When the parent picks a label between identical proposals, the export keeps its choice. The summary counts that pick under `same` and gives neither worker exclusive credit. Explicit quality and acceptability ratings still count. For generated artifacts, equality requires matching generators and matching output files.
 
@@ -129,6 +129,10 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 For a slow Copilot delegation, check `shadow.handoff.candidate_pending_native` in status. It counts running delegations where an API result is available and the observer has yet to see native completion. In `shadow.csv`, native turns cover only matched start and end events for that worker. A turn without a visible message or tool call is not proof of a retry or a provider failure.
 
 ## CLI evidence
+
+In unified mode the Stop hook checks pending selections from the current turn if the parent skipped `sg_confirm`. A missing or unreadable file leaves adoption unverified. For combined decisions and ties without a pick, the hook checks files against the proposals shown at review. The first successful check is retained. The hook never writes a proposal or waits for a worker.
+
+The CSV field `CLI configured origin vs B` compares the scheme, hostname and effective port of the CLI environment (`OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`) with B. Only `same` or `different` is recorded. A blank or dash means unknown. Profiles may override environment variables, and a single gateway can route to many models. Use this hint to investigate shared routing. It cannot establish provider identity or change a model comparison.
 
 For edits to existing files, both workers may send complete files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. When the same task adds a file, an edit with an empty search string supplies the entire new file. Use the same form to populate an empty file. Omitted existing files stay unchanged, including empty files. The reviewer sees complete reconstructed proposals.
 

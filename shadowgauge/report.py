@@ -65,6 +65,7 @@ WORKER_COLUMNS = [
     "Brief parts served",
     "Review parts served",
     "B lead at review ms",
+    "CLI configured origin vs B",
 ]
 
 
@@ -81,6 +82,7 @@ def _worker_evidence(row):
             for key in ("worker", "review")
         ),
         row.get("review_lead_ms"),
+        row.get("configured_origin"),
     ]
 
 
@@ -612,7 +614,7 @@ def shadow_section(summary, rows, folder):
                 v(r.get("acceptable")),
                 v(r.get("quality")),
                 v(r.get("parent_vote")),
-                v(r.get("selected")),
+                v(r.get("selected") or ("observed" if r.get("readback") == "observed" else None)),
                 v(r.get("parity")),
                 v(r.get("lead_ms")),
                 v(r.get("delivery_ms")),

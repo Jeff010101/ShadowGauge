@@ -245,6 +245,26 @@ class ExampleAPICredentialTests(unittest.TestCase):
             self.assertEqual(out["format_reason"], "outside_snapshot")
             self.assertNotIn("other.py", json.dumps(out))
 
+    def test_rejected_full_file_proposals_only_record_structural_reasons(self):
+        brief = self.exact_brief({"a.py": "x = 1\n", "b.py": "y = 2\n"}, None)
+        a = {"path": "a.py", "content": "ok"}
+        for payload, reason in (
+            (None, "missing_content"),
+            ({"result": self.secret}, "wrong_shape"),
+            ({"files": [a]}, "file_count"),
+            ({"files": [a, {"path": self.secret}]}, "file_keys"),
+            ({"files": [a, a]}, "file_path"),
+            ({"files": [a, {"path": self.secret, "content": "x"}]}, "file_path"),
+            ({"files": [a, {"path": "b.py", "content": ""}]}, "file_content"),
+        ):
+            with self.subTest(reason=reason), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, json.dumps(payload) if payload is not None else None)
+                out = request(self.service, brief)
+                self.assertEqual(out["status"], "invalid")
+                self.assertEqual(out["format_reason"], reason)
+                self.assertNotIn("content", out)
+                self.assertNotIn(self.secret, json.dumps(out))
+
     def test_exact_edits_never_return_credential(self):
         single = self.exact_brief("x = 1\n")
         multi = self.exact_brief({"a.py": "x = 1\n", "b.py": "y\n"}, None)
