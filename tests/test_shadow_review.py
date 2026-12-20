@@ -98,6 +98,35 @@ class ShadowReviewTests(unittest.TestCase):
             )
             self.assertNotIn("private", json.dumps(row))
 
+    def test_review_usage_preserves_partial_retries_and_zero(self):
+        ask = mock.Mock(
+            side_effect=[
+                {"status": "invalid"},
+                {"status": "ok", "content": "tie", "input": 6, "output": 2},
+            ]
+        )
+        reply = sr.blind("job", {}, {}, {}, ask)
+        self.assertIsNone(reply["judge_input"])
+        self.assertIsNone(reply["judge_output"])
+        known = {"tokens": 8, "with_usage": 1, "calls": 2}
+        self.assertEqual(sr.summary([reply])["judge_usage"], known)
+        for source in ("parent", "passive", "replay"):
+            self.assertEqual(sr.summary([dict(reply, source=source)])[source]["judge_usage"], known)
+        audit = {k.replace("judge_", "audit_"): v for k, v in reply.items()}
+        self.assertEqual(sr.audits([audit])["usage"], known)
+        self.assertIsNone(sr.summary([])["judge_tokens"])
+
+    def test_legacy_review_usage_requires_both_counts(self):
+        rows = [
+            {"judge_status": "ok", "judge_input": i, "judge_output": o, "judge_calls": n}
+            for i, o, n in [(0, 0, 1), (3, 4, 2), (None, None, 2), (5, None, 1), (1, True, 1)]
+        ]
+        self.assertEqual(
+            sr.summary(rows)["judge_usage"], {"tokens": 7, "with_usage": 3, "calls": 7}
+        )
+        self.assertEqual(sr.review_usage(rows[:1])["tokens"], 0)
+        self.assertIsNone(sr.review_usage(rows[2:])["tokens"])
+
     def test_unknown_judge_and_zero(self):
         out, _ = run("X", False, ms=0, input=0, output=True)
         self.assertIsNone(out["judge_model"])

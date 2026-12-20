@@ -11,6 +11,8 @@ The current priority is personal evaluation in VS Code Copilot, Codex CLI and Cl
 - Edits that reached disk recorded separately from quality ratings, since two proposals can be equally good when only one is used.
 - Related files kept together, with adoption verified and generated artifacts inspected separately.
 
+Run live trials in an ongoing, authorized development session whenever possible. Each trial should advance a real deliverable with independent acceptance checks. Use isolated examples for controlled failures or when testing would interrupt active work.
+
 Confirm that ordinary requests yield several independent comparisons in parallel and on follow-ups.
 
 Move on when each client can demonstrate recovery, timely delivery, accurate readback and separate quality and reliability metrics. Document gaps where the host cannot provide evidence.

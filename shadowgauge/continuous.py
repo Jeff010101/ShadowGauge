@@ -324,7 +324,19 @@ def on_event(folder, cfg, event, followup, tool):
             return {}
         if name == "shadowgauge-sg_prepare" and cfg["client"] == "vscode":
             from .observe import ordinary_background_active
+            from .tool_info import arguments
 
+            # Older client sessions may still advertise text kinds that Engine.prepare rejects.
+            if cfg.get("unified") and "toolResult" not in event:
+                kind = arguments(event.get("toolArgs")).get("kind")
+                if kind and kind != "artifact":
+                    return {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            "This ticket is only for generated binary outputs. Delegate the original "
+                            "task to sg-developer with SG_FILES. No MCP preparation or retry is needed."
+                        ),
+                    }
             if (
                 "toolResult" not in event
                 and cfg.get("shadow")
@@ -487,7 +499,7 @@ def on_event(folder, cfg, event, followup, tool):
 
             return {
                 "additionalContext": (
-                    "For this follow-up, delegate fresh independent work to sg-developer in parallel "
+                    "For this follow-up, delegate independent code, text and analysis tasks to sg-developer in parallel "
                     "before starting it yourself. End each prompt with SG_FILES and a JSON path array. "
                     "List final project paths, including tests and scripted writes. Summarize external "
                     "findings in the task and omit scratch paths. Keep integration in the parent. Respect opt-outs, "

@@ -645,8 +645,13 @@ def render(cfg, folder, entry, old, hook):
         if hook and not cfg.get("paired"):
             files[".github/hooks/shadowgauge.json"] = vscode_hook(base, folder, 4)
 
+        description = (
+            "Generate binary artifacts from a ShadowGauge ticket only"
+            if cfg.get("unified")
+            else "Independent paired implementation worker"
+        )
         files[".github/agents/shadowgauge.agent.md"] = (
-            "---\nname: shadowgauge\ndescription: Independent paired implementation worker\n"
+            f"---\nname: shadowgauge\ndescription: {description}\n"
             "user-invocable: false\n"
             + (f"model: {model_line}\nmodel-policy: required\n" if requested else "")
             + f"tools: {json.dumps(worker_tools)}\n---\n{worker}\n"

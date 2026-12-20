@@ -80,6 +80,8 @@ Blank fields indicate missing evidence. Direct API requests report local retries
 
 The background judge can return an explanation followed by a single JSON verdict on its own final line. The CSV marks this as `final_verdict` in `Judge format recovered`. Multiple verdict objects, extra keys or text after the verdict invalidate this recovery. `Judge format error` records the final format failure when available. Explanations are discarded.
 
+Review token totals include each call that reported both input and output, including formatting retries. Coverage counts calls, so a successful retry with 80 reported tokens after an unmetered attempt appears as `80 (1/2 calls)`. That subtotal is a lower bound. If neither call reports usage, the total stays unknown. Judge and audit columns in `shadow.csv` separate known subtotals, metered calls and all calls. The input and output columns require complete reporting for the respective count.
+
 ## Failure labels
 
 | Signal | Interpretation |

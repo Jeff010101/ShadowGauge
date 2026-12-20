@@ -54,6 +54,13 @@ def token(worker):
     return "—"
 
 
+def _review_tokens(usage):
+    if not usage["calls"]:
+        return "no calls"
+    value = "not reported" if usage["tokens"] is None else f"{usage['tokens']:,}"
+    return f"{value} ({usage['with_usage']}/{usage['calls']} calls)"
+
+
 def section(rows, mode):
     judged, n, counts, applied = measure(rows)
     edits = sum(bool(r.get("decision")) and r["kind"] != "answer" for r in rows)
@@ -465,7 +472,7 @@ def _evidence(h):
             f"<p>{audit['completed']}/{audit['attempted']} returned a verdict. "
             f"{audit['models'].get('different', 0)} reported a model distinct from both workers and the parent. "
             f"Agreement with the parent's quality rating on comparable distinct reviews was {audit['agreed']}/{audit['compared']}. "
-            f"Reported review tokens: {audit['tokens']:,}. A different model can share the same provider.</p>"
+            f"Reported review tokens {_review_tokens(audit['usage'])}. A different model can share the same provider.</p>"
         )
     if any(h["followup"].values()):
         body += (
@@ -504,7 +511,13 @@ def _evidence(h):
 
 
 def shadow_section(summary, rows, folder):
-    from .shadow_review import audit_group, parent_group, parent_overlap, test_conflicts
+    from .shadow_review import (
+        audit_group,
+        parent_group,
+        parent_overlap,
+        review_usage,
+        test_conflicts,
+    )
 
     dash = "—"
 
@@ -649,6 +662,8 @@ def shadow_section(summary, rows, folder):
         "Linked worktree",
         "Partial inputs",
     ]
+    for role in ("Judge", "Audit"):
+        extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -688,6 +703,9 @@ def shadow_section(summary, rows, folder):
                 v(row.get("partial_inputs")),
             ]
         )
+        for role in ("judge", "audit"):
+            usage = review_usage([row], role)
+            exported[-1].extend([v(usage["tokens"]), usage["with_usage"], usage["calls"]])
     _csv(folder / "shadow.csv", head + extra, exported)
     primary = summary["primary_verdicts"]
     checked = summary["cross_tests"]
@@ -801,7 +819,7 @@ def shadow_section(summary, rows, folder):
                         summary[k]["attempts"],
                         *[summary[k]["verdicts"].get(vote, 0) for vote in verdicts],
                         v(summary[k]["by_arm"]["total_tokens"]),
-                        summary[k]["judge_tokens"],
+                        _review_tokens(summary[k]["judge_usage"]),
                     ]
                     for k, name in (
                         ("passive", "Regular subagent with host tools"),
@@ -822,7 +840,7 @@ def shadow_section(summary, rows, folder):
         "The primary comparison requires the judge to differ from both path models, with no extra reads observed. Host total tokens and API usage are measured differently. "
         "Cross tests list Native and candidate test set results in order, and an identical test set runs only once.</p>"
         f"<p>Both paths passed in {checked['pass']} items, and at least one check failed in {checked['fail']} items, "
-        f"with incomplete checks in {checked['incomplete']} items. Unscored and blind review results are recorded separately. Review used {summary['judge_tokens']:,} reported tokens.</p>"
+        f"with incomplete checks in {checked['incomplete']} items. Unscored and blind review results are recorded separately. Reported review tokens {_review_tokens(summary['judge_usage'])}.</p>"
         f"<details open><summary>Item records {len(rows)}</summary>{table(head, lines)}</details></section>"
     )
 

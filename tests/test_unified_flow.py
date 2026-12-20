@@ -486,6 +486,21 @@ class HandoffFlow(unittest.TestCase):
         unit = handoff.get(self.store, digest(self.s + "\0fresh"))
         self.assertEqual((unit["base"], unit["task"]), ({"a.py": "x=1"}, "Implement a.py"))
 
+    def test_stale_prepare_for_code_redirects_to_delegation_before_confirmation(self):
+        cfg = {**self.cfg, "shadow": True, "client": "vscode"}
+        ev = {
+            "sessionId": self.sid,
+            "toolName": "shadowgauge-sg_prepare",
+            "toolArgs": json.dumps({"kind": "fix", "paths": ["a.py"]}),
+        }
+        result = on_event(self.store.folder, cfg, ev, False, True)
+        self.assertEqual(result["permissionDecision"], "deny")
+        self.assertIn("sg-developer", result["permissionDecisionReason"])
+        self.assertIn("SG_FILES", result["permissionDecisionReason"])
+        with patch("shadowgauge.observe.ordinary_background_active", return_value=False):
+            ev["toolArgs"] = {"kind": "artifact"}
+            self.assertEqual(on_event(self.store.folder, cfg, ev, False, True), {})
+
     def test_invalid_sg_dispatch_never_enters_ordinary_monitor(self):
         cfg = {**self.cfg, "shadow": True, "client": "vscode"}
         ev = {

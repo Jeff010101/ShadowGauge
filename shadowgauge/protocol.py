@@ -127,7 +127,7 @@ def exposed(engine):
     return [name for name in TOOLS if name not in hidden]
 
 
-def schema(name, all_tasks=False, paired=False):
+def schema(name, all_tasks=False, paired=False, artifact_only=False):
     all_tasks = all_tasks or paired
     if name in ("work", "verify"):
         from .pilot import KINDS as WORK
@@ -205,6 +205,14 @@ def schema(name, all_tasks=False, paired=False):
         ):
             props[field] = {**props["paths"], "description": detail}
             optional.add(field)
+        if artifact_only:
+            desc = (
+                "Generated binary deliverables only (images, PDF, Office). "
+                "For source edits, tests, text or analysis delegate to sg-developer with SG_FILES. "
+                "No MCP ticket is needed for those tasks."
+            )
+            props["kind"]["enum"] = ["artifact"]
+            optional.remove("artifacts")
     if all_tasks and "content" in props:
         desc += " For mode=answer, submit only the answer in content. Null source content means a new file."
         props["content"]["description"] = (
@@ -251,8 +259,17 @@ def handle(engine, msg):
     if method == "ping":
         return {}
     paired = engine.cfg.get("paired", False)
+
+    def spec_for(name):
+        return schema(
+            name,
+            engine.cfg.get("all_tasks"),
+            paired,
+            artifact_only=engine.cfg.get("unified") and engine.cfg.get("client") == "vscode",
+        )
+
     if method == "tools/list":
-        return {"tools": [schema(n, engine.cfg.get("all_tasks"), paired) for n in exposed(engine)]}
+        return {"tools": [spec_for(n) for n in exposed(engine)]}
     if method != "tools/call":
         raise LookupError
     name = params["name"]
@@ -273,7 +290,7 @@ def handle(engine, msg):
         )
     ):
         raise ValueError
-    spec = schema(key, engine.cfg.get("all_tasks"), paired)["inputSchema"]
+    spec = spec_for(key)["inputSchema"]
     if not (set(spec["required"]) <= args.keys() <= spec["properties"].keys()) or any(
         "enum" in spec["properties"][key_name] and value not in spec["properties"][key_name]["enum"]
         for key_name, value in args.items()

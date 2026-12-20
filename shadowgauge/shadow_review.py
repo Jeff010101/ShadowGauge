@@ -75,6 +75,7 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         counts = [_count(r.get(key)) for r in attempts]
         return sum(counts) if None not in counts else None
 
+    known = [n for n in map(_tokens, attempts) if n is not None]
     model = reply.get("model")
     if len(attempts) > 1:
         evidence["judge_retry_ms"] = _count(reply.get("ms"))
@@ -97,6 +98,8 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         "judge_ms": total("ms"),
         "judge_input": total("input"),
         "judge_output": total("output"),
+        "judge_known_tokens": sum(known) if known else None,
+        "judge_usage_calls": len(known),
     }
 
 
@@ -136,6 +139,29 @@ def _tokens(arm):
         i, o = _count(arm.get("input")), _count(arm.get("output"))
         total = i + o if i is not None and o is not None else None
     return total
+
+
+def review_usage(rows, role="judge"):
+    """Include reported retries without treating missing counts as zero."""
+    tokens = calls = reported = 0
+    for row in rows:
+        if not row.get(role + "_status"):
+            continue
+        count = _count(row.get(role + "_calls")) or 1
+        calls += count
+        if role + "_usage_calls" in row:
+            n = _count(row.get(role + "_usage_calls"))
+            subtotal = _count(row.get(role + "_known_tokens"))
+        else:
+            # Legacy input/output totals were present only if every call reported them.
+            n = count
+            subtotal = _tokens(
+                {"input": row.get(role + "_input"), "output": row.get(role + "_output")}
+            )
+        if n and n <= count and subtotal is not None:
+            tokens += subtotal
+            reported += n
+    return {"tokens": tokens if reported else None, "with_usage": reported, "calls": calls}
 
 
 def _median(values):
@@ -275,6 +301,7 @@ def audit_group(row):
 
 def audits(reviews):
     rows = [r for r in reviews if r.get("audit_status")]
+    usage = review_usage(rows, "audit")
     valid = [r for r in rows if r.get("audit_verdict") in VERDICTS]
     matched = [
         r
@@ -294,7 +321,8 @@ def audits(reviews):
             ("equal" if r["audit_verdict"] == "tie" else r["audit_verdict"]) == r["quality"]
             for r in matched
         ),
-        "tokens": sum((r.get("audit_input") or 0) + (r.get("audit_output") or 0) for r in rows),
+        "usage": usage,
+        "tokens": usage["tokens"],
     }
 
 
@@ -391,14 +419,14 @@ def handoffs(rows):
 
 
 def _offline(rows):
+    usage = review_usage(rows)
     return {
         "attempts": len(rows),
         "partial_inputs": sum(r.get("partial_inputs") is True for r in rows),
         "verdicts": dict(Counter(r["verdict"] for r in rows if r.get("verdict") in VERDICTS)),
         "by_arm": _arm(r.get("b") for r in rows),
-        "judge_tokens": sum(
-            (r.get("judge_input") or 0) + (r.get("judge_output") or 0) for r in rows
-        ),
+        "judge_usage": usage,
+        "judge_tokens": usage["tokens"],
     }
 
 
@@ -416,6 +444,7 @@ def summary(rows, dispatches=None):
         (Counter(r.get("opportunity") for r in rows) | Counter(dispatches or {})).values()
     )
     primary = [r for r in judged if _overlap(r) == "different" and r.get("comparable") is True]
+    usage = review_usage(rows)
     return {
         "observed": observed,
         **offline,
@@ -424,9 +453,8 @@ def summary(rows, dispatches=None):
         "cross_tests": check_summary(r for r in paired if r.get("tests")),
         "unmatched": observed - len(rows),
         "primary_verdicts": dict(Counter(r["verdict"] for r in primary)),
-        "judge_tokens": sum(
-            (r.get("judge_input") or 0) + (r.get("judge_output") or 0) for r in rows
-        ),
+        "judge_usage": usage,
+        "judge_tokens": usage["tokens"],
         "started": sum(bool(r.get("started")) for r in rows),
         "completed": len(paired),
         "primary": len(primary),

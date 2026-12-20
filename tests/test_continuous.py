@@ -452,6 +452,11 @@ class ContinuousPairingTest(unittest.TestCase):
         self.assertIn(".github/agents/sg-developer.agent.md", files)
         self.assertIn(".github/agents/shadowgauge.agent.md", files)
         self.assertIn(".vscode/mcp.json", files)
+        specs = handle(self.engine, {"method": "tools/list"})["tools"]
+        prepare = next(s for s in specs if s["name"] == "sg_prepare")
+        self.assertEqual(prepare["inputSchema"]["properties"]["kind"]["enum"], ["artifact"])
+        self.assertIn("artifacts", prepare["inputSchema"]["required"])
+        self.assertIn("sg-developer", prepare["description"])
         self.test_artifact_happy_path_copies_winner_then_confirms()
         from shadowgauge.shadow import records
 
