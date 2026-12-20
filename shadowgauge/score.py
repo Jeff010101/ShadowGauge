@@ -4,7 +4,7 @@ import csv
 import re
 from collections import Counter
 
-from .metrics import INPUT_GAPS
+from .metrics import INPUT_GAPS, model_key
 from .shadow_review import (
     FILE_MATCH_KEYS,
     SELECTION_COLUMNS,
@@ -113,7 +113,16 @@ def _sample(r):
         "review_lead_ms": _number(r.get("B lead at review ms"), signed=True),
         "native_only_reason": r.get("CLI native-only reason"),
         "verdict": r["Judge verdict"].lower(),
-        "distinct": r["Model group"] == "different",
+        # Older CLI exports put the decision model in Main model. Older editor
+        # exports could infer a different reviewer from the dispatch model alone.
+        "distinct": r["Model group"] == "different"
+        and (
+            model_key(r.get("Review model")) is not None
+            or (
+                r.get("Parent model evidence") in ("post_tool_use", "response")
+                and model_key(r.get("Main model")) is not None
+            )
+        ),
         "late_group": r.get("Late judge group") or "unknown",
     }
 

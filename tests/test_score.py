@@ -22,6 +22,7 @@ def pair(seq, **kwargs):
         "comparable": True,
         "parity": True,
         "parent_model": "private-judge",
+        "review_model": kwargs.get("parent_model", "private-judge"),
         "a": {"status": "ok", "model": "private-native", "host_total_tokens": 42},
         "b": {"status": "ok", "model": "private-candidate", "input": 4, "output": 5, "calls": 1},
         "quality": "equal",
@@ -185,6 +186,63 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(counts["recover"]["b"], 1)
         self.assertEqual(counts["pre_applied"]["b"], 1)
         self.assertEqual(out["live"]["adopted"], {"a": 0, "b": 0})
+
+    def test_distinct_reviewer_requires_decision_evidence_even_in_older_exports(self):
+        rows = [
+            pair(1, review_model=None, selected="a", verified=True),
+            pair(
+                2,
+                parent_model="private-native",
+                review_model="independent",
+                selected="b",
+                verified=True,
+            ),
+        ]
+        path, summary = self.export(rows)
+        h = summary["handoff"]
+        self.assertEqual(h["ratings"]["unknown"]["reviews"], 1)
+        self.assertEqual(h["primary_adopted"], {"a": 0, "b": 1})
+        self.assertEqual(h["adopted"], {"a": 1, "b": 1})
+        self.assertEqual(score_export(path)["distinct_reviewer"]["adopted"], h["primary_adopted"])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            table = list(csv.reader(f))
+        table[1][table[0].index("Model group")] = "different"
+        for source, expected in (("", 1), ("response", 2), ("post_tool_use", 2)):
+            table[1][table[0].index("Parent model evidence")] = source
+            with path.open("w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(table)
+            out = score_export(path)
+            self.assertEqual(out["distinct_reviewer"]["reviews"], expected)
+            self.assertEqual(out["live"]["reviews"], 2)
+
+    def test_cli_rater_evidence_preserves_the_mixed_model_source_guard(self):
+        rows = []
+        for i, (judge, worker) in enumerate(
+            (
+                ("response", "response"),
+                ("post_tool_use", "post_tool_use"),
+                ("response", "post_tool_use"),
+                (None, "response"),
+            )
+        ):
+            r = pair(
+                i,
+                cli_pair=True,
+                kind="fix",
+                stage="verified",
+                decision="a",
+                selected="a",
+                alignment="matched",
+                judge_model="judge",
+                judge_model_source=judge,
+                review_ts=1,
+            )
+            r["a"].update(context="shared_only", model_source=worker)
+            rows.append(observation(r))
+        path, stats = self.export(rows)
+        self.assertEqual(stats["handoff"]["ratings"]["unknown"]["reviews"], 2)
+        self.assertEqual(stats["handoff"]["primary_adopted"], {"a": 2, "b": 0})
+        self.assertEqual(score_export(path)["distinct_reviewer"]["reviews"], 2)
 
     def test_parent_choice_is_separate_from_adoption(self):
         path, original = self.export(

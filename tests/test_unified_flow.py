@@ -557,9 +557,40 @@ class HandoffFlow(unittest.TestCase):
         handoff.checkpoint(self.store.folder, self.cfg, self.s)
         h = handoffs(records(self.store, 0))
         self.assertEqual(h["adopted"], {"a": 1, "b": 0})
-        self.assertEqual(h["ratings"]["same"]["choices_when_both_equal"], {"b": 1})
+        # The decision message carried no model, so the dispatch ID cannot prove a match.
+        self.assertEqual(h["ratings"]["unknown"]["choices_when_both_equal"], {"b": 1})
         self.assertEqual(h["ratings"]["different"]["reviews"], 0)
         self.assertEqual(h["edit_checks"]["pass"], 1)
+
+    def test_repeated_vote_with_conflicting_reviewer_models_keeps_only_the_choice(self):
+        from shadowgauge.shadow import _claim, records
+
+        self.publish_b()
+        self.deliver()
+        unit = handoff.get(self.store, self.rid)
+        _claim(
+            self.store,
+            {
+                "id": self.rid,
+                "stage": "offered",
+                "source": "delegate",
+                "ts": time.time(),
+                "handoff": "review",
+                "parent_model": "dispatch",
+            },
+            0,
+        )
+        vote = f"[sg-{unit['receipt']}]: #X-both-equal"
+        self.log(
+            *[
+                ("assistant.message", time.time(), {"content": vote, "model": model}, None, str(i))
+                for i, model in enumerate(("first", "second", "first"))
+            ]
+        )
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        (saved,) = records(self.store, 0)
+        self.assertEqual(saved["parent_vote"], unit["order"][0])
+        self.assertNotIn("review_model", saved)
 
     def test_review_model_can_differ_from_dispatch_and_is_exported(self):
         import csv
@@ -1161,6 +1192,7 @@ class MeasurementTest(unittest.TestCase):
             "acceptable": "both",
             "quality": "equal",
             "parent_model": "p",
+            "review_model": "p",
             "a": {"status": "ok", "model": "a"},
             "b": {"status": "ok", "model": "b"},
         }
@@ -1180,6 +1212,7 @@ class MeasurementTest(unittest.TestCase):
             "selected": "b",
             "ready": True,
             "parent_model": "judge",
+            "review_model": "judge",
             "stage": "offered",
             "opportunity": "request",
             "started": 1,
@@ -1188,7 +1221,7 @@ class MeasurementTest(unittest.TestCase):
         }
         rows = [
             base,
-            dict(base, selected="a", parent_model="m1"),
+            dict(base, selected="a", review_model="m1"),
             dict(base, verified=False, selected="same"),
             dict(base, handoff="native", selected="a", verdict="b", stage="judged", ready=False),
             dict(base, handoff="recover"),

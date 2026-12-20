@@ -86,7 +86,9 @@ In `status`, `shadow.handoff.ratings` counts live reviews with matching executio
 
 These groups compare IDs reported by clients and services. A proxy can forward different labels to the same backend. Check routing independently before making a claim about distinct models or providers.
 
-The CSV keeps the dispatch model in `Main model` and the model recorded on the parent's decision in `Review model`. `Model group` uses the latter when available, otherwise the dispatch model. Filter out missing review models if you need confirmed reviewer identity. `B reported models` lists distinct routes observed across calls. `Verified` flags a unique file match, including for a single delivery. Filter on `Delivery` and `Env match` before counting competitive adoption.
+In Copilot exports, `Main model` records the model at dispatch and `Review model` records the model on the decision message. CLI clients can report the decision model on the tool event or its response. `Model group` uses decision evidence. Missing or conflicting reviewer labels count as unknown, while the vote stays in the overall results. When rescoring older exports, ShadowGauge accepts the CLI label in `Main model` only with an explicit `Parent model evidence` source. The exploratory `Parent matches` breakdown can still use the dispatch model when a review label is missing.
+
+`B reported models` lists distinct routes observed across calls. `Verified` flags a unique file match, including for a single delivery. Filter on `Delivery` and `Env match` before counting competitive adoption.
 
 Use `acceptable` to estimate how often B was usable. Divide `both + b` by `both + a + b + neither`. Report missing assessments and sample size alongside the rate. For a preference check, `choices_when_both_equal` counts choices only when both were acceptable and quality was explicitly equal. Compare groups and inspect `Shown first`, task mix, model IDs and delivery time before attributing a difference to model preference. Faster candidates have more opportunities to enter live review.
 

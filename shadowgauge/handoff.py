@@ -870,7 +870,12 @@ def _votes(store, cfg, session, pending, sid=None):
             continue
         for token, *vote in RECEIPT.findall(data.get("content") or ""):
             if token in pending and ts.timestamp() >= pending[token][1]["cutoff"]:
-                votes.setdefault(token, {}).setdefault(tuple(vote), _label(data.get("model")))
+                choices = votes.setdefault(token, {})
+                key = tuple(vote)
+                reviewer = _label(data.get("model"))
+                if key in choices and model_key(choices[key]) != model_key(reviewer):
+                    reviewer = None  # Keep the consistent vote without guessing who rated it.
+                choices[key] = reviewer
     with store.db() as db:
         for token, choices in votes.items():
             if len(choices) != 1:

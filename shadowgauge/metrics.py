@@ -148,7 +148,11 @@ def judge_match(row, arm, field="judge_model"):
     if not judge or not isinstance(models, list) or worker.get("model_incomplete"):
         return None
     keys = {model_key(m) for m in [worker.get("model"), *models]}
-    if row.get("cli_pair") and arm == "a" and field in ("parent_model", "judge_model"):
+    if (
+        row.get("cli_pair")
+        and arm == "a"
+        and field in ("parent_model", "judge_model", "review_model")
+    ):
         # A configured alias can differ from the model reported for that very same call.
         sources = {row.get("judge_model_source"), worker.get("model_source")}
         if sources == {"post_tool_use", "response"} and judge not in keys:

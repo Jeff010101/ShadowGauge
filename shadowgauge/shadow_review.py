@@ -250,8 +250,8 @@ def _overlap(row, field="judge_model"):
 
 
 def parent_overlap(row):
-    """Prefer the model that recorded the rating when a session changed models."""
-    return _overlap(row, "review_model" if row.get("review_model") else "parent_model")
+    """Only a model observed at the decision can establish reviewer identity."""
+    return _overlap(row, "review_model")
 
 
 def check_summary(rows):
@@ -382,7 +382,7 @@ def preference(reviews):
 def audit_group(row):
     """Only a known model distinct from both workers and the parent counts as distinct."""
     match = _overlap(row, "audit_model")
-    parent = model_key(row.get("review_model") or row.get("parent_model"))
+    parent = model_key(row.get("review_model"))
     if match != "different" or not parent:
         return match if match != "different" else "unknown"
     return "same" if parent == model_key(row["audit_model"]) else "different"

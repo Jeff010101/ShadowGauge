@@ -353,7 +353,13 @@ class ReviewerTest(unittest.TestCase):
         self.reviewer = dict(self.worker, model="reviewer")
         self.cfg = {"b": self.worker, "judge": self.reviewer}
         self.review = row(
-            "parent", first="b", parity=True, source="delegate", handoff="review", stage="offered"
+            "parent",
+            review_model="parent",
+            first="b",
+            parity=True,
+            source="delegate",
+            handoff="review",
+            stage="offered",
         )
 
     def run_judge(self, active=True):
@@ -381,6 +387,8 @@ class ReviewerTest(unittest.TestCase):
         self.assertNotIn("verdict", self.review)
         stats = shadow_review.handoffs([self.review])["audits"]
         self.assertEqual((stats["compared"], stats["agreed"], stats["tokens"]), (1, 1, 102))
+        del self.review["review_model"]
+        self.assertEqual(shadow_review.audits([self.review])["compared"], 0)
         self.review["review_model"] = "independent"
         self.assertEqual(shadow_review.audits([self.review])["compared"], 0)
         self.review["review_model"] = "parent"

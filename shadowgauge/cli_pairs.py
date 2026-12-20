@@ -296,6 +296,9 @@ def observation(r):
         parity=aligned,
         comparable=aligned,
         parent_model=r.get("judge_model"),
+        review_model=r.get("judge_model")
+        if r.get("judge_model_source") in ("response", "post_tool_use")
+        else None,
         verified=r["stage"] == "verified" and not r.get("identical"),
         parent_vote=(r.get("selected") or r.get("decision"))
         if r.get("handoff") == "review" and not r.get("applied_before_choice")
