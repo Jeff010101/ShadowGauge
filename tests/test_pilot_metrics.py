@@ -254,6 +254,29 @@ class PilotBlocksEvidenceTest(unittest.TestCase):
         self.assertEqual(item["native"]["sessions"], 7)
         self.assertEqual(item["hybrid"]["sessions"], 6)
 
+    def test_missing_measurements_count_complete_blocks_once_per_metric(self):
+        rows = [
+            _brow("native", 1, 2, None, 0),
+            _brow("hybrid", 1, 2, 7, 0),
+            _brow("native", 2, 4, 5, 5),
+            _brow("hybrid", 2, 4, 6, None),
+            _brow("hybrid", 2, 4, None, 4),
+            dict(_brow("hybrid", 2, 4, 4, 4), calls=[{"status": "http_503"}]),
+            _brow("native", 3, 2, None, None),
+            _brow("hybrid", 3, 2, None, 0),
+            _brow("native", 4, 2, None, None),
+        ]
+        b = self.blocks(rows)
+        self.assertEqual((b["complete"], b["incomplete"]), (3, 1))
+        self.assertEqual(b["parent_tokens"]["zero"], 1)
+        missing = b["missing_counts"]
+        self.assertEqual(
+            missing["combined_tokens"], {"native_only": 1, "hybrid_only": 1, "both": 1}
+        )
+        self.assertEqual(missing["parent_tokens"], {"native_only": 1, "hybrid_only": 1, "both": 0})
+        for metric, counts in missing.items():
+            self.assertEqual(b[metric]["measured"] + sum(counts.values()), b["complete"])
+
     def test_missing_metric_leaves_only_that_metric_unmeasured(self):
         rows = [
             _brow("native", 1, 2, 100, 50),

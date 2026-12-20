@@ -181,6 +181,10 @@ class PilotReportTest(unittest.TestCase):
         html, data = build(rows)
         self.assertIn("1 complete and 1 incomplete randomized blocks", html)
         self.assertIn("Hybrid lower", html)
+        self.assertIn("Missing in Native only", html)
+        self.assertIn("Missing in Hybrid only", html)
+        self.assertIn("Missing in both", html)
+        self.assertIn("failed sessions", html)
         item = data["comparisons"][0]
         self.assertEqual(item["blocks"]["combined_tokens"]["zero"], 1)
         self.assertEqual(item["hybrid"]["changed_policy"], 1)

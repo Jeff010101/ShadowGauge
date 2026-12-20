@@ -10,9 +10,10 @@ from pathlib import Path
 
 from .offload import calls_of as _calls
 from .offload import offload
-from .pilot_metrics import METRICS, comparisons
+from .pilot_metrics import METRICS, check_status, comparisons
 
 ARMS = ("native", "hybrid", "observe")
+REPORT_VERSION = 2
 CSS = (
     "body{font:14px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:16px;color:#222}"
     "h1{font-size:22px}h2{font-size:17px;margin-top:28px}.wrap{overflow-x:auto}"
@@ -169,8 +170,8 @@ def _aggregate(rows):
     return {
         "sessions": len(rows),
         "offload": offload(rows),
-        "independent": dict(Counter(r.get("independent", "unknown") for r in rows)),
-        "generated": dict(Counter(r.get("generated", "unknown") for r in rows)),
+        "independent": dict(Counter(check_status(r.get("independent")) for r in rows)),
+        "generated": dict(Counter(check_status(r.get("generated")) for r in rows)),
         "candidate_failures": sum(
             c.get("status") not in ("advice", "proposed", "started") for c in calls
         ),
@@ -464,6 +465,9 @@ def _comparison_table(cohorts):
                 f"{blocks['incomplete']} incomplete randomized blocks. Each complete block compares one Native session "
                 "with the mean of its Hybrid sessions. Counts below require every measurement "
                 "in a block. Different tasks can vary in difficulty.</p>"
+                "<p>Only fully measured blocks contribute to the direction counts. "
+                "If failed sessions lack usage more often, the measured results may look too favorable. "
+                "A dash means missing counts are unavailable.</p>"
             )
             parts.append(
                 _table(
@@ -473,6 +477,9 @@ def _comparison_table(cohorts):
                         "Hybrid lower",
                         "Equal",
                         "Hybrid higher",
+                        "Missing in Native only",
+                        "Missing in Hybrid only",
+                        "Missing in both",
                     ],
                     [
                         [
@@ -481,6 +488,10 @@ def _comparison_table(cohorts):
                             blocks[key]["positive"],
                             blocks[key]["zero"],
                             blocks[key]["negative"],
+                            *(
+                                blocks.get("missing_counts", {}).get(key, {}).get(side)
+                                for side in ("native_only", "hybrid_only", "both")
+                            ),
                         ]
                         for key in ("parent_tokens", "combined_tokens")
                     ],
@@ -505,6 +516,7 @@ def report_data(rows):
     """Pure calculation of the report data from session rows (no IO)."""
     rows = [r for r in (rows or []) if isinstance(r, dict)]
     return {
+        "report_version": REPORT_VERSION,
         "rows": rows,
         "incidents": incidents(rows),
         "comparisons": comparisons(rows),
@@ -527,6 +539,12 @@ def verify_report(saved):
         return json.dumps(value, sort_keys=True, allow_nan=False)
 
     fresh = report_data(rows)
+    if "report_version" not in saved:
+        # Unversioned exports predate the per-arm missing measurement counts.
+        for cohort in fresh["comparisons"]:
+            del cohort["blocks"]["missing_counts"]
+    elif type(saved["report_version"]) is not int or saved["report_version"] != REPORT_VERSION:
+        raise ValueError("Unsupported pilot report version.")
     return [
         key
         for key in ("incidents", "comparisons", "aggregates")

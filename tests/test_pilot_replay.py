@@ -65,6 +65,19 @@ class ReplayTest(unittest.TestCase):
         self.assertIn("deadline", statuses)
         self.assertEqual(verify_report(saved), [])
 
+    def test_malformed_check_values_remain_in_raw_rows_only(self):
+        rows = _rows()
+        rows[0].update(independent=None, generated=True)
+        rows[1].update(independent="pass", generated="fail")
+        rows.append(dict(rows[1], session="another", independent=[], generated={}))
+        saved = self._save(rows)
+        self.assertEqual(saved["rows"], rows)
+        self.assertEqual(verify_report(saved), [])
+        total = saved["aggregates"]["total"]
+        self.assertEqual(total["independent"], {"pass": 1, "unknown": 2})
+        self.assertEqual(total["generated"], {"fail": 1, "unknown": 2})
+        self.assertEqual(saved["comparisons"][0]["hybrid"]["independent"]["unknown"], 1)
+
     def test_unmeasured_comparisons_verify(self):
         rows = [
             {
@@ -105,6 +118,24 @@ class ReplayTest(unittest.TestCase):
         saved["comparisons"] = []
         saved["incidents"] = []
         self.assertEqual(verify_report(saved), ["incidents", "comparisons", "aggregates"])
+
+    def test_only_legacy_reports_can_omit_missing_counts(self):
+        saved = self._save([dict(r, block=1, block_size=2) for r in _rows()])
+        blocks = saved["comparisons"][0]["blocks"]
+        self.assertEqual(saved["report_version"], 2)
+        blocks["missing_counts"]["combined_tokens"]["both"] += 1
+        self.assertEqual(verify_report(saved), ["comparisons"])
+        del blocks["missing_counts"]
+        self.assertEqual(verify_report(saved), ["comparisons"])
+        saved["report_version"] = 3
+        with self.assertRaisesRegex(ValueError, "version"):
+            verify_report(saved)
+        del saved["report_version"]
+        original = json.dumps(saved)
+        self.assertEqual(verify_report(saved), [])
+        self.assertEqual(json.dumps(saved), original)
+        blocks["combined_tokens"]["measured"] += 1
+        self.assertEqual(verify_report(saved), ["comparisons"])
 
     def test_altered_rows_detected(self):
         saved = self._save(_rows())

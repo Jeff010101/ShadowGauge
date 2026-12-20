@@ -40,6 +40,8 @@ Regenerate the report after feedback. Keep the parent model, settings and accept
 
 The report reconstructs each policy's randomized blocks in assignment order. Each block has one Native session and either one or three Hybrid sessions. The report compares Native usage with the mean Hybrid usage in the same block for both parent and combined tokens. If a time window cuts through a block, the visible sessions still count toward the overall means. Only complete blocks with all values present contribute to the direction counts. Tasks within a block can differ in difficulty.
 
+Check the missing counts beside each metric. They count complete blocks where Native, at least one Hybrid session, or both sides lack that measurement. A failed external call with unknown usage can leave combined tokens missing even when parent tokens are available. If missing data clusters around failures, the measured blocks can overstate the benefit of offloading.
+
 Copilot totals include the parent and subagents. Combined tokens add external API usage once, including measured failed calls. Failed checks and subsequent parent writes indicate possible rework. Session span includes idle gaps. Time in parent turns excludes gaps between turns. Copilot nanoAIU at shutdown and estimated external USD use different units. Compare similar workloads with independent checks before drawing conclusions about cost or quality.
 
 Use [pause, resume or uninstall](user-guide.md#data-and-controls) to manage the experiment.

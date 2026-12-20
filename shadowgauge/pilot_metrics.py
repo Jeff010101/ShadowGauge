@@ -72,15 +72,21 @@ def session_values(row):
     return values
 
 
+def check_status(value):
+    return value if isinstance(value, str) and value in ("pass", "fail") else "unknown"
+
+
 def _valid_block_id(value):
     return type(value) is int and value > 0
 
 
 def _summarize_blocks(by_id):
     """Count complete/incomplete blocks and sign of Native minus mean Hybrid."""
-    out = {"complete": 0, "incomplete": 0}
-    for metric in ("combined_tokens", "parent_tokens"):
+    out = {"complete": 0, "incomplete": 0, "missing_counts": {}}
+    metrics = ("combined_tokens", "parent_tokens")
+    for metric in metrics:
         out[metric] = {"measured": 0, "positive": 0, "zero": 0, "negative": 0}
+        out["missing_counts"][metric] = {"native_only": 0, "hybrid_only": 0, "both": 0}
     for members in by_id.values():
         sizes = [r.get("block_size") for r in members]
         size = sizes[0]
@@ -99,10 +105,14 @@ def _summarize_blocks(by_id):
         out["complete"] += 1
         native = session_values(natives[0])
         hybrid = [session_values(r) for r in hybrids]
-        for metric in ("combined_tokens", "parent_tokens"):
+        for metric in metrics:
             n = native[metric]
             h = [v[metric] for v in hybrid]
-            if n is None or any(x is None for x in h):
+            if n is None or None in h:
+                side = "native_only" if n is None else "hybrid_only"
+                if n is None and None in h:
+                    side = "both"
+                out["missing_counts"][metric][side] += 1
                 continue
             # n - sum(h)/len(h) compared to zero, without float rounding.
             delta = n * len(h) - sum(h)
@@ -131,7 +141,7 @@ def comparisons(rows):
     for policy, arms in sorted(groups.items()):
         item = {"policy": policy, "native": {}, "hybrid": {}, "difference": {}}
         for arm, members in arms.items():
-            checks = Counter(r.get("independent") for r in members)
+            checks = Counter(check_status(r.get("independent")) for r in members)
             totals = [session_values(r) for r in members]
             counts, means = {}, {}
             for key in fields:
@@ -154,7 +164,7 @@ def comparisons(rows):
                 "independent": {
                     "pass": checks["pass"],
                     "fail": checks["fail"],
-                    "unknown": len(members) - checks["pass"] - checks["fail"],
+                    "unknown": checks["unknown"],
                 },
                 "known": counts,
                 "mean": means,
