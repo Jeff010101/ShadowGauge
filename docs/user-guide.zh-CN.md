@@ -87,6 +87,10 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 请分开看评审结论（`Parent decision`）、实际选择（`Parent choice`）和落盘核对（`Readback`）。两路结果完全相同时，仍保留选择和质量评分，任何一路都不单独记为采纳。模型分组依据客户端和服务上报的型号，不同名称可能指向同一个后端。
 
+如果在 VS Code 启用了 [M2 会话实验](context-offload.md)，请在 `pilot.html` 或 `pilot.json` 中按最初的分配策略查看 Native 和 Hybrid 两组。每项指标都显示已测会话数和分配总数。任一组缺少数据时，报告会留空该项差值。差值按 Native 均值减去 Hybrid 均值计算，正值表示 Hybrid 在这项指标上用得更少。
+
+Copilot 的用量已包含主模型和子代理。总 token 数只再加一次外部 API 用量，其中包括有记录的失败调用。Copilot 的 nanoAIU 和外部 API 估算费用分别列出。独立验收缺失时记为未知。判断成本和质量时，还要核对两组任务是否可比。
+
 ## 8. 卸载
 
 ```sh

@@ -321,6 +321,7 @@ def rows(folder, since=0):
                 if info.get("phase") and "receipts" in session:
                     info["received"] = digest(call["id"]) in session["receipts"]
                 if info.get("continued") and not session["policy"].startswith("mixed-"):
+                    session["assigned_policy"] = session["policy"]
                     session["policy"] = "mixed-" + session["policy"]
                 session["calls"].append(info)
         return sorted(sessions.values(), key=lambda r: r["started"], reverse=True)

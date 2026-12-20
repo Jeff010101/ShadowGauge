@@ -147,6 +147,28 @@ class PilotReportTest(unittest.TestCase):
         self.assertIsNone(total["p50_read_tokens"])
         self.assertIsNone(total["api_input"])
 
+    def test_independent_check_breakdown_per_policy_arm(self):
+        base = {"mode": "compare", "policy": "p<1>"}
+        rows = [
+            dict(base, session="1", arm="native", independent="pass"),
+            dict(base, session="2", arm="native", independent="fail"),
+            dict(base, session="3", arm="native"),
+            dict(base, session="4", arm="native", generated="pass"),
+            dict(base, session="5", arm="hybrid", independent="pass", verified=True),
+        ]
+        html, data = build(rows)
+        self.assertIn("1/4 passed, 1 failed, 2 missing", html)
+        self.assertIn("1/1 passed, 0 failed, 0 missing", html)
+        self.assertNotIn("p<1>", html)
+        self.assertIn("p&lt;1&gt;", html)
+        self.assertEqual(data["comparisons"][0]["native"]["independent"]["unknown"], 2)
+
+    def test_independent_check_breakdown_empty_arm(self):
+        rows = [{"mode": "compare", "policy": "p", "arm": "hybrid", "session": "1"}]
+        html, _ = build(rows)
+        self.assertIn("0/0 passed, 0 failed, 0 missing", html)
+        self.assertIn("0/1 passed, 0 failed, 1 missing", html)
+
 
 if __name__ == "__main__":
     unittest.main()

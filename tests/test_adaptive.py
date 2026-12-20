@@ -241,7 +241,7 @@ class AdaptiveTest(unittest.TestCase):
         self.assertEqual(len(new["continued_sessions"]), 1)
         self.assertTrue(self.post())
         [row] = store.rows(self.folder)
-        self.assertTrue(row["policy"].startswith("mixed-"))
+        self.assertEqual(row["policy"], "mixed-" + row["assigned_policy"])
         self.assertEqual((row["arm"], len(row["calls"])), ("hybrid", 2))
         self.assertFalse(
             store.upcoming(self.folder, dict(new, allow=["other.py"]), SID, "after_failure")

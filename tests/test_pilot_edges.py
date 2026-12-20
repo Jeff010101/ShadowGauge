@@ -2,7 +2,9 @@
 
 import json
 import tempfile
+import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,7 +12,7 @@ from shadowgauge import pilot_store
 from shadowgauge.core import digest
 from shadowgauge.demo import config, fixture
 from shadowgauge.integrations import install, load, session_start
-from shadowgauge.pilot import Worker
+from shadowgauge.pilot import Worker, delegate
 from shadowgauge.protocol import handle
 from shadowgauge.provider import parse_work
 
@@ -105,6 +107,69 @@ class PilotEdges(unittest.TestCase):
                 },
             },
         )
+
+    def run_delegate(self, job, seconds=5):
+        files = {"a.py": "return 1\n"}
+        with (
+            patch("shadowgauge.pilot.start_request", return_value=job) as start,
+        ):
+            result = delegate(
+                self.folder,
+                self.cfg,
+                self.cap,
+                "implement",
+                "implement a.py",
+                files,
+                ["a.py"],
+                time.monotonic() + seconds,
+            )
+        return result, pilot_store.rows(self.folder)[0]["calls"][0], start
+
+    def test_late_completed_response_keeps_usage_not_proposal(self):
+        job = Future()
+        job.set_result(
+            {
+                "status": "ok",
+                "ms": 9999999,
+                "input": 11,
+                "output": 7,
+                "model": "m",
+                "estimated_usd": 0.5,
+                "content": self.api.script.responses["ok"],
+            }
+        )
+        result, stats, _ = self.run_delegate(job)
+        self.assertEqual(result["status"], "deadline")
+        self.assertNotIn("edits", result)
+        self.assertEqual(
+            {k: stats[k] for k in ("input", "output", "model", "estimated_usd")},
+            {"input": 11, "output": 7, "model": "m", "estimated_usd": 0.5},
+        )
+        self.assertTrue(stats["dispatched"])
+
+    def test_pending_after_deadline_has_no_usage(self):
+        job = Future()
+        with patch.object(job, "result", side_effect=TimeoutError):
+            result, stats, _ = self.run_delegate(job)
+        self.assertEqual((result["status"], stats["status"]), ("deadline", "deadline"))
+        self.assertTrue(stats["dispatched"])
+        self.assertFalse(job.done())
+        self.assertFalse({"input", "output", "model", "estimated_usd"} & stats.keys())
+
+    def test_pause_after_reserve_skips_dispatch(self):
+        real = pilot_store.reserve
+
+        def reserve_then_pause(*args, **kwargs):
+            ref = real(*args, **kwargs)
+            (self.folder / "paused").touch()
+            return ref
+
+        with patch.object(pilot_store, "reserve", side_effect=reserve_then_pause):
+            result, stats, start = self.run_delegate(Future())
+        self.assertEqual(result["status"], "paused")
+        self.assertIs(stats["dispatched"], False)
+        start.assert_not_called()
+        self.assertEqual(self.api.script.requests, [])
 
     def test_followup_and_session_optout(self):
         tools = handle(self.worker, {"method": "tools/list"})["tools"]

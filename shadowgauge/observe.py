@@ -134,6 +134,26 @@ def _write_scope(raw, start, linked):
     return "workspace" if match == root else "linked"
 
 
+def _usage(metrics):
+    """Sum each counter only when every model in this scope reports it."""
+    models = metrics.get("modelMetrics") if isinstance(metrics, dict) else None
+    if not isinstance(models, dict) or not models:
+        return None
+    usage = [m.get("usage") if isinstance(m, dict) else None for m in models.values()]
+    totals = {}
+    for field in (
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "reasoningTokens",
+    ):
+        values = [u.get(field) if isinstance(u, dict) else None for u in usage]
+        if all(type(v) is int and v >= 0 for v in values):
+            totals[field] = sum(values)
+    return totals or None
+
+
 def _summary(path, written=None, linked=()):
     pending_paths, changed = {}, set()
     start, calls, counts, known = {}, {}, Counter(), {}
@@ -141,6 +161,8 @@ def _summary(path, written=None, linked=()):
     checks, commands = [], set()
     first = last = first_edit = first_turn = submitted = None
     messages = turns = completed = errors = 0
+    turn_start = None
+    active_seconds = 0.0
     packet = interrupted = pending = False
     subevents, submodels = Counter(), set()
     active_agents = set()
@@ -148,6 +170,8 @@ def _summary(path, written=None, linked=()):
     evidence = Evidence()
     checkpoint_pending = False
     workspace_writes, linked_writes, first_workspace_edit = 0, 0, None
+    parent_failed_checks = parent_repairs = 0
+    after_failure = False
     for typ, ts, data, agent in _events(path):
         if agent or typ.startswith("subagent."):
             subevents[typ] += 1
@@ -207,19 +231,28 @@ def _summary(path, written=None, linked=()):
         elif typ == "assistant.turn_start":
             if first and ts >= first:
                 first_turn = first_turn or ts
+            if turn_start:
+                active_seconds = None
+            turn_start = ts
             turns += 1
             end, checkpoint = {}, {}
             interrupted = False
             pending = False
         elif typ == "assistant.turn_end":
+            if active_seconds is not None and turn_start and turn_start <= ts:
+                active_seconds += (ts - turn_start).total_seconds()
+            else:
+                active_seconds = None
+            turn_start = None
             completed += 1
             last = ts
-        elif typ == "assistant.message" and data.get("model"):
+        elif typ == "assistant.message" and isinstance(data.get("model"), str) and data["model"]:
             models.add(data["model"])
         elif typ == "session.error":
             errors += 1
         elif typ == "abort" or "interrupt" in typ:
             interrupted = True
+            active_seconds = None
             completed = turns
         elif typ == "hook.end":
             extra = (data.get("output") or {}).get("additionalContext")
@@ -252,6 +285,8 @@ def _summary(path, written=None, linked=()):
             )
             evidence.complete(call_id, scope == "workspace")
             if scope:
+                if not agent and after_failure:
+                    parent_repairs += 1
                 if scope == "workspace":
                     workspace_writes += 1
                     first_workspace_edit = first_workspace_edit or ts
@@ -263,8 +298,11 @@ def _summary(path, written=None, linked=()):
             if type(n) is int and n >= 0:
                 known[call_id] = n
             code = exit_code(metrics.get("exit_code"))
-            if call_id in commands and type(code) is int:
+            if call_id in commands and type(code) is int and code not in (126, 127):
                 checks.append("pass" if code == 0 else "fail")
+                if not agent:
+                    after_failure = code != 0
+                    parent_failed_checks += int(after_failure)
         elif typ == "session.usage_checkpoint":
             checkpoint = data
             checkpoint_pending = bool(active_agents)
@@ -308,15 +346,8 @@ def _summary(path, written=None, linked=()):
     reads, read_tokens = tool_totals("read", READS)
     history, history_tokens = tool_totals("history", HISTORY)
     shells, shell_tokens = tool_totals("shell", SHELL)
-    usage = ((end.get("modelMetrics") or {}).get(model) or {}).get("usage") or {}
-    keys = (
-        "inputTokens",
-        "outputTokens",
-        "cacheReadTokens",
-        "cacheWriteTokens",
-        "reasoningTokens",
-    )
-    usage = {k: usage[k] for k in keys if type(usage.get(k)) is int and usage[k] >= 0} or None
+    agents = end.get("agentMetrics")
+    parent = agents.get("main") if isinstance(agents, dict) else None
     nano = (end or checkpoint).get("totalNanoAiu")
     if written is not None and changed and packet:
         written[digest(sid)] = changed
@@ -327,6 +358,8 @@ def _summary(path, written=None, linked=()):
         "effort": _label(start.get("reasoningEffort")),
         "messages": messages,
         "checks": checks,
+        "parent_failed_checks": parent_failed_checks,
+        "parent_repairs": parent_repairs,
         "turns": turns,
         "subagents": subevents["subagent.started"],
         "subagents_pending": len(active_agents),
@@ -351,6 +384,7 @@ def _summary(path, written=None, linked=()):
         "errors": errors,
         "complete": done,
         "wall_s": gap(last) if done else None,
+        "parent_turn_s": round(active_seconds, 3) if done and active_seconds is not None else None,
         "submit_to_done_s": round((last - submitted).total_seconds(), 3)
         if done and submitted
         else None,
@@ -361,14 +395,19 @@ def _summary(path, written=None, linked=()):
         if first_turn
         else None,
         "first_edit_s": gap(first_edit),
-        "copilot_nano_aiu": nano if isinstance(nano, (int, float)) else None,
-        "copilot_usage": usage,
+        "copilot_nano_aiu": nano if type(nano) in (int, float) and nano >= 0 else None,
+        # The session meter already includes subagents. Main is a subset, never an addend.
+        "copilot_usage": _usage(end),
+        "parent_usage": _usage(parent),
         "usage_source": "shutdown" if end else "checkpoint" if checkpoint else "none",
         "state": state,
         "packet": bool(packet),
         **evidence.summary(),
         "interrupted": interrupted or (not done and bool(end)),
-        "model_changed": bool(models - {model}),
+        "model_changed": any(
+            name.removeprefix("customendpoint/") != str(model).removeprefix("customendpoint/")
+            for name in models
+        ),
     }
 
 

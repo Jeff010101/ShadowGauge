@@ -36,6 +36,8 @@ Preview shows local selection for a task. Use the session identifier from local 
 python -I ShadowGauge.pyz feedback vscode ../my-project --source independent SESSION_ID pass
 ```
 
-Regenerate the report after feedback. Keep the parent model, settings and acceptance criteria stable. Compare all assigned sessions, including failures and sessions in which no offload succeeded. Report quality, elapsed time, parent usage and candidate usage together. For comparable workloads, subtract mean Hybrid total tokens from mean Native total tokens to estimate the change per session. Include only like-for-like usage fields and disclose missing coverage. Cost also depends on prices and caching.
+Regenerate the report after feedback. Keep the parent model, settings and acceptance criteria stable. In `pilot.html` and `pilot.json`, compare Native and Hybrid sessions by their original randomized policy. Every assigned session counts, including failures and sessions without a dispatch. A positive Native minus Hybrid difference means Hybrid used less of that resource per session. Check coverage alongside the difference. A missing value in either arm leaves that comparison blank. Missing independent verdicts remain unknown.
+
+Copilot totals include the parent and subagents. Combined tokens add external API usage once, including measured failed calls. Failed checks and subsequent parent writes indicate possible rework. Session span includes idle gaps. Time in parent turns excludes gaps between turns. Copilot nanoAIU at shutdown and estimated external USD use different units. Compare similar workloads with independent checks before drawing conclusions about cost or quality.
 
 Use [pause, resume or uninstall](user-guide.md#data-and-controls) to manage the experiment.

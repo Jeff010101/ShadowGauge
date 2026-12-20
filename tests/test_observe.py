@@ -99,6 +99,129 @@ class ObserveTest(unittest.TestCase):
             ),
         ]
 
+    def shutdown(self, data):
+        return self.full()[:-1] + [ev("session.shutdown", 12, dict(data, totalNanoAiu=7), "z")]
+
+    def test_shutdown_usage_combines_all_models_and_parent_is_main_only(self):
+        parent = {"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 3}
+        self.write(
+            self.shutdown(
+                {
+                    "modelMetrics": {
+                        "gpt-x": {"usage": parent},
+                        "alternate": {
+                            "usage": {"inputTokens": 7, "outputTokens": 2, "cacheReadTokens": 1}
+                        },
+                    },
+                    "agentMetrics": {"main": {"modelMetrics": {"gpt-x": {"usage": parent}}}},
+                }
+            )
+        )
+        [s] = self.run_()
+        self.assertEqual(
+            s["copilot_usage"], {"inputTokens": 17, "outputTokens": 7, "cacheReadTokens": 4}
+        )
+        self.assertEqual(s["parent_usage"], parent)
+        # Child models in client-wide metrics are not a parent model change.
+        self.assertFalse(s["model_changed"])
+
+    def test_usage_fields_missing_negative_or_boolean_in_any_model_stay_absent(self):
+        self.write(
+            self.shutdown(
+                {
+                    "modelMetrics": {
+                        "gpt-x": {
+                            "usage": {
+                                "inputTokens": 10,
+                                "outputTokens": 5,
+                                "reasoningTokens": 4,
+                                "cacheWriteTokens": True,
+                            }
+                        },
+                        "alternate": {
+                            "usage": {"inputTokens": 2, "outputTokens": -1, "cacheWriteTokens": 1}
+                        },
+                    },
+                    "agentMetrics": {
+                        "main": {
+                            "modelMetrics": {
+                                "gpt-x": {"usage": {"inputTokens": False, "outputTokens": 5}}
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        [s] = self.run_()
+        self.assertEqual(s["copilot_usage"], {"inputTokens": 12})
+        self.assertEqual(s["parent_usage"], {"outputTokens": 5})
+        for key in ("outputTokens", "reasoningTokens", "cacheWriteTokens", "cacheReadTokens"):
+            self.assertNotIn(key, s["copilot_usage"])
+
+    def test_host_without_main_agent_metrics_keeps_parent_unknown_and_no_identifiers(self):
+        lines = self.shutdown(
+            {
+                "modelMetrics": {
+                    "gpt-x": {"usage": {"inputTokens": 10}},
+                    "alternate": {"usage": {"inputTokens": 4}},
+                },
+                "agentMetrics": {
+                    "private-agent-id": {
+                        "modelMetrics": {"alternate": {"usage": {"inputTokens": 4}}}
+                    }
+                },
+            }
+        )
+        lines.insert(-1, ev("assistant.message", 9, {"model": "gpt-y", "content": PROMPT}))
+        self.write(lines)
+        [s] = self.run_()
+        self.assertEqual(s["copilot_usage"], {"inputTokens": 14})
+        self.assertIsNone(s["parent_usage"])
+        self.assertTrue(s["model_changed"])
+        blob = json.dumps(s)
+        for bad in ("private-agent-id", SID, PROMPT, str(self.root), str(self.state)):
+            self.assertNotIn(bad, blob)
+
+    def step(self, i, name, args, agent=None, success=True, code=None):
+        data = {"toolCallId": str(i), "toolName": name, "arguments": args}
+        done = {"toolCallId": str(i), "success": success}
+        if code is not None:
+            done["toolTelemetry"] = {"metrics": {"exit_code": code}}
+        out = []
+        for typ, d in (("tool.execution_start", data), ("tool.execution_complete", done)):
+            e = json.loads(ev(typ, 5 + i, d))
+            if agent:
+                e["agentId"] = agent
+            out.append(json.dumps(e))
+        return out
+
+    def test_parent_repairs_after_failed_check_exclude_child_events(self):
+        cmd = {"command": "python -m unittest"}
+
+        def put(name):
+            return {"path": str(self.root / name)}
+
+        steps = [
+            ("bash", cmd, None, 1),  # parent fails: repair window opens
+            ("bash", cmd, "kid", 0),  # child pass must not close it
+            (WRITE, put("kid.py"), "kid", None),  # child write is not counted
+            (WRITE, put("a.py"), None, None),  # counted
+            (WRITE, {"path": str(self.state / "x.py")}, None, None),  # out of scope
+            ("bash", cmd, None, 0),  # parent pass closes the window
+            (WRITE, put("b.py"), None, None),  # after success: not counted
+            ("bash", cmd, "kid", 1),  # child failure must not reopen it
+            (WRITE, put("c.py"), None, None),  # not counted
+        ]
+        lines = self.full()[:7]
+        for i, (name, args, agent, code) in enumerate(steps):
+            lines += self.step(i, name, args, agent, code=code)
+        self.write(lines)
+        [s] = self.run_()
+        self.assertEqual((s["parent_failed_checks"], s["parent_repairs"]), (1, 1))
+        blob = json.dumps(s)
+        for bad in ("a.py", "unittest", str(self.root)):
+            self.assertNotIn(bad, blob)
+
     def test_prompt_hook_overhead_only_for_first_matching_request(self):
         for i, (sid, prompt) in enumerate([(SID, PROMPT), ("nested", PROMPT), (SID, "other")]):
             lines = self.full()
@@ -129,6 +252,7 @@ class ObserveTest(unittest.TestCase):
         self.assertTrue(s["complete"])
         self.assertFalse(s["interrupted"])
         self.assertEqual(s["wall_s"], 10.0)
+        self.assertEqual(s["parent_turn_s"], 7.0)
         self.assertEqual(s["first_turn_wait_ms"], 1000)
         self.assertEqual(s["first_edit_s"], 4.0)
         self.assertTrue(s["packet"])
@@ -238,6 +362,7 @@ class ObserveTest(unittest.TestCase):
         [s] = self.run_()
         self.assertTrue(s["complete"])
         self.assertEqual((s["messages"], s["wall_s"], s["copilot_nano_aiu"]), (1, 13, 14))
+        self.assertLessEqual(s["parent_turn_s"], s["wall_s"])
 
     def test_checkpoint_during_background_task_is_not_completion(self):
         def child(kind, n):

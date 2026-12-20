@@ -111,10 +111,15 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
         start = time.monotonic()
         if (folder / "paused").exists() or start >= deadline:
             stats["status"] = "paused" if (folder / "paused").exists() else "deadline"
+            stats["dispatched"] = False
         else:
-            reply = collect(
-                start_request(cfg["b"], brief), start, deadline - start, deadline_status="deadline"
-            )
+            stats["dispatched"] = True
+            job = start_request(cfg["b"], brief)
+            reply = collect(job, start, deadline - start, deadline_status="deadline")
+            # A finished request can miss the handoff deadline. Keep its meter,
+            # never its proposal, and never wait for a late request.
+            if reply.get("status") == "deadline" and job.done() and not job.cancelled():
+                reply = {**job.result(), **reply}
             stats.update(
                 {
                     k: reply[k]

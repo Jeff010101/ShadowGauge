@@ -1,4 +1,4 @@
-"""Write an offline Chinese pilot report (HTML and JSON) from redacted session rows."""
+"""Write an offline pilot report (HTML and JSON) from redacted session rows."""
 
 import html
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .offload import calls_of as _calls
 from .offload import offload
+from .pilot_metrics import METRICS, comparisons
 
 ARMS = ("native", "hybrid", "observe")
 CSS = (
@@ -24,12 +25,12 @@ CAVEATS = (
     "Samples are privacy summaries of local logs. Only concurrent compare groups can serve as randomized controls. If quality evidence or samples are insufficient, keep observing.",
     "Sessions with no message records are counted as “Trace missing” and their metrics are incomplete.",
     "Median duration counts only completed sessions. Median read tokens counts only sessions with complete token counts.",
-    "File reads, history queries and terminal tools are counted separately. Result tokens reflect tool output volume and are not included in API or main model usage. Leave the field blank when records are incomplete.",
+    "File reads, history queries and terminal tools are counted separately. Result tokens reflect tool output volume and are not included in API or Copilot usage. Leave the field blank when records are incomplete.",
     "Main session messages, turns and time exclude embedded subagents. Tool usage includes subagents. The current and linked worktrees each count locatable successful writes, excluding terminal commands.",
-    "Native subagent usage and duration come from completion events. Total tokens may include cache or repeated context, so do not treat them as newly billed volume and do not add them to the main model.",
-    "Commit timing starts with hook overhead before the first message is recorded and counts only matchable commit events. Normal completion duration and first-turn wait start from the user message event. Timings overlap, so do not add them together.",
+    "Native subagent usage and duration come from completion events. Total tokens may include cache or repeated context, so keep these separate from the Copilot session meter.",
+    "Submit timing starts at the first matching prompt hook. Normal completion duration and first-turn wait start from the user message event. Timings overlap, so do not add them together.",
     "Quality comes from optional external feedback. When missing, it is counted as unknown, which is not the same as failure.",
-    "API usage is summed from actual returned values, with the main model listed separately. Check records only represent exit codes of recognized test or static check commands, and a matching read-back cannot prove business acceptance passed.",
+    "API subtotals include reported counts for failed attempts. Missing counts can make the subtotal incomplete. Check records only represent exit codes of recognized test or static check commands, and a matching read-back cannot prove business acceptance passed.",
 )
 
 
@@ -278,12 +279,12 @@ COLS = (
     ("Quality unknown", "quality_unknown"),
     ("Auto readback matches", "matched_disk"),
     ("Active check matches", "verified_patches"),
-    ("API input", "api_input"),
-    ("API output", "api_output"),
+    ("Known API input", "api_input"),
+    ("Known API output", "api_output"),
     ("API coverage", "api_coverage"),
-    ("Main model input P50", "p50_copilot_input"),
-    ("Main model output P50", "p50_copilot_output"),
-    ("Main model coverage", "copilot_coverage"),
+    ("Copilot input P50", "p50_copilot_input"),
+    ("Copilot output P50", "p50_copilot_output"),
+    ("Copilot coverage", "copilot_coverage"),
     ("First turn wait P50 ms", "p50_first_turn_wait_ms"),
     ("Pilot internal P50 ms", "p50_hook_ms"),
     ("Patches", "candidates"),
@@ -401,6 +402,76 @@ def _recent(rows, limit=30):
     )
 
 
+def _independent_summary(arm):
+    sessions = arm["sessions"]
+    checks = arm["independent"]
+    passed, failed = checks["pass"], checks["fail"]
+    missing = checks["unknown"]
+    return f"{passed}/{sessions} passed, {failed} failed, {missing} missing"
+
+
+def _comparison_table(cohorts):
+    if not cohorts:
+        return ""
+    parts = [
+        (
+            "<h2>Native and Hybrid by assigned policy</h2>"
+            "<p>Each figure is a mean per assigned session. Coverage shows measured sessions / assigned sessions. "
+            "A missing measurement leaves the mean and difference blank. Positive differences mean lower Hybrid usage. "
+            "These observations alone cannot establish savings or equal quality.</p>"
+            "<p>Parent usage is part of Copilot usage. Combined tokens count Copilot once plus external API calls. "
+            "Costs use different units and stay separate.</p>"
+        )
+    ]
+
+    def display(key, value):
+        if value is None:
+            return None
+        return f"{value:,.6f}" if key == "candidate_usd" else f"{value:,.2f}"
+
+    for cohort in cohorts:
+        arms = [cohort[k] for k in ("native", "hybrid")]
+        parts.append(f"<h3>{_e(cohort['policy'])}</h3>")
+        parts.append(
+            _table(
+                [
+                    "Arm",
+                    "Assigned",
+                    "Completed",
+                    "No API dispatch",
+                    "Changed policy",
+                    "Independent checks",
+                    "Initial models",
+                ],
+                [
+                    [
+                        label,
+                        a["sessions"],
+                        a["completed"],
+                        a["no_dispatch"],
+                        a["changed_policy"],
+                        _independent_summary(a),
+                        a["models"],
+                    ]
+                    for label, a in zip(("Native", "Hybrid"), arms)
+                ],
+            )
+        )
+        records = []
+        for key, label in METRICS.items():
+            values = [label]
+            for a in arms:
+                values.extend([display(key, a["mean"][key]), f"{a['known'][key]}/{a['sessions']}"])
+            records.append([*values, display(key, cohort["difference"][key])])
+        parts.append(
+            _table(
+                ["Per session", "Native", "Coverage", "Hybrid", "Coverage", "Native minus Hybrid"],
+                records,
+            )
+        )
+    return "".join(parts)
+
+
 def make_report(rows, folder):
     rows = [r for r in (rows or []) if isinstance(r, dict)]
     out = Path(folder)
@@ -409,6 +480,7 @@ def make_report(rows, folder):
     data = {
         "rows": rows,
         "incidents": incidents(rows),
+        "comparisons": comparisons(rows),
         "aggregates": {
             "by_arm": by_arm,
             "by_category": by_cat,
@@ -452,7 +524,7 @@ def make_report(rows, folder):
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<title>ShadowGauge Pilot Report</title><style>{CSS}</style></head><body>"
         f"<h1>ShadowGauge Pilot Report</h1><p>{len(rows)} sessions in total, including failed sessions and sessions with missing traces.</p>"
-        f"{stats}"
+        f"{stats}{_comparison_table(data['comparisons'])}"
         f"<div class=note><strong>Evidence notes</strong><ul>{notes}</ul></div>"
         f"<h2>Hybrid work offloading</h2>{_offload_table(by_arm)}"
         "<p>Receipts come from the host hook. Multi-unit requires at least two receipts in the same session, and follow-up delegation requires a result received after the first turn. "
