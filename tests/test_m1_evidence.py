@@ -170,6 +170,20 @@ class FunnelTest(unittest.TestCase):
         self.assertEqual(out["direct_only"], 1)
         self.assertEqual(out["unmeasured"], 1)
 
+    def test_hook_skips_count_requests_without_overriding_launch_evidence(self):
+        skips = {
+            "t1": ["delegate_launch_failed"],
+            "t3": ["edit_git_ignored"],
+            "t4": ["edit_git_ignored", "edit_git_ignored", "delegate_not_enrolled"],
+            "t5": ["edit_outside_checkout"],
+        }
+        out = shadow_review.funnel(self.rows, self.dispatches, self.nudges, skips=skips)
+        self.assertEqual(out["reasons"], self.run_funnel()["reasons"])
+        self.assertEqual(out["unmeasured_with_skips"], 1)
+        self.assertEqual(
+            out["skips_by_request"], {"edit_git_ignored": 1, "delegate_not_enrolled": 1}
+        )
+
     def test_consistent(self):
         out = self.run_funnel()
         self.assertEqual(out["launched"] + out["direct_only"] + out["unmeasured"], out["eligible"])

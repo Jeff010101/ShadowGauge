@@ -203,7 +203,9 @@ def _agent_result(folder, session, event):
     if text in ("unavailable", "denied"):
         from .reliability import worker_outcome
 
-        worker_outcome(folder, session, ticket, event.get("tool_use_id"), text)
+        worker_outcome(
+            folder, session, ticket, event.get("tool_use_id"), text, reply.get("totalTokens")
+        )
         return
     pair = text.strip()
     tokens = reply.get("totalTokens")
@@ -315,16 +317,10 @@ def host_event(folder, cfg, event, followup, tool):
     if tool:
         parent = event.get("parent_session_id") or event.get("parent_conversation_id")
         _evidence(folder, cfg, event, parent if isinstance(parent, str) and parent else sid, nested)
-        if cfg.get("unified") and (
-            (
-                cfg["client"] == "claude"
-                and ((expected == "SubagentStop" and nested) or (expected == "Stop" and not nested))
-            )
-            or (
-                cfg["client"] == "codex"
-                and not nested
-                and event.get("tool_name") in ("wait_agent", "multi_agent_v1wait_agent")
-            )
+        if (
+            cfg.get("unified")
+            and cfg["client"] == "claude"
+            and ((expected == "SubagentStop" and nested) or (expected == "Stop" and not nested))
         ):
             from .native_usage import collect
 
@@ -351,6 +347,10 @@ def host_event(folder, cfg, event, followup, tool):
             from .reliability import cli_failure
 
             cli_failure(folder, session, event)
+            if cfg["client"] == "codex":
+                from .native_usage import collect
+
+                collect(folder, "codex", event)
             return {}
         if expected == "PreToolUse":
             mapped = _edit_event(event)

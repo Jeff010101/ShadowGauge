@@ -874,6 +874,15 @@ def shadow_section(summary, rows, folder):
         )
         if missing:
             top += f"<p>No launch observed so far: {esc(missing)}.</p>"
+        if observed := requests.get("skips_by_request"):
+            breakdown = ", ".join(
+                f"{k.replace('_', ' ')} ({n})" for k, n in sorted(observed.items())
+            )
+            top += (
+                f"<p>{requests['unmeasured_with_skips']} of {requests['unmeasured']} requests without a launch "
+                f"also had skipped hook events. The counts for {esc(breakdown)} include each request once per reason. "
+                "These events alone cannot explain a missing comparison.</p>"
+            )
     h = summary["handoff"]
     if groups := h.get("model_selection"):
         top += "<h3>Native worker model selection</h3>"
@@ -1105,6 +1114,10 @@ def reliability_section(rows, folder):
         "replacements",
         "json_error",
         "finish_reason",
+        "observed_tokens",
+        "token_source",
+        "anchor_error",
+        "repeated_action",
     )
     _csv(
         folder / "reliability.csv",
@@ -1120,6 +1133,7 @@ def reliability_section(rows, folder):
     def show(value):
         return "—" if value is None else value
 
+    stats = summarize(rows)
     totals = table(
         [
             "Role",
@@ -1153,9 +1167,30 @@ def reliability_section(rows, folder):
                 ),
                 f"{data['failed_ms_known']}/{data['failures']}",
             ]
-            for actor, data in summarize(rows).items()
+            for actor, data in stats.items()
         ],
     )
+    usage = [
+        [
+            actor,
+            source,
+            f"{meter['attempts']}/{data['failures'] + data['interrupted']}",
+            f"{meter['tokens']:,}",
+        ]
+        for actor, data in stats.items()
+        for source, meter in sorted(data["non_success_tokens"].items())
+    ]
+    if usage:
+        totals += table(
+            [
+                "Role",
+                "Counter",
+                "Failed or interrupted attempts with this counter",
+                "Observed tokens",
+            ],
+            usage,
+        )
+        totals += "<p>Failed and interrupted attempts can have partial counters. Keep these observations separate from matched worker totals and session costs.</p>"
     failures = [
         [
             stamp(r["ts"]),
@@ -1388,12 +1423,10 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
         background = records(store, cutoff, rows)
         dispatches = counts(store, cutoff)
         if unified:
-            from .followup import activities, skip_counts
-            from .shadow_review import funnel
+            from .followup import coverage
 
             stats = background_summary(background, dispatches)
-            stats["hook_skips"] = skip_counts(store, cutoff)
-            stats["requests"] = funnel(background, dispatches, nudges, activities(store, cutoff))
+            stats.update(coverage(store, cutoff, background, dispatches, nudges))
             paired_turns = {
                 r.get("opportunity")
                 for r in background

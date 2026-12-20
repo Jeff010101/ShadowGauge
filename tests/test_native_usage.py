@@ -161,6 +161,27 @@ class Codex(UsageCase):
     def run_(self, *rows, header=None):
         return nu._codex(self.write([header or head(), *rows]), SID, AG, PAIR)
 
+    def test_failed_turn_requires_one_consistent_worker_without_a_submission(self):
+        def failed(*items):
+            return nu._codex(self.write([head(), START, *items]), SID, AG, None)
+
+        self.assertEqual(failed(tok(0, 0)), {"observed_tokens": 0, "token_source": "codex_turn"})
+        self.assertEqual(
+            failed(tok(5, 2), tok(8, 4, delta={"input_tokens": 3, "output_tokens": 2}))[
+                "observed_tokens"
+            ],
+            12,
+        )
+        for records in (
+            [],
+            [tok(1, 1, total=1)],
+            [tok(1, 1), START, tok(2, 3)],
+            [tok(1, 1, thread="foreign")],
+            [tok(2, 2), tok(2, 2)],
+            [CALL, tok(3, 4), END],
+        ):
+            self.assertIsNone(failed(*records))
+
     def test_final_record_of_turn_only(self):
         r = self.run_(
             START,

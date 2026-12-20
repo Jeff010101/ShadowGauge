@@ -572,18 +572,15 @@ def manage_paired(folder, cfg, action):
     background = []
     if cfg.get("shadow"):
         from .shadow import counts, records
-        from .shadow_review import funnel, summary
+        from .shadow_review import summary
 
         background = records(store, since, runs)
         dispatched = counts(store, since)
         stats["shadow"] = {**summary(background, dispatched), "latest": background[:5]}
         if cfg.get("unified"):
-            from .followup import activities, skip_counts
+            from .followup import coverage
 
-            stats["shadow"]["hook_skips"] = skip_counts(store, since)
-            stats["shadow"]["requests"] = funnel(
-                background, dispatched, nudges, activities(store, since)
-            )
+            stats["shadow"].update(coverage(store, since, background, dispatched, nudges))
             stats["shadow"]["reviewer"] = (cfg.get("judge") or {}).get("model")
             # Ticket-based metrics belong to the MCP protocol. Do not display its zeros here.
             stats = {

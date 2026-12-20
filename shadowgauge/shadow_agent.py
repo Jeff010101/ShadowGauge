@@ -349,6 +349,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             info["status"] = "invalid_action"
             break
         history.append({"action": action, "result": result})
+    info.update(action_evidence(state))
     if info["calls"] and (info["status"] == "invalid_action" or reply.get("status") != "ok"):
         for key in ("request_id", "request_time", "json_error", "finish_reason"):
             if key in reply:
@@ -433,6 +434,11 @@ def brief(task, base, state):
     }
 
 
+def action_evidence(state):
+    """Keep protocol labels only. The history can contain source text."""
+    return {k: state[k] for k in ("anchor_error", "repeated_action") if k in state}
+
+
 def action_reason(error):
     """Report the protocol failure without recording arbitrary exception text."""
     if isinstance(error, (AnchorError, _ProposalError)):
@@ -448,16 +454,23 @@ def action_reason(error):
     }.get(str(error), "invalid_action")
 
 
+def _action_key(action, overlay):
+    return digest({"action": action, "changes": overlay}) if overlay else digest(action)
+
+
 def step(base, state, action, *, task="", feedback=False):
     """Single transition for both workers. Never consult the live checkout."""
     if not isinstance(action, dict) or not safe(action):
         raise ValueError("invalid action")
     seen = state.setdefault("seen", [])
-    key = digest(action)
-    if key in seen:
-        raise ValueError("repeated action")
     label = action.get("action")
     overlay = state.setdefault("overlay", {})
+    # The same tool request can have a different answer after a virtual edit.
+    key = _action_key(action, overlay)
+    if key in seen:
+        if label in ("read", "search", "test", "finish"):
+            state["repeated_action"] = label
+        raise ValueError("repeated action")
     files = {**base, **overlay}
     if label == "read":
         paths = action.get("paths")
@@ -510,7 +523,7 @@ def step(base, state, action, *, task="", feedback=False):
                             "reason": error.reason,
                             "path": k,
                             "edit_number": error.index,
-                            "next": "Nothing applied. Resubmit all changes with unique exact context or complete file text.",
+                            "next": "No edits from this action applied. Do not repeat it. Send the complete corrected file as a string or copy a unique match from the current text. Include all other edits again.",
                         },
                     }
                 )
@@ -523,6 +536,9 @@ def step(base, state, action, *, task="", feedback=False):
             if not (overlay or answer.strip()):
                 raise ValueError("empty proposal")
             return {"files": dict(overlay), "answer": "" if overlay else answer}
+        # The test already ran against its own edits. Repeating it adds no evidence.
+        if (tested := _action_key(action, overlay)) != key:
+            seen.append(tested)
         result = check({**base, **overlay, **{k: changed[k] for k in scratch}})
     else:
         raise ValueError("unknown action")

@@ -94,6 +94,66 @@ class Diagnostics(unittest.TestCase):
             self.assertNotIn("PRIVATE", json.dumps([first, second]))
             self.assertEqual(factory.return_value.request.call_count, 2)
 
+    def test_failed_and_interrupted_counters_are_separate_from_success(self):
+        rows = executions(
+            [],
+            [
+                {
+                    "ts": 1_700_000_001,
+                    "a": {"status": "ok", "host_total_tokens": 999},
+                    "b": {
+                        "status": "invalid_action",
+                        "anchor_error": "ambiguous_anchor",
+                        "repeated_action": "finish",
+                        "calls": 2,
+                        "usage_calls": 2,
+                        "input": 10,
+                        "output": 5,
+                    },
+                    "judge_status": "invalid",
+                    "judge_calls": 2,
+                    "judge_usage_calls": 1,
+                    "judge_known_tokens": 7,
+                },
+                {
+                    "ts": 1_700_000_002,
+                    "b": {
+                        "status": "invalid",
+                        "calls": 2,
+                        "usage_calls": 1,
+                        "input": 11,
+                        "output": 12,
+                    },
+                },
+                {"ts": 1_700_000_003, "b": {"status": "timeout", "input": 0, "output": 0}},
+                {"ts": 1_700_000_004, "b": {"status": "cancelled", "input": 2, "output": True}},
+            ],
+        )
+        stats = summarize(rows)
+        self.assertEqual(stats["native"]["non_success_tokens"], {})
+        self.assertEqual(
+            stats["candidate"]["non_success_tokens"],
+            {"input_output": {"attempts": 2, "tokens": 15}},
+        )
+        self.assertEqual(
+            stats["judge"]["non_success_tokens"], {"review_calls": {"attempts": 1, "tokens": 7}}
+        )
+        with tempfile.TemporaryDirectory() as td:
+            page = report.reliability_section(rows, Path(td))
+            self.assertIn("Observed tokens", page)
+            self.assertIn("2/4", page)
+            with (Path(td) / "reliability.csv").open(encoding="utf-8-sig", newline="") as f:
+                data = {
+                    row["status"]: row for row in csv.DictReader(f) if row["actor"] == "candidate"
+                }
+            self.assertEqual(data["timeout"]["observed_tokens"], "0")
+            self.assertEqual(data["invalid_action"]["observed_tokens"], "15")
+            self.assertEqual(data["invalid_action"]["token_source"], "input_output")
+            self.assertEqual(data["invalid_action"]["anchor_error"], "ambiguous_anchor")
+            self.assertEqual(data["invalid_action"]["repeated_action"], "finish")
+            self.assertEqual(data["invalid"]["observed_tokens"], "")
+            self.assertEqual(data["cancelled"]["observed_tokens"], "")
+
     def test_recovered_judge_and_agent_steps_do_not_inflate_retries(self):
         ask = Mock(
             side_effect=[

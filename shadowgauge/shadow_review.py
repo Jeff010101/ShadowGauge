@@ -304,7 +304,7 @@ def _launches(rows, dispatches):
     }
 
 
-def funnel(rows, dispatches, nudges, activity=None):
+def funnel(rows, dispatches, nudges, activity=None, skips=None):
     """One opportunity per screened request, even with parallel work and retries."""
     activity = activity or {}
     eligible = {turn for _, reason, _, turn in nudges if reason == "eligible"}
@@ -324,6 +324,7 @@ def funnel(rows, dispatches, nudges, activity=None):
         if r.get("handoff") == "review":
             live.add(turn)
     missing = eligible - started - direct
+    skipped = {t: set(keys) for t, keys in (skips or {}).items() if t in missing and keys}
     reasons = Counter(
         delegate.get(t)
         or ("untracked_dispatch" if dispatches.get(t) else None)
@@ -336,6 +337,8 @@ def funnel(rows, dispatches, nudges, activity=None):
         "launched": len(started),
         "direct_only": len(direct - started),
         "unmeasured": len(missing),
+        "unmeasured_with_skips": len(skipped),
+        "skips_by_request": dict(Counter(key for keys in skipped.values() for key in keys)),
         "live": len(live),
         "coverage": len(started) / len(eligible) if eligible else None,
         "reasons": dict(reasons),

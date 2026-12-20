@@ -11,7 +11,15 @@ from .continuous import _reason, delegation_reason
 from .core import TTL, Store, all_project_text, digest, file_matches, snapshot
 from .metrics import model_key
 from .shadow import _eligible, _session, launch
-from .shadow_agent import CONTRACT, action_reason, brief, decode_action, safe, step
+from .shadow_agent import (
+    CONTRACT,
+    action_evidence,
+    action_reason,
+    brief,
+    decode_action,
+    safe,
+    step,
+)
 
 EDIT_GUIDE = (
     "For file changes describe the desired result. Let the hook handle delivery. "
@@ -384,6 +392,8 @@ def deliver(folder, cfg, event):
     ts = event.get("timestamp")
     cutoff = min(started, ts / 1000) if isinstance(ts, (float, int)) and ts > 1e12 else started
     result = offer(unit, native, cutoff)
+    if evidence := action_evidence(state):
+        result["native_actions"] = evidence
     if format_reason or state.get("anchor_error"):
         result["native_format"] = format_reason or state["anchor_error"]
     if "json_error" in details:
@@ -482,6 +492,7 @@ def finish(store, cfg, row, trace, active):
             row["a"]["status"] = "missing_brief"
             row.update(stage="failed", reason="missing_brief")
             return
+    row["a"].update(unit.get("native_actions", {}))
     if unit.get("native_format"):
         row["a"]["format_recovered" if unit.get("a") else "format_reason"] = unit["native_format"]
     if not unit.get("a"):

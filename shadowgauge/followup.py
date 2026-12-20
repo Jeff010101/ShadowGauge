@@ -45,17 +45,30 @@ def skipped(folder, session, source, reason):
         pass
 
 
-def skip_counts(store, since):
+def skip_counts(store, since, *, by_turn=None):
+    """Count events and optionally index distinct observations per request."""
+    counts = Counter()
     with store.db() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_skips'").fetchone():
             return {}
-        return dict(
-            db.execute(
-                """SELECT s.source||'_'||s.reason,sum(s.count) FROM hook_skips s
-                   JOIN nudges n ON s.turn=n.id WHERE n.ts>=? GROUP BY s.source,s.reason""",
-                (since,),
-            )
-        )
+        for turn, key, n in db.execute(
+            """SELECT s.turn,s.source||'_'||s.reason,s.count FROM hook_skips s
+               JOIN nudges n ON s.turn=n.id WHERE n.ts>=?""",
+            (since,),
+        ):
+            counts[key] += n
+            if by_turn is not None:
+                by_turn.setdefault(turn, set()).add(key)
+    return dict(counts)
+
+
+def coverage(store, since, background, dispatches, nudges):
+    from .shadow_review import funnel
+
+    by_turn = {}
+    events = skip_counts(store, since, by_turn=by_turn)
+    requests = funnel(background, dispatches, nudges, activities(store, since), by_turn)
+    return {"hook_skips": events, "requests": requests}
 
 
 def _name(path, tree=""):
@@ -324,8 +337,8 @@ def cli_event(folder, cfg, session, event, edit=None):
             from .native_usage import collect
             from .reliability import cli_failure
 
-            collect(folder, "codex", event, completed)
             cli_failure(folder, session, {"tool_response": {"status": completed}})
+            collect(folder, "codex", event, completed)
     if paths or checks:
         _record(store, trees, session, *eligible, paths, checks, cli=True)
 

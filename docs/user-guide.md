@@ -132,6 +132,10 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 
 The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Read **Failed work (ms)** alongside **Failures with duration**. A total based on 2 of 3 failures covers just those two. Failed direct calls can include a provider request ID and send time for private troubleshooting. For CLI retries, use the pair ID to find a failed first attempt alongside the final delivery when the client supplies enough evidence. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
 
+For a failed or interrupted attempt, check `observed_tokens` and `token_source` in `reliability.csv`. A blank means usage is unknown. A reported zero is a measurement. Keep these counts separate from matched comparisons.
+
+If no comparison started, check `shadow.requests.unmeasured_with_skips` in `status`. Its companion `skips_by_request` counts each affected request once per reason. Reasons can overlap.
+
 To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. The `file_matches` field reproduces the live file counts. It is `null` when no eligible row has a complete breakdown, including older exports. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.

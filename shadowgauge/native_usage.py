@@ -119,7 +119,7 @@ def _claude(path, sid, agent, pair):
 
 
 def _codex(path, sid, agent, pair):
-    """Use the completed worker turn's cumulative counters exactly once."""
+    """Read one receipt, or just the observed usage of a linked failed attempt."""
     with path.open("rb") as source:
         header = json.loads(next(source))
         meta = header["payload"]
@@ -136,6 +136,8 @@ def _codex(path, sid, agent, pair):
             row = json.loads(line)
             kind, data = row["type"], row["payload"]
             if kind == "event_msg" and data.get("type") == "task_started":
+                if pair is None and turn:
+                    return  # A failed receipt cannot disambiguate a reused worker.
                 turn, usage, submitted = data.get("turn_id"), None, False
                 inputs = outputs = calls = 0
                 extra = at_submission = invalid_usage = False
@@ -158,7 +160,9 @@ def _codex(path, sid, agent, pair):
             ):
                 args = json.loads(data["arguments"])
                 ref = args.get("ref")
-                if ref == pair:
+                if pair is None and "part" in args and re.fullmatch("[a-f0-9]{24}", ref or ""):
+                    continue
+                if ref and ref == pair:
                     if "part" not in args:
                         submitted, at_submission = True, extra
                 elif not re.fullmatch("[a-f0-9]{32}", ref or ""):
@@ -208,6 +212,15 @@ def _codex(path, sid, agent, pair):
                     if _counts(usage, field) and usage[field] <= inputs:
                         result[key] = usage[field]
                 return result
+    if (
+        pair is None
+        and turn
+        and usage
+        and not invalid_usage
+        and _counts(usage, "total_tokens")
+        and usage["total_tokens"] == inputs + outputs
+    ):
+        return {"observed_tokens": usage["total_tokens"], "token_source": "codex_turn"}
 
 
 def _local(path, base):
@@ -306,14 +319,14 @@ def _completed(client, event, status):
         if (
             not re.fullmatch("[a-f0-9-]{36}", agent)
             or not isinstance(reply, dict)
-            or not reply.get("completed")
+            or not (reply.get("completed") or reply.get("errored"))
         ):
             continue
         # A resumed session can spawn workers on a later date.
         today = home / "sessions" / time.strftime("%Y/%m/%d")
         paths = [p for d in {parent.parent, today} for p in d.glob(f"rollout-*-{agent}.jsonl")]
         if len(paths) == 1 and _local(paths[0], home / "sessions"):
-            yield paths[0], agent, reply["completed"]
+            yield paths[0], agent, reply.get("completed")
 
 
 def collect(folder, client, event, completed=None):
@@ -324,12 +337,44 @@ def collect(folder, client, event, completed=None):
         _collect(folder, client, event, completed)
 
 
+def _failed_codex(store, path, sid, agent):
+    """A failure is measured only for a registered dispatch, outside the write lock."""
+    identity = digest(digest(sid) + "\0" + agent)
+    with store.db() as db:
+        linked = db.execute(
+            """SELECT 1 FROM host_failures WHERE id=?
+            AND json_extract(data,'$.dispatch_key') IS NOT NULL""",
+            (identity,),
+        ).fetchone()
+    if linked and (counts := _codex(path, sid, agent, None)):
+        with store.db() as db:
+            db.execute(
+                """UPDATE host_failures SET data=json_patch(data,?)
+                WHERE id=? AND COALESCE(json_extract(data,'$.observed_tokens'),-1) < ?""",
+                # A later notification can include counters flushed after the first wait.
+                (json.dumps(counts), identity, counts["observed_tokens"]),
+            )
+
+
 def _collect(folder, client, event, completed):
     sid = event["session_id"]
     store = Store(folder)
     if client == "claude" and event.get("hook_event_name") == "Stop":
         return _reviewers(store, event)
     for path, agent, message in _completed(client, event, completed):
+        if client == "codex" and message in (None, "denied", "unavailable"):
+            with suppress(
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                StopIteration,
+                RecursionError,
+                sqlite3.Error,
+            ):
+                _failed_codex(store, path, sid, agent)
+            continue
         pair = _receipt(message)
         if not pair:
             continue

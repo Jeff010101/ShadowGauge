@@ -522,8 +522,11 @@ class CheckoutTests(unittest.TestCase):
                 toolArgs={"agent_type": "sg-developer", "prompt": "Local only.\nSG_FILES []"},
             )
             self.assertEqual(on_event(self.folder, cfg, rejected, False, True), {})
+        turns = {}
         self.assertEqual(
-            skip_counts(self.store, 0), {"edit_git_ignored": 2, "delegate_not_enrolled": 1}
+            skip_counts(self.store, 0, by_turn=turns),
+            {"edit_git_ignored": 2, "delegate_not_enrolled": 1},
         )
+        self.assertEqual(list(turns.values()), [{"edit_git_ignored", "delegate_not_enrolled"}])
         self.assertEqual(records(self.store, 0), [])
         self.spawn.assert_not_called()

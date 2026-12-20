@@ -40,8 +40,6 @@ def diagnose(message, http=None, *, host=False):
         r"\bmessages(?:\.\d+|\[\d+\])\.output_config:\s*extra inputs are not permitted", text
     ):
         return dict(out, reason="unsupported_parameter", parameter="messages[].output_config")
-    if "unsupported_input_item" in text:
-        return dict(out, reason="unsupported_parameter", parameter="input")
     if "deprecated" in text and (param or "parameter" in text):
         reason = "deprecated_parameter"
     elif "unknown_parameter" in text or "unrecognized request argument" in text:
@@ -193,7 +191,7 @@ def cli_failure(folder, session, event):
             _store_failure(db, identity, data, time.time())
 
 
-def worker_outcome(folder, session, ticket, call, outcome):
+def worker_outcome(folder, session, ticket, call, outcome, tokens=None):
     """Resolve the Claude worker through its registered ticket."""
     from .core import Store, digest
 
@@ -208,11 +206,16 @@ def worker_outcome(folder, session, ticket, call, outcome):
         if not receipt:
             return
         _record_outcome(
-            db, digest(session + "\0" + call), digest(receipt[0]), receipt[0] != key, outcome
+            db,
+            digest(session + "\0" + call),
+            digest(receipt[0]),
+            receipt[0] != key,
+            outcome,
+            tokens,
         )
 
 
-def _record_outcome(db, identity, dispatch, replacement, outcome):
+def _record_outcome(db, identity, dispatch, replacement, outcome, tokens=None):
     """An exact failure receipt is evidence for one registered attempt only."""
     import time
 
@@ -230,6 +233,8 @@ def _record_outcome(db, identity, dispatch, replacement, outcome):
         "replacement": bool(replacement),
         "status": "interrupted" if outcome == "denied" else "unavailable",
     }
+    if _number(tokens) is not None:
+        data.update(observed_tokens=tokens, token_source="claude_host")
     _store_failure(db, identity, data, now)
     # Rotation precedes the new worker's claim. The original may reply during that gap.
     db.execute(
@@ -304,6 +309,27 @@ def collect_host(store, root, cutoff):
         }
 
 
+def _observed_tokens(arm):
+    """Counters on non-successful attempts are evidence, never a bill or a matched total."""
+    from .shadow_review import _tokens
+
+    observed = _number(arm.get("observed_tokens"))
+    source = arm.get("token_source")
+    if observed is not None and source in ("claude_host", "codex_turn"):
+        return observed, source
+    if "known_tokens" in arm:
+        known = _number(arm["known_tokens"])
+        if known is not None and _number(arm.get("usage_calls")):
+            return known, "review_calls"
+        return None, None
+    total = _tokens(arm)
+    if total is None:
+        return None, None
+    return total, "host_total" if _number(
+        arm.get("host_total_tokens")
+    ) is not None else "input_output"
+
+
 def _execution(ts, actor, arm, route=None, *, direct=False):
     status = arm["status"]
     detail = arm.get("failure") or {}
@@ -339,9 +365,14 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         group = "local"
     else:
         group = "execution"
+    tokens, source = _observed_tokens(arm) if group != "success" else (None, None)
     return {
         "ts": ts,
         "actor": actor,
+        "observed_tokens": tokens,
+        "token_source": source,
+        "anchor_error": arm.get("anchor_error"),
+        "repeated_action": arm.get("repeated_action"),
         "route": route or arm.get("route"),
         "model": arm.get("model"),
         "status": status,
@@ -447,7 +478,14 @@ def summarize(rows):
             values = [r[key] for r in source if r[key] is not None]
             return sum(values) if values else None
 
+        usage = {}
+        for row in group:
+            if row["observed_tokens"] is not None:
+                meter = usage.setdefault(row["token_source"], {"attempts": 0, "tokens": 0})
+                meter["attempts"] += 1
+                meter["tokens"] += row["observed_tokens"]
         result[actor] = {
+            "non_success_tokens": usage,
             "successes": None
             if actor.startswith("host_")
             else sum(r["group"] == "success" for r in group),

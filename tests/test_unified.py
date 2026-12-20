@@ -106,6 +106,38 @@ class StepTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_step(dict(action))
 
+    def test_repeat_is_relative_to_current_virtual_files(self):
+        action = {"action": "search", "query": "changed"}
+        self.run_step(action)
+        self.assertEqual(self.state["history"][-1]["result"]["a.py"], [])
+        with mock.patch("shadowgauge.shadow_agent.check", return_value={}):
+            self.run_step({"action": "test", "files": {"a.py": "changed"}})
+        self.run_step(action)
+        self.assertEqual(self.state["history"][-1]["result"]["a.py"], [1])
+        with self.assertRaisesRegex(ValueError, "repeated action"):
+            self.run_step(action)
+
+    def test_same_test_does_not_run_twice_after_its_own_edit(self):
+        action = {"action": "test", "files": {"a.py": "x = 3\n"}}
+        with mock.patch("shadowgauge.shadow_agent.check", return_value={}) as check:
+            self.run_step(action)
+            with self.assertRaisesRegex(ValueError, "repeated action"):
+                self.run_step(copy.deepcopy(action))
+        check.assert_called_once()
+        self.assertEqual(self.state["repeated_action"], "test")
+
+    def test_repeated_invalid_edit_keeps_both_labels_without_text(self):
+        bad = {"action": "finish", "files": {"a.py": [{"old": "missing", "new": "private"}]}}
+        ask = mock.Mock(return_value={"status": "ok", "content": bad})
+        result = agent(
+            {"b": {"timeout": 30}, "unified": True}, "Fix", self.base, 0, lambda: True, ask
+        )
+        self.assertEqual((result["calls"], result["format_reason"]), (2, "repeated_action"))
+        self.assertEqual(
+            (result["anchor_error"], result["repeated_action"]), ("missing_anchor", "finish")
+        )
+        self.assertNotIn("private", str(result))
+
     def test_anchor_feedback_is_atomic_and_handles_overlapping_matches(self):
         base = {"x": "one", "y": "aaa"}
         action = {

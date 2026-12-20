@@ -1915,6 +1915,27 @@ class CliPairsTest(unittest.TestCase):
         stats = reliability.summarize(reliability.executions([], [], host))["host_worker"]
         self.assertEqual((stats["failures"], stats["interrupted"]), (1, 1))
 
+    def test_claude_worker_outcome_uses_only_explicit_host_counters(self):
+        for n, tokens in enumerate((0, 47, True, -3, None)):
+            ticket = self.engine.prepare("app.py", f"Change f {n}.", "fix", self.handle)["ticket"]
+            self._hook(
+                "PostToolUse",
+                tool_name="Agent",
+                tool_use_id=f"call-{n}",
+                tool_input={"prompt": f"Ticket {ticket}."},
+                tool_response={
+                    "content": [{"type": "text", "text": "unavailable"}],
+                    "totalTokens": tokens,
+                },
+            )
+        host = reliability.collect_host(self.engine.store, None, 0)
+        rows = reliability.executions([], [], host)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(
+            reliability.summarize(rows)["host_worker"]["non_success_tokens"],
+            {"claude_host": {"attempts": 2, "tokens": 47}},
+        )
+
     def test_claude_refusal_ignores_near_matches_and_ordinary_agents(self):
         ticket, _ = self._open("app.py")
         for text in ("Unavailable", "unavailable.", "denied ", "not denied"):
@@ -2062,6 +2083,31 @@ class CliPairsTest(unittest.TestCase):
         for secret in ("private-call", "private-echo", ticket):
             self.assertNotIn(secret, json.dumps([host, events]))
 
+    def _failed_rollout(self, agent):
+        sessions = self.root.parent / "sessions"
+        sessions.mkdir(exist_ok=True)
+        parent = sessions / "rollout-2025-01-01T00-00-00-sid-1.jsonl"
+        parent.touch()
+        usage = {"input_tokens": 120, "output_tokens": 30}
+        items = [
+            ("session_meta", {"id": agent, "session_id": "sid-1", "parent_thread_id": "sid-1"}),
+            ("event_msg", {"type": "task_started", "turn_id": "w1"}),
+            (
+                "token_usage_record",
+                {
+                    "turn_id": "w1",
+                    "thread_id": agent,
+                    "session_id": "sid-1",
+                    "usage": usage,
+                    "turn_token_usage": dict(usage, total_tokens=150),
+                },
+            ),
+        ]
+        (sessions / f"rollout-2025-01-01T00-00-01-{agent}.jsonl").write_text(
+            "".join(json.dumps({"type": k, "payload": p}) + "\n" for k, p in items)
+        )
+        return parent
+
     def test_codex_failed_first_attempt_and_successful_retry_have_same_pair(self):
         self.cfg["client"] = "codex"
         t = self.engine.prepare("app.py", "Change f.", "fix", self.handle)["ticket"]
@@ -2072,12 +2118,32 @@ class CliPairsTest(unittest.TestCase):
             tool_input={"message": f"Ticket {t}."},
             tool_response=json.dumps({"agent_id": agent}),
         )
-        for _ in range(2):
-            self._hook(
-                "PostToolUse",
-                tool_name="wait_agent",
-                tool_response={"status": {agent: {"errored": "HTTP 400 unsupported_input_item"}}},
-            )
+        parent = self._failed_rollout(agent)
+        with mock.patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(self.root.parent)}):
+            rollout = next(parent.parent.glob(f"*-{agent}.jsonl"))
+            initial = rollout.read_text()
+            for attempt in range(3):
+                if attempt == 1:
+                    late = json.loads(initial.splitlines()[-1])
+                    late["payload"].update(
+                        usage={"input_tokens": 10, "output_tokens": 5},
+                        turn_token_usage={
+                            "input_tokens": 130,
+                            "output_tokens": 35,
+                            "total_tokens": 165,
+                        },
+                    )
+                    rollout.write_text(initial + json.dumps(late) + "\n")
+                if attempt == 2:
+                    rollout.write_text(initial)
+                self._hook(
+                    "PostToolUse",
+                    tool_name="wait_agent",
+                    transcript_path=str(parent),
+                    tool_response={
+                        "status": {agent: {"errored": "HTTP 400 unsupported_input_item"}}
+                    },
+                )
         ticket = self.engine.recover(t)["ticket"]
         rid = self.worker.worker(ticket)["pair"]
         self._submit(rid)
@@ -2085,6 +2151,9 @@ class CliPairsTest(unittest.TestCase):
         events = reliability.executions([self._row(rid)], [], host)
         (failed,) = [e for e in events if e["actor"] == "host_worker"]
         self.assertEqual((failed["pair_id"], failed["parameter"]), (rid[:12], "input"))
+        self.assertEqual((failed["observed_tokens"], failed["token_source"]), (165, "codex_turn"))
+        self.assertNotIn("host_total_tokens", self._row(rid)["a"])
+        self.assertNotIn(str(parent), json.dumps(host))
         (native,) = [e for e in events if e["actor"] == "native"]
         self.assertEqual((native["status"], native["redispatches"]), ("ok", 1))
         self.assertNotIn(agent, json.dumps([events, host]))
