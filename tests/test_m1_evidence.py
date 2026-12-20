@@ -36,7 +36,7 @@ class WorkerComparisonTest(unittest.TestCase):
     def test_only_pair_complete_counters_and_keep_timing_independent(self):
         native = {"status": "ok", "host_total_tokens": 32}
         api = {"status": "ok", "input": 0, "output": 3}
-        pair = {"source": "delegate", "comparable": True, "a": native, "b": api}
+        pair = {"source": "delegate", "parity": True, "comparable": True, "a": native, "b": api}
         rows = [
             dict(pair, lead_ms=-40),
             dict(pair, lead_ms=20, a=dict(native, usage_source="codex_turn", input=30, output=2)),
@@ -55,6 +55,22 @@ class WorkerComparisonTest(unittest.TestCase):
         self.assertEqual(stats["tokens"]["codex_turn"], {"pairs": 1, "a": 32, "b": 3})
         self.assertEqual(stats["missing_tokens"], 3)
         self.assertEqual((stats["api_first"], stats["timed"], stats["lead_ms_median"]), (2, 3, 20))
+
+    def test_unmatched_deliveries_stay_out_of_usage_and_timing(self):
+        pair = {
+            "source": "delegate",
+            "comparable": True,
+            "lead_ms": 10,
+            "a": {"status": "ok", "host_total_tokens": 32},
+            "b": {"status": "ok", "input": 0, "output": 3},
+        }
+        rows = [pair, dict(pair, parity=False), dict(pair, parity=True, comparable=False)]
+        summary = shadow_review.summary(rows)
+        stats = summary["worker_comparison"]
+        self.assertEqual((stats["pairs"], stats["timed"], stats["api_first"]), (0, 0, 0))
+        self.assertEqual(stats["tokens"], {})
+        self.assertIsNone(stats["lead_ms_median"])
+        self.assertEqual(summary["comparable_pairs"], 2)
 
     def test_partial_worker_calls_cannot_create_a_complete_total(self):
         from unittest.mock import Mock

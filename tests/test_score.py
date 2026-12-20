@@ -135,9 +135,73 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(out["distinct_reviewer"]["choice"], dict(expected, b=0))
         self.assertEqual(out["live"]["adopted"], {"a": 1, "b": 0})
 
+    def test_model_selection_tracks_unused_suggestions_and_failed_deliveries(self):
+        path, summary = self.export(
+            [
+                pair(1, worker_strategy="default", worker_suggested=True),
+                pair(
+                    2,
+                    worker_strategy="encouraged",
+                    worker_suggested=False,
+                    parent_model="private-native",
+                ),
+                pair(
+                    3,
+                    worker_strategy="encouraged",
+                    worker_suggested=True,
+                    worker_choice="offered",
+                    a={"status": "failed"},
+                ),
+                pair(
+                    4,
+                    worker_strategy="encouraged",
+                    worker_choice="withdrawn",
+                    worker_options=2,
+                    choice_withdrawn=True,
+                ),
+                pair(5, worker_strategy="pinned", worker_choice="fixed"),
+                pair(
+                    6, worker_strategy="default", a={"status": "ok"}, review_model="private-native"
+                ),
+            ]
+        )
+        expected = {
+            "default": {
+                "assigned": 2,
+                "suggestion_known": 1,
+                "suggested": 1,
+                "request_known": 1,
+                "requested": 0,
+                "observed": 1,
+                "different": 1,
+            },
+            "encouraged": {
+                "assigned": 3,
+                "suggestion_known": 3,
+                "suggested": 2,
+                "request_known": 3,
+                "requested": 1,
+                "observed": 2,
+                "different": 1,
+            },
+        }
+        self.assertEqual(summary["handoff"]["model_selection"], expected)
+        self.assertEqual(score_export(path)["model_selection"], expected)
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        n = rows[0].index("Model suggested")
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:n] for r in rows)
+        old = score_export(path)["model_selection"]["encouraged"]
+        self.assertEqual(old["assigned"], 3)
+        self.assertEqual(
+            (old["suggestion_known"], old["request_known"], old["observed"]), (0, 0, 0)
+        )
+
     def test_matching_visible_context_alone_does_not_make_environments_equal(self):
         path, _ = self.export([pair(1, parity=False, comparable=True, parent_vote="b")])
         result = score_export(path)
+        self.assertEqual(result["workers"]["pairs"], 0)
         for cohort in ("live", "distinct_reviewer"):
             self.assertEqual(result[cohort]["reviews"], 0)
             self.assertEqual(sum(result[cohort]["choice"].values()), 0)
@@ -178,6 +242,20 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(h["ratings"]["all"]["reviews"], 2)
         self.assertEqual(h["adopted"], {"a": 0, "b": 1})
         self.assertEqual(h["unattributed"], 1)
+
+    def test_acceptance_counts_both_and_excludes_unknown_regardless_of_choice(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = [
+            pair(1, acceptable="both", parent_vote="a"),
+            pair(2, acceptable="both", parent_vote="b"),
+            pair(3, acceptable="a"),
+            pair(4, acceptable="neither"),
+            pair(5, acceptable=None, parent_model="private-native"),
+        ]
+        page = shadow_section(shadow_review.summary(rows), rows, root)
+        self.assertIn("<th>Native acceptance</th><th>API acceptance</th>", page)
+        self.assertIn("<td>3/4 (75%)</td><td>2/4 (50%)</td>", page)
+        self.assertIn("<td>1</td><td>\u2014</td><td>\u2014</td><td>1</td>", page)
 
     def test_reject_incomplete_or_duplicated_rows(self):
         path, _ = self.export([pair(1), pair(1)])

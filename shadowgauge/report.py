@@ -414,6 +414,12 @@ def _csv(path, head, lines):
             )
 
 
+def _acceptance(counts, arm):
+    measured = sum(counts.get(k, 0) for k in ("both", "a", "b", "neither"))
+    accepted = counts.get("both", 0) + counts.get(arm, 0)
+    return f"{accepted}/{measured} ({pct(accepted, measured)})" if measured else "\u2014"
+
+
 def _quality_table(h):
     checks = h["edit_checks"]
     rows = []
@@ -430,6 +436,8 @@ def _quality_table(h):
                 title,
                 group["reviews"],
                 *[group["acceptable"].get(k, 0) for k in ("both", "a", "b", "neither", "unknown")],
+                _acceptance(group["acceptable"], "a"),
+                _acceptance(group["acceptable"], "b"),
                 group["quality"].get("equal", 0),
                 sum(choices.values()),
                 choices.get("a", 0),
@@ -448,6 +456,8 @@ def _quality_table(h):
                 "B only",
                 "Neither",
                 "Unrated",
+                "Native acceptance",
+                "API acceptance",
                 "Equal quality",
                 "Both acceptable and equal",
                 "Chose A in this subset",
@@ -456,7 +466,7 @@ def _quality_table(h):
             ],
             rows,
         )
-        + "<p>The parent can rate both proposals equally and still choose one. Missing ratings stay unknown. "
+        + "<p>Acceptance counts each usable proposal, including both when both qualify. Only unrated reviews are excluded. The parent can rate both equally and still choose one. "
         "Identical proposals give no evidence of preference for either worker. Model groups compare reported IDs. A proxy can route different IDs to the same backend.</p>"
         + f"<p>Python cross-checks on comparable live edits: both passed {checks['pass']}, "
         f"at least one failed {checks['fail']}, incomplete {checks['incomplete']}. "
@@ -576,11 +586,13 @@ def _evidence(h):
 def shadow_section(summary, rows, folder):
     from .shadow_review import (
         FILE_MATCH_KEYS,
+        SELECTION_COLUMNS,
         audit_group,
         late_group,
         parent_group,
         parent_overlap,
         review_usage,
+        selection_evidence,
         test_conflicts,
     )
 
@@ -739,6 +751,7 @@ def shadow_section(summary, rows, folder):
     extra.extend(WORKER_COLUMNS)
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
     extra.extend(["B calls with usage", "B request ms", "Read only", "Late judge group"])
+    extra.extend(SELECTION_COLUMNS)
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -800,6 +813,7 @@ def shadow_section(summary, rows, folder):
                 v(candidate.get("request_ms")),
                 v(row.get("read_only")),
                 v(late_group(row)),
+                *(v(value) for value in selection_evidence(row)),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -856,6 +870,32 @@ def shadow_section(summary, rows, folder):
         if missing:
             top += f"<p>No launch observed so far: {esc(missing)}.</p>"
     h = summary["handoff"]
+    if groups := h.get("model_selection"):
+        top += "<h3>Native worker model selection</h3>"
+        top += table(
+            [
+                "Random assignment",
+                "Delegations",
+                "Suggested / known",
+                "Requested / known",
+                "Different / observed",
+            ],
+            [
+                [
+                    name,
+                    g["assigned"],
+                    f"{g['suggested']} / {g['suggestion_known']}",
+                    f"{g['requested']} / {g['request_known']}",
+                    f"{g['different']} / {g['observed']}",
+                ]
+                for name, g in sorted(groups.items())
+            ],
+        )
+        top += (
+            "<p>A suggestion can stay unused. A named request does not establish which model ran. "
+            "The last column compares the native worker with the main model at dispatch. "
+            "Missing model evidence stays outside that denominator.</p>"
+        )
     workers = summary["worker_comparison"]
     if workers["pairs"]:
         top += "<h3>Matched worker comparisons</h3>"

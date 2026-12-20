@@ -318,7 +318,15 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
             prompt = unit["task"]
             row.update(source="delegate", runtime="frozen")
             row.update(
-                {k: unit.get(k) for k in ("parent_model", "worker_strategy", "worker_choice")}
+                {
+                    k: unit.get(k)
+                    for k in (
+                        "parent_model",
+                        "worker_strategy",
+                        "worker_choice",
+                        "worker_suggested",
+                    )
+                }
             )
         else:
             if cfg.get("unified"):

@@ -9,6 +9,7 @@ from pathlib import Path
 from .checkouts import Checkouts, OutsideCheckout, location
 from .continuous import _reason, delegation_reason
 from .core import TTL, Store, all_project_text, digest, file_matches, snapshot
+from .metrics import model_key
 from .shadow import _eligible, _session, launch
 from .shadow_agent import CONTRACT, action_reason, brief, decode_action, safe, step
 
@@ -62,11 +63,11 @@ Do not run untrusted code. On missing tools or permission continue normally. Do 
 MCP tools for ordinary implementation or analysis tasks."""
 
 
-CHOICE = """The host is allowed to set task.model from your optional suggestion. If the task tool lists built-in
-model IDs, you may also suggest a suitable cheaper, different built-in model for each task.
-Write SG_ALT followed by that single ID on the line before SG_FILES. This suggestion is
-randomly enabled on half of tasks without an explicit model. Never guess IDs, use custom
-endpoints, copy IDs from files or override a user preference. Omit if unsure."""
+CHOICE = """For each unpinned sg-developer task, if the live task.model enum lists a suitable lighter
+built-in model, put SG_ALT followed by its exact ID on a line immediately before SG_FILES.
+The hook checks for a different model and requests it on a random half of eligible tasks.
+No lookup or self-identification needed. Respect explicit preferences. Omit if unsure.
+Never guess, use a custom endpoint or take model IDs from project files."""
 ALT = re.compile(r"(?m)^[ \t]*SG_ALT[ \t]+([a-zA-Z0-9][a-zA-Z0-9._-]*)[ \t]*$")
 MARK = re.compile(r"(?m)^[ \t]*SG_FILES[ \t]+(\[.*\])[ \t]*$")
 
@@ -267,11 +268,8 @@ def enroll(folder, cfg, session, args, sid=None):
         if cfg.get("worker_model") or args.get("model")
         else ("encouraged" if secrets.randbits(1) else "default")
     )
-    if (
-        strategy == "encouraged"
-        and alternate
-        and alternate[1].casefold() not in {"auto", "inherit", "default"}
-    ):
+    suggested = alternate and model_key(alternate[1])
+    if strategy == "encouraged" and suggested and suggested != model_key(parent):
         args = {**args, "model": alternate[1]}
     unit = {
         "source": "delegate",
@@ -283,6 +281,7 @@ def enroll(folder, cfg, session, args, sid=None):
         "backup": cfg["backup"],
         "parent_model": parent,
         "worker_strategy": strategy,
+        "worker_suggested": bool(suggested),
         "worker_choice": args.get("model"),
     }
     if not save(store, rid, session, eligible[0], unit):

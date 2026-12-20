@@ -136,6 +136,8 @@ To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-compa
 
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
 
+In **Native worker model selection**, compare the default and encouraged groups. Check how often the parent suggested a model and how often the worker actually ran with a different model label. Each count includes its own denominator. See [how selection works](personal-evaluation.md#native-worker-model-selection).
+
 Check `Parent decision`, `Parent choice` and `Readback` separately. If both workers delivered the same result, the report keeps the choice and ratings without crediting either worker alone. Model groups compare reported IDs. Different labels can share a backend.
 
 To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. The report keeps all assignments in the comparison, including sessions with no offload.

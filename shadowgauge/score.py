@@ -5,9 +5,11 @@ import re
 from collections import Counter
 
 from .shadow_review import (
+    SELECTION_COLUMNS,
     VERDICTS,
     handoffs,
     late_distinct,
+    model_selection,
     verified_by_delivery,
     worker_comparison,
 )
@@ -61,6 +63,10 @@ def _sample(r):
     return {
         "source": "delegate",
         "handoff": r["Delivery"],
+        "selection": (
+            r.get("Selection policy"),
+            *({"True": True, "False": False}.get(r.get(k)) for k in SELECTION_COLUMNS),
+        ),
         "a": a,
         "b": b,
         "parity": r["Env match"] == "True",
@@ -118,6 +124,7 @@ def score_export(path):
         "api_ok": sum(r["b"]["status"] == "ok" for r in rows),
         "completed_pairs": len(paired),
         "workers": worker_comparison(paired),
+        "model_selection": model_selection(r["selection"] for r in rows),
         "live": outcomes(paired),
         "verified_by_delivery": verified_by_delivery(rows),
         "late_distinct": late_distinct(paired),

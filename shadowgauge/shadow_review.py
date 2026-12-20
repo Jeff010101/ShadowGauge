@@ -4,7 +4,7 @@ import json
 import secrets
 from collections import Counter
 
-from .metrics import attributed, judge_group, model_key
+from .metrics import attributed, judge_group, judge_match, model_key
 
 VERDICTS = ("a", "b", "tie", "neither")
 FILE_MATCH_KEYS = ("a", "b", "same", "unchanged", "other")
@@ -198,7 +198,11 @@ def _arm(arms):
 
 def worker_comparison(paired):
     """Compare the same successful tasks in each column, including late completions."""
-    rows = [r for r in paired if r.get("source") == "delegate" and r.get("comparable") is True]
+    rows = [
+        r
+        for r in paired
+        if r.get("source") == "delegate" and r.get("parity") is True and r.get("comparable") is True
+    ]
     usage = {}
     for row in rows:
         a, b = _tokens(row["a"]), _tokens(row["b"])
@@ -455,6 +459,49 @@ def late_distinct(rows):
     )
 
 
+SELECTION_COLUMNS = ("Model suggested", "Named model requested", "Native differs from main")
+
+
+def selection_evidence(row):
+    """A model suggestion, a named request and an actual model change are separate."""
+    suggested = row.get("worker_suggested")
+    if suggested is None and row.get("worker_options") is not None:
+        suggested = bool(row.get("worker_choice"))
+    requested = None
+    if "worker_choice" in row or suggested is not None:
+        requested = bool(row.get("worker_choice")) and not row.get("choice_withdrawn")
+    same = judge_match(row, "a", "parent_model")
+    return suggested, requested, None if same is None else not same
+
+
+def model_selection(rows):
+    """Keep each recorded delegation in its assigned group even if it failed."""
+    groups = {}
+    for strategy, suggested, requested, different in rows:
+        if strategy not in ("default", "encouraged"):
+            continue
+        group = groups.setdefault(
+            strategy,
+            {
+                "assigned": 0,
+                "suggestion_known": 0,
+                "suggested": 0,
+                "request_known": 0,
+                "requested": 0,
+                "observed": 0,
+                "different": 0,
+            },
+        )
+        group["assigned"] += 1
+        group["suggestion_known"] += suggested is not None
+        group["suggested"] += suggested is True
+        group["request_known"] += requested is not None
+        group["requested"] += requested is True
+        group["observed"] += different is not None
+        group["different"] += different is True
+    return groups
+
+
 def handoffs(rows):
     """A handoff is an opportunity to choose. Readback is the only evidence of adoption."""
     from .followup import outcomes
@@ -550,6 +597,9 @@ def handoffs(rows):
             )
         ),
         "parent_overlap": dict(Counter(parent_overlap(r) for r in reviews)),
+        "model_selection": model_selection(
+            (r.get("worker_strategy"), *selection_evidence(r)) for r in live
+        ),
         "model_policy": dict(
             Counter(r["worker_strategy"] for r in live if r.get("worker_strategy"))
         ),

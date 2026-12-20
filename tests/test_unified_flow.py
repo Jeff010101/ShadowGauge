@@ -774,6 +774,12 @@ class HandoffFlow(unittest.TestCase):
         with self.store.db() as db:
             return db.execute(sql, args).fetchall()
 
+    def test_followup_invites_a_live_model_choice_unless_pinned(self):
+        self.assertIn(handoff.CHOICE, self.prompt(TASK)["additionalContext"])
+        self.cfg["worker_model"] = "pinned"
+        self.assertNotIn("SG_ALT", self.prompt(TASK)["additionalContext"])
+        self.assertNotIn("SG_ALT", str(self.prompt("Do not upload this code.")))
+
     def test_across_turn_updates_session_and_nudge(self):
         self.prompt(TASK)
         (turn,) = self.rows("SELECT turn FROM pair_sessions WHERE session=?", (self.s,))[0]
@@ -1066,17 +1072,23 @@ class MeasurementTest(unittest.TestCase):
             with (
                 patch.object(handoff, "_eligible", return_value=("t", 1)),
                 patch.object(handoff, "_session", return_value=True),
-                patch.object(handoff, "_call", side_effect=[(str(k), "model") for k in range(3)]),
-                patch.object(handoff.secrets, "randbits", side_effect=[0, 1]),
+                patch.object(handoff, "_call", side_effect=[(str(k), "model") for k in range(4)]),
+                patch.object(handoff.secrets, "randbits", side_effect=[0, 1, 1]),
             ):
                 for params, model in (
                     (args, None),
                     (args, "alternate-2"),
                     (dict(args, model="pinned"), "pinned"),
+                    (dict(args, prompt=args["prompt"].replace("alternate-2", "Model")), None),
                 ):
                     result = handoff.enroll(Path(tmp), cfg, "s", params)["modifiedArgs"]
                     self.assertNotIn("alternate-2", result["prompt"])
                     self.assertEqual(result.get("model"), model)
+                store = Store(Path(tmp))
+                for idx, expected in enumerate(["default", "encouraged", "pinned", "encouraged"]):
+                    unit = handoff.get(store, digest("s\0" + str(idx)))
+                    self.assertEqual(unit["worker_strategy"], expected)
+                    self.assertTrue(unit["worker_suggested"])
 
     def test_private_output_never_reaches_judge(self):
         row = {}

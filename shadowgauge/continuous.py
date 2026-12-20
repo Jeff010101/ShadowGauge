@@ -495,7 +495,7 @@ def on_event(folder, cfg, event, followup, tool):
             (folder / "session-started").touch()
             return {"additionalContext": _reminder(handle, 1)}
         if followup and reason == "eligible" and cfg.get("unified"):
-            from .handoff import EDIT_GUIDE, WORKTREE_HINT
+            from .handoff import CHOICE, EDIT_GUIDE, WORKTREE_HINT
 
             return {
                 "additionalContext": (
@@ -506,6 +506,7 @@ def on_event(folder, cfg, event, followup, tool):
                     "findings in the task and omit scratch paths. Keep integration in the parent. Respect opt-outs, "
                     "never repeat existing work or wait for extra results."
                     + (WORKTREE_HINT if cfg.get("include_worktrees") else "")
+                    + ("" if cfg.get("worker_model") else "\n" + CHOICE)
                 )
             }
         if followup or reason not in ("eligible", "empty"):

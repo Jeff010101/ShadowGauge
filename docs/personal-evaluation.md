@@ -171,6 +171,12 @@ On later eligible turns in the same chat, structured editor events or a new veri
 
 Model and token fields depend on the host. A model name reported by a client may describe a configured route. For workers using multiple models, every reported model must differ from the reviewer for a distinct-model comparison. Missing model evidence leaves the group unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.
 
+### Native worker model selection
+
+`shadow.handoff.model_selection` compares recorded delegations by their original random assignment. Pinned models are outside this experiment. For eligible VS Code tasks the parent can nominate a suitable built-in model from the live task tool. The hook applies the suggestion on a 50% random draw per task. The default arm keeps the client choice. A missing suggestion leaves the client in control in either arm. For CLI tickets the parent can declare a model from the tool catalog when encouraged.
+
+Read each count with its own denominator. **Suggested** records whether a nomination was supplied where that information was collected. **Requested** counts named choices retained for dispatch, excluding withdrawn choices. **Different** compares the reported native worker with the original parent when both can be identified. A different label does not prove a different backend. Missing evidence, including fields absent from earlier CSV exports, stays unknown. The reviewer overlap groups use the model that rated the proposals when available.
+
 ### Native worker usage
 
 For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. A summary can accompany the ID. Multiple distinct IDs leave the usage unattributed. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
