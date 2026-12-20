@@ -523,6 +523,22 @@ def model_selection(rows):
     return groups
 
 
+def readback_label(row):
+    """An explicit choice can outlive the client that would confirm it."""
+    if result := row.get("selected"):
+        return result
+    if row.get("readback") == "observed" or any((row.get("file_matches") or {}).values()):
+        return "observed"
+    if (
+        row.get("handoff") == "review"
+        and row.get("parent_vote") in ("a", "b")
+        and not row.get("read_only")
+        and not row.get("applied_before_choice")
+        and not row.get("verified")
+    ):
+        return "not_observed"
+
+
 def handoffs(rows):
     """A handoff is an opportunity to choose. Readback is the only evidence of adoption."""
     from .followup import outcomes
@@ -600,6 +616,7 @@ def handoffs(rows):
         else None,
         "primary_adopted": votes(primary),
         "unattributed": len(edits) - len(matched),
+        "choices_without_readback": sum(readback_label(r) == "not_observed" for r in edits),
         "read_only": len(answers),
         "ratings": review_outcomes(reviews),
         "preference": preference([r for r in reviews if r.get("parity")]),

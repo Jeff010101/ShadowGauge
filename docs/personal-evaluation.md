@@ -62,6 +62,8 @@ The parent assesses each proposal against the request before choosing. ShadowGau
 
 When the parent picks a label between identical proposals, the export keeps its choice. The summary counts that pick under `same` and gives neither worker exclusive credit. Explicit quality and acceptability ratings still count. For generated artifacts, equality requires matching generators and matching output files.
 
+When the parent picks a proposal in a blind edit review and no file check is recorded, `Readback` shows `not_observed`. The `choices_without_readback` count includes these choices even if the client was interrupted. They contribute to preference only. A recorded mismatch is a separate outcome. Older exports without the `Read only` column return `null` for this count.
+
 For structured text edits, the `Files a`, `Files b`, `Files same`, `Files unchanged` and `Files other` columns count files that match only A, only B, both, the original, or none of them. The counts cover just the changes proposed by workers visible to the parent. An unused input file contributes nothing. Missing evidence stays blank or appears as a dash. A new readback replaces the previous counts for the same pending task.
 
 Use these counts to inspect mixed edits and later adjustments. An exact file match alone cannot show who authored it. Only an exact match across the whole unit can establish verified adoption. The summary pools files from live reviews with matched environments. Single deliveries remain separate in the export.

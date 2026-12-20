@@ -399,6 +399,30 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(h["adopted"], {"a": 0, "b": 1})
         self.assertEqual(h["unattributed"], 1)
 
+    def test_unchecked_edit_choice_is_distinct_from_mismatch_or_adoption(self):
+        path, summary = self.export(
+            [
+                pair(1, read_only=False),
+                pair(2, selected="unmatched", verified=False),
+                pair(3, read_only=True),
+                pair(4, parent_vote=None),
+                pair(5, selected="b", parent_vote="b", verified=True),
+                pair(6, readback="observed"),
+                pair(7, handoff="native"),
+            ]
+        )
+        with path.open(encoding="utf-8-sig") as source:
+            records = list(csv.DictReader(source))
+        self.assertEqual([r["Readback"] for r in records].count("not_observed"), 1)
+        self.assertEqual(summary["handoff"]["choices_without_readback"], 1)
+        result = score_export(path)
+        self.assertEqual(result["choices_without_readback"], 1)
+        self.assertEqual(result["live"]["adopted"], {"a": 0, "b": 1})
+        # An earlier export kept the parent choice but had no explicit readback label.
+        text = path.read_text("utf-8-sig")
+        path.write_text(text.replace("not_observed", "—"), encoding="utf-8-sig")
+        self.assertEqual(score_export(path)["choices_without_readback"], 1)
+
     def test_completion_timing_agrees_in_html_and_csv(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         rows = [pair(i, lead_ms=ms) for i, ms in enumerate((9, 5, 7, -10, 0, None))]

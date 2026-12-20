@@ -594,6 +594,7 @@ def shadow_section(summary, rows, folder):
         late_group,
         parent_group,
         parent_overlap,
+        readback_label,
         review_usage,
         selection_evidence,
         test_conflicts,
@@ -648,7 +649,7 @@ def shadow_section(summary, rows, folder):
                 v(r.get("acceptable")),
                 v(r.get("quality")),
                 v(r.get("parent_vote")),
-                v(r.get("selected") or ("observed" if r.get("readback") == "observed" else None)),
+                v(readback_label(r)),
                 v(r.get("parity")),
                 v(r.get("lead_ms")),
                 v(r.get("delivery_ms")),
@@ -960,6 +961,11 @@ def shadow_section(summary, rows, folder):
                 f"Median API lead was {workers['lead_ms_median']:,} ms "
                 "(positive means the API finished first). Late completions are included.</p>"
             )
+    if h["choices_without_readback"]:
+        top += (
+            f"<p>Blind edit choices without a recorded file check: {h['choices_without_readback']}. "
+            "These count as choices only. The check may still be pending.</p>"
+        )
     if h["candidate_pending_native"]:
         top += (
             f"<p>API result recorded, native completion still unobserved for "

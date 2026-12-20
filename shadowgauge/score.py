@@ -77,7 +77,7 @@ def _sample(r):
         "read_only": r.get("Read only") == "True",
         "applied_before_choice": r["Applied before choice"] == "True",
         "verified": r["Verified"] == "True" and r["Identical proposals"] != "True",
-        "selected": r["Readback"],
+        "selected": None if r["Readback"] in ("", "—") else r["Readback"],
         "parent_vote": vote if vote in ("a", "b", "combined", "mix", "tie", "reject") else None,
         "quality": r["Quality"] if r["Quality"] in ("a", "b", "equal") else "unknown",
         "acceptable": r["Acceptable"]
@@ -129,6 +129,9 @@ def score_export(path):
         "workers": worker_comparison(paired),
         "model_selection": model_selection(r["selection"] for r in rows),
         "live": outcomes(live),
+        "choices_without_readback": live["choices_without_readback"]
+        if "Read only" in names
+        else None,
         "file_matches": live["file_matches"],
         "verified_by_delivery": verified_by_delivery(rows),
         "late_distinct": late_distinct(paired),
