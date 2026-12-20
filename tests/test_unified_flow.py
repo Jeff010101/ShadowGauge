@@ -932,6 +932,18 @@ class HandoffFlow(unittest.TestCase):
         self.assertNotIn("handoff", unit)
         self.assertTrue(unit["state"]["history"])
 
+    def test_native_can_finish_after_requesting_an_unavailable_config(self):
+        self.publish_b()
+        request = {"action": "read", "paths": ["pyproject.toml"]}
+        out = self.deliver(response=json.dumps(request))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("unavailable", out["reason"])
+        self.assertNotIn("pyproject.toml", out["reason"])
+        self.deliver(ts=(time.time() + 5) * 1000)
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["handoff"], "review")
+        self.assertNotIn("native_format", unit)
+
     def test_checkpoint_after_chosen_adoption(self):
         self.publish_b()
         self.deliver(ts=(time.time() + 5) * 1000)

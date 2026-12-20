@@ -47,6 +47,8 @@ Each series covers one client and workspace from the start of a configuration pe
 
 In unified mode **A** is the native subagent and **B** is the candidate API. Each receives the same task, initial files and virtual tools. Neither worker writes to the project. The parent integrates the result. Equal visible inputs cannot rule out hidden client context or differences in how services route requests.
 
+If a worker requests a file missing from the shared snapshot, the virtual reader returns the available files and tells the worker to continue. It never fetches extra files from disk. Include any required configuration in the original snapshot. Proposals that change undeclared files still fail validation.
+
 For small edits, both workers can send exact replacements instead of repeating an entire file. Each piece of original text must occur exactly once at its step. ShadowGauge expands the edits in memory and presents complete files for review. A missing or ambiguous match invalidates the proposal without applying a partial change.
 
 In unified mode, Codex CLI and Claude Code can receive long briefs and reviews in several MCP results. The worker or parent reads all parts from the same frozen pair. Additional reads do not launch another candidate request. After a large review the parent uses the selected text from that review. The on-disk check still compares the full files.

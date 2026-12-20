@@ -78,6 +78,27 @@ class StepTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=path):
                 self.run_step({"action": "read", "paths": [path]}, state={})
 
+    def test_unavailable_read_keeps_only_the_frozen_files_and_allows_completion(self):
+        read = {"action": "read", "paths": ["a.py", "pyproject.toml", "a.py"]}
+        finish = {"action": "finish", "files": {"a.py": "x = 2\n"}}
+
+        def respond(_, brief):
+            if not brief["history"]:
+                return {"status": "ok", "content": read}
+            result = brief["history"][-1]["result"]
+            self.assertEqual(result["sources"], {"a.py": self.base["a.py"]})
+            self.assertNotIn("pyproject.toml", str(result))
+            return {"status": "ok", "content": finish}
+
+        cfg = {"unified": True, "b": {"timeout": 30}}
+        delivered = agent(cfg, "Edit", self.base, 0, lambda: True, respond)
+        self.assertEqual(delivered["calls"], 2)
+        self.assertEqual(delivered["content"]["files"], finish["files"])
+        self.assertEqual(self.base, self.frozen)
+        step(self.base, self.state, read, feedback=True)
+        with self.assertRaisesRegex(ValueError, "repeated action"):
+            step(self.base, self.state, read, feedback=True)
+
     def test_test_action_outside_scope_rejected_without_check(self):
         with mock.patch("shadowgauge.shadow_agent.check") as chk, self.assertRaises(ValueError):
             self.run_step({"action": "test", "files": {"evil.py": "x"}})

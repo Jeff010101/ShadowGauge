@@ -457,7 +457,7 @@ def brief(task, base, state):
             '{"action":"finish","files":{"path":[{"old":"unique exact text","new":"replacement"}]}}. '
             "Each old string must occur exactly once in the current text. Apply edits in order. "
             "For new files or larger edits, send complete updated files as strings instead. "
-            "Use only exact keys from sources. Keep the answer outside files. "
+            "Read and edit only exact keys from sources. Keep the answer outside files. "
             "This replaces code fences and edit blocks requested as a delivery format. "
             "Virtual tests use in-memory Python unittest with no project filesystem, writable "
             "temp directory or installed project dependencies. Leave integration runs to the parent. "
@@ -514,9 +514,17 @@ def step(base, state, action, *, task="", feedback=False):
     files = {**base, **overlay}
     if label == "read":
         paths = action.get("paths")
-        if not isinstance(paths, list) or not all(isinstance(p, str) and p in base for p in paths):
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
             raise ValueError("outside snapshot")
-        result = {p: files[p] for p in paths}
+        result = {p: files[p] for p in paths if p in base}
+        if set(paths) - base.keys():
+            if not feedback:
+                raise ValueError("outside snapshot")
+            # A missing dependency is a tool result, not a rejected proposal.
+            result = {
+                "sources": result,
+                "next": "Other requested files are unavailable. Continue with the supplied sources.",
+            }
     elif label == "search" and isinstance(action.get("query"), str):
         result = {
             p: [i for i, line in enumerate((text or "").splitlines(), 1) if action["query"] in line]
