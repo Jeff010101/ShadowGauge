@@ -108,6 +108,11 @@ class ShadowAgentTests(unittest.TestCase):
         )
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertNotIn("retry_reason", cancelled)
+        with mock.patch.object(sa.time, "monotonic", side_effect=[0, 0, 11, 11]):
+            expired = self.run_agent([bad], cfg, correct_prose=True)
+        self.assertEqual((expired["status"], expired["format_reason"]), ("invalid", "non_json"))
+        self.assertEqual(expired["calls"], 1)
+        self.assertNotIn("retry_reason", expired)
 
     def test_unified_agent_sends_response_contract_last_on_every_call(self):
         cfg = {**self.cfg, "unified": True}

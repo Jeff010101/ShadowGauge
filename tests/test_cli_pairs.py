@@ -107,6 +107,7 @@ class CliPairsTest(unittest.TestCase):
                 self.assertIn(tool, msg)
                 self.assertIn("opportunity=" + self.handle, msg)
                 self.assertIn("in parallel", msg)
+                self.assertIn("confirm the first ready pair before reviewing the next", msg)
                 self.assertNotIn(event["prompt"], msg)
                 read = {"sessionId": "sid-1", "toolName": "read_file"}
                 reminder = continuous.on_event(self.folder, self.cfg, read, False, True)
@@ -1123,6 +1124,61 @@ class CliPairsTest(unittest.TestCase):
     def test_second_review_rejects_overlapping_sibling(self):
         _, r2 = self._siblings(second=3)
         self._assert_rejected(r2, self._line(self.SRC24, 3, "b"))
+
+    def test_two_reviews_add_independent_tests_at_the_same_class_boundary(self):
+        original = (
+            "class Suite:\n    def test_before(self): pass\n\n    def test_after(self): pass\n"
+        )
+
+        def insert(source, n, tag):
+            method = f"    def test_case_{n}_{tag}(self): pass\n\n"
+            return source.replace("    def test_after", method + "    def test_after")
+
+        with mock.patch.object(self, "SRC24", original), mock.patch.object(self, "_line", insert):
+            _, rid = self._siblings()
+        review = self.engine.review(rid)
+        first = insert(original, 3, "b")
+        self.assertEqual(review["parallel_changes"], ["app.py"])
+        self.assertEqual((self.root / "app.py").read_text(), first)
+        for side in ("a", "b"):
+            result = review["candidates"][self._label(rid, side)]
+            self.assertEqual(result["content"], insert(first, 19, side))
+
+    def test_same_position_preserves_each_method_and_its_helpers(self):
+        base = "class T:\n    def test_before(self): pass\n"
+        helper = "    def rows(self): return [1]\n    def test_rows(self): assert self.rows()\n"
+        new = "    def test_other(self): assert False\n    def test_next(self): pass\n"
+        merge = cli_pairs._parallel_definitions
+        self.assertEqual(merge("t.py", base, base + helper, base + new), base + helper + new)
+        self.assertIsNone(merge("t.py", base, base + helper.rstrip() + "  # end", base + new))
+        self.assertIsNone(merge("t.py", base, base + helper, base + "    def rows(self): pass\n"))
+
+    def test_same_position_does_not_resolve_conflicts_or_order_sensitive_code(self):
+        base = "def test_existing(): pass\n"
+        first = base + "def test_new(): pass\n"
+        for extra in (
+            "def test_new(): return 1",
+            "def test_existing(): pass",
+            "x = 1",
+            "@register\ndef test_next(): pass",
+            "def helper(value=register()): pass",
+            "def test_next():",
+            "def test_next(): pass\nx = 1",
+        ):
+            with self.subTest(extra=extra):
+                self.assertIsNone(
+                    cli_pairs._parallel_definitions("test.py", base, first, base + extra)
+                )
+        other = base + "def test_next(): pass\n"
+        self.assertIsNone(cli_pairs._parallel_definitions("notes.txt", base, first, other))
+        start = "from lib import load as test_new\n"
+        self.assertIsNone(
+            cli_pairs._parallel_definitions("test.py", start + base, start + first, start + other)
+        )
+        self.assertEqual(
+            cli_pairs._parallel_definitions("test.py", base, first, other),
+            first + other[len(base) :],
+        )
 
     def test_second_review_rejects_inconsistent_user_change(self):
         _, r2 = self._siblings()

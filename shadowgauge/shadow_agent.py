@@ -376,6 +376,9 @@ def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=
             info["status"] = "invalid_action"
             break
         history.append({"action": action, "result": result})
+    if correction is not None and info["status"] == "timeout":
+        # The deadline expired before a retry. Keep the actual response failure.
+        info["status"] = correction["status"]
     info.update(action_evidence(state))
     if info["calls"] and (info["status"] == "invalid_action" or reply.get("status") != "ok"):
         for key in ("request_id", "request_time", "json_error", "finish_reason"):

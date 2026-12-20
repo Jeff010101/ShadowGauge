@@ -60,7 +60,7 @@ Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对
 
 对已有文件做小改动时，两路都可以只提交要替换的原文和新内容。ShadowGauge 在盲评前基于同一份快照还原完整文件，仍然支持直接提交完整文件，无需额外配置。
 
-如果两个 CLI 子任务修改同一文件，`parallel_changes` 会标出方案中已保留的、经核验的并行改动。主模型仍需判断改动能否配合使用，并决定写入哪些内容。
+CLI 子任务可以并行执行。如果两项修改涉及同一文件，主模型应先写入并确认先完成的一项，再评审下一项。`parallel_changes` 会标出方案中已保留的、经核验的并行改动，包括在同一位置新增的不同 Python 函数或方法。主模型判断改动能否配合使用，并决定写入哪些内容。若两项改动合并写入后才确认，文件可能与两份原方案都不完全匹配。保留正确的合并结果，无需为了测评重写文件。
 
 主模型通常先调用 `sg_choose`，写入后再调用 `sg_confirm`。如果选择时文件已经改变，系统会保留评分和逐文件核对结果，不再返回旧补丁。只有全部文件与选中的方案完全一致才算核验成功。事后选择不计入盲评胜率。如果漏掉确认，Stop 钩子会在本轮结束时核对文件。合并两路结果或打平且未选定一路时，只记录逐文件匹配情况，双方都不计为采纳。CSV 中的 `CLI configured origin vs B` 仅提示两个配置地址是否同源，无法证明实际供应商相同或不同。详见 [CLI 证据说明](personal-evaluation.md#cli-evidence)。
 
@@ -101,7 +101,9 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 `shadow.hook_skips` 里的 `prepare_sensitive_source` 表示源码检查在发送给对照服务前拦下了这次尝试。重试按次记录，不计入 API 失败或质量评分。对照没有启动时，可在 `status` 里查看 `shadow.requests.unmeasured_with_skips`，了解其中有多少个请求出现过跳过记录。`skips_by_request` 按原因分别统计请求数，同一个请求可能涉及多个原因。
 
-运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。`file_matches` 复算报告中的逐文件匹配数。如果没有符合条件且统计完整的记录，或旧版导出缺少这些列，结果为 `null`。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
+运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。`file_matches` 复算报告中的逐文件匹配数。如果没有符合条件且统计完整的记录，或旧版导出缺少这些列，结果为 `null`。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。要查触发覆盖率请在原工作区查看 `status`。
+
+主模型直接修改工作区后触发的后台对照单列在 `parent` 下。它区分未记录评审和已评审但无结论两种情况，不计入委派或主模型采纳。比较用量时，请同时检查执行和评审各有多少次上报了 Token 数。
 
 在 VS Code 统一模式下，若只更新托管的 Copilot 指令或代理说明，`--replace` 会保留进行中的评测和已保存的回放输入。更换服务、权限或钩子可能会中断评测，建议等当前任务结束再操作。
 

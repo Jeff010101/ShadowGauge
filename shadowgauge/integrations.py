@@ -539,7 +539,11 @@ def render(cfg, folder, entry, old, hook):
             "No code, opt-out or unavailable tools: continue normally without pairing.\n"
         ) + body.removeprefix("## ShadowGauge · parent agent only\n")
         if cfg.get("unified"):
-            body += "\nStart independent workers in parallel. Review each returned pair immediately. A single proposal means continue now. Never poll or wait for another proposal.\n"
+            body += (
+                "\nStart independent workers in parallel. Review each ready pair promptly. "
+                "For edits to the same file, finish one review, apply and confirm before the next review. "
+                "A single proposal means continue now. Never poll or wait for another proposal.\n"
+            )
         install_hooks(files, old, client, base, folder, unified=cfg.get("unified"))
     if client == "codex":
         import subprocess

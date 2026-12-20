@@ -140,6 +140,8 @@ A `prepare_sensitive_source` event means the source check stopped a comparison b
 
 To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. The `file_matches` field reproduces the live file counts. It is `null` when no eligible row has a complete breakdown, including older exports. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 
+The `parent` block counts direct edits reviewed in the background. It separates missing reviews from reviews without a verdict. Check how many worker attempts and review calls reported tokens before comparing usage. These results have no parent choice.
+
 Check `review_timing` and `native_only_reasons` for CLI delivery. A late result may receive a background verdict without changing the original adoption. `judge_usage` and `audit_usage` count known review tokens, including retries and reviews excluded from quality scoring. See [CLI evidence](personal-evaluation.md#cli-evidence) for timing and coverage details.
 
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
@@ -174,7 +176,7 @@ For native worker usage, check `A usage source` in the CSV exports. ShadowGauge 
 
 For small changes to existing files, both workers can send exact replacements. ShadowGauge reconstructs the complete files from the same snapshot before review. Full-file proposals still work. No extra setup is needed.
 
-If two CLI tasks edit the same file, `parallel_changes` marks verified edits preserved in the proposals. Check that the changes work together. The parent controls what gets written.
+CLI workers can run in parallel. For changes to the same file, the parent should apply and confirm the first ready change before reviewing the next. `parallel_changes` marks verified edits preserved in the proposals, including distinct Python functions or methods added at the same insertion point. The parent checks compatibility and controls what gets written. If it combines both edits before confirming either one, the file may match neither proposal exactly. Keep the combined work. Do not rewrite it for the measurement.
 
 The parent calls `sg_choose` before editing and `sg_confirm` after writing the selected files. If the parent has already applied the entire selected proposal, ShadowGauge verifies the files during the choice. If the files have changed, ShadowGauge records the rating and file matches without offering a stale patch. A late choice stays out of blind comparisons. If confirmation is missing, the Stop hook checks the files at the end of the turn. A combined result or a tie without a pick can show file matches without awarding either worker a win. See [CLI evidence](personal-evaluation.md#cli-evidence) for verification and routing details.
 

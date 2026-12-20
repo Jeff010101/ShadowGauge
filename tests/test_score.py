@@ -586,6 +586,66 @@ class ScoreTest(unittest.TestCase):
         self.assertIn("<td>3/4 (75%)</td><td>2/4 (50%)</td>", page)
         self.assertIn("<td>1</td><td>\u2014</td><td>\u2014</td><td>1</td>", page)
 
+    def test_direct_edit_reviews_round_trip_without_affecting_delegations(self):
+        rows = [
+            pair(1),
+            pair(
+                2,
+                source="parent",
+                verdict="b",
+                judge_status="ok",
+                judge_input=5,
+                judge_output=1,
+                partial_inputs=True,
+            ),
+            pair(
+                3,
+                source="parent",
+                b={
+                    "status": "invalid",
+                    "ms": 17,
+                    "calls": 2,
+                    "usage_calls": 1,
+                    "input": 6,
+                    "output": 3,
+                },
+            ),
+            pair(4, source="parent", b=None),
+            pair(5, source="replay", verdict="a"),
+            pair(
+                6,
+                source="parent",
+                judge_status="invalid",
+                judge_calls=2,
+                judge_usage_calls=1,
+                judge_known_tokens=7,
+            ),
+        ]
+        path, summary = self.export(rows)
+        out = score_export(path)
+        self.assertEqual(out["parent"], summary["parent"])
+        self.assertEqual(out["parent"]["attempts"], 4)
+        self.assertEqual(out["parent"]["by_arm"]["attempts"], 3)
+        self.assertEqual(out["parent"]["by_arm"]["total_tokens"], 18)
+        self.assertEqual(out["parent"]["judge_usage"], {"calls": 3, "with_usage": 2, "tokens": 13})
+        self.assertEqual(out["parent"]["judge_no_verdict"], 1)
+        self.assertEqual(out["parent"]["unjudged"], 2)
+        self.assertEqual(out["parent"]["verdicts"], {"b": 1})
+        self.assertEqual(out["recorded_delegations"], 1)
+        self.assertEqual(out["judge_usage"]["calls"], 0)
+        self.assertEqual(out["live"]["reviews"], 1)
+        html = shadow_section(summary, rows, path.parent)
+        self.assertIn("verdict for 1 of 4", html)
+        self.assertIn("18 (2/3 attempts)", html)
+        self.assertIn("no choice between proposals", html)
+
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            data = list(csv.reader(f))
+        pos = data[0].index("B Duration ms")
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(row[:pos] + row[pos + 1 :] for row in data)
+        self.assertIsNone(score_export(path)["parent"])
+
     def test_reject_incomplete_or_duplicated_rows(self):
         path, _ = self.export([pair(1), pair(1)])
         with self.assertRaisesRegex(ValueError, "duplicate"):

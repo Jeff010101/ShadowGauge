@@ -13,6 +13,7 @@ python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv
 Use one export from the same revision. The command reads the file locally without a client, profile or API key. It prints aggregate JSON without task identifiers, model names or source paths. Keep the original CSV private.
 
 - `recorded_delegations` counts exported delegate rows. Use the original installation's status for dispatch coverage. Missing dispatches cannot be reconstructed from this file.
+- `parent` covers direct workspace edits evaluated in the background. It separates verdicts, recorded reviews without a verdict (`judge_no_verdict`) and edits without a recorded review (`unjudged`). Compare `by_arm.with_tokens` with `by_arm.attempts` before using worker totals. Review usage has its own call coverage. Older exports missing the necessary columns return `null` for this block. These edits never count as delegations, choices or adoptions.
 - `native_ok`, `api_ok` and `completed_pairs` track delivery. For comparable pairs, `workers` groups token totals by meter and reports missing measurements separately.
 - `live` counts comparable reviews offered before an edit was applied. `choice` counts parent decisions, including unknown choices. Identical proposals cannot earn a unique pick. `adopted` requires a verified, unique match on disk. A choice alone cannot establish adoption.
 - `distinct_reviewer` repeats the live breakdown where the reported reviewer differs from both workers. `late_verdicts` records background judgments separately. `late_distinct` requires comparable inputs, matching conditions and a background judge known to differ from both workers. Older files without `Late judge group` cannot establish this.
@@ -28,7 +29,7 @@ In unified mode, Codex CLI and Claude Code can receive long briefs and reviews i
 
 For multi-file CLI edits, both workers get the full original brief. At review the parent receives the union of the files either worker changed. If a shared reference changed before review, the parent gets `changed_references` to recheck compatibility. The previous reference text stays out of the patch.
 
-When two CLI tasks edit the same file, the second review can preserve a verified change from the same turn. ShadowGauge checks the original and current file hashes, then applies the two edits in both orders in memory. For each available proposal, both orders must produce identical text using unique matches. The parent sees `parallel_changes` and checks compatibility. Overlapping edits, ambiguous matches and unexplained changes block delivery of the stale patch.
+When two CLI tasks edit the same file, the second review can preserve a verified change from the same turn. ShadowGauge checks the original and current file hashes and tries both edit orders in memory. The usual check requires unique matches and identical results. When both tasks insert separate Python functions or methods at the same position, ShadowGauge can keep the verified definitions first. It checks for distinct names and reconstructs the original syntax tree and each proposal separately. The parent sees `parallel_changes` and checks compatibility before writing. Conflicting edits and unexplained changes block delivery of the stale patch.
 
 | Delivery | What happened | How to count it |
 | --- | --- | --- |

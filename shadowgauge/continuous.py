@@ -208,6 +208,7 @@ def _cli_prompt(client, handle, phase=0):
         "and kind=artifact for generated outputs. Follow each ticket's next field. "
         f"Launch one {launch} per ticket with worker_message verbatim. Run independent units in parallel. "
         "Use sg_review and sg_choose before applying changes, then sg_confirm. "
+        "If tasks edit the same file, apply and confirm the first ready pair before reviewing the next. "
         "Do not repeat completed work. Respect opt-outs and continue normally if unavailable or denied."
     )
 

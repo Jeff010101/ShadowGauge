@@ -12,6 +12,7 @@ from .shadow_review import (
     handoffs,
     late_distinct,
     model_selection,
+    offline_summary,
     review_usage,
     verified_by_delivery,
     worker_comparison,
@@ -71,6 +72,17 @@ def _sample(r):
             usage[role + "_calls"] = calls
             usage[role + "_usage_calls"] = _number(r.get(label + " calls with usage"))
             usage[role + "_known_tokens"] = _number(r.get(label + " known tokens"))
+    if r["Source"] == "parent":
+        b["ms"] = _number(r.get("B Duration ms"))
+        return {
+            **usage,
+            "b": b
+            if r["B Status"] not in ("", "—")
+            or any(value is not None for k, value in b.items() if k != "status")
+            else None,
+            "partial_inputs": r.get("Partial inputs") == "True",
+            "verdict": r["Judge verdict"].lower(),
+        }
     return {
         **usage,
         "retried": {"True": True, "False": False}.get(r.get("Native redispatched")),
@@ -107,7 +119,7 @@ def _sample(r):
 
 def score_export(path):
     """Keep the denominator at recorded delegations. Unlogged dispatches need the ledger."""
-    rows, seen = [], set()
+    rows, parents, seen = [], [], set()
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f, strict=True)
@@ -117,12 +129,13 @@ def score_export(path):
             for r in reader:
                 if None in r or None in r.values():
                     raise ValueError("Incomplete row in shadow.csv.")
-                if r["Source"] != "delegate":
+                if r["Source"] not in ("delegate", "parent"):
                     continue
                 if r["Full ID"] in ("", "—") or r["Full ID"] in seen:
-                    raise ValueError("Missing or duplicate delegation ID in shadow.csv.")
+                    raise ValueError("Missing or duplicate comparison ID in shadow.csv.")
                 seen.add(r["Full ID"])
-                rows.append(_sample(r))
+                group = parents if r["Source"] == "parent" else rows
+                group.append(_sample(r))
     except (OSError, UnicodeError, csv.Error) as error:
         raise ValueError("Cannot read shadow.csv.") from error
 
@@ -134,11 +147,9 @@ def score_export(path):
             "adopted": evidence["adopted"],
         }
 
-    def reviewer_usage(role):
+    def has_usage(role):
         columns = (" status", " calls", " calls with usage", " known tokens")
-        if all(role.title() + field in names for field in columns):
-            return review_usage(rows, role)
-        return None
+        return all(role.title() + field in names for field in columns)
 
     # Handoffs filters blind comparisons internally. Untimed and failed attempts
     # still contribute to delivery evidence and paid review usage.
@@ -154,8 +165,12 @@ def score_export(path):
         "native_only_reasons": live["native_only_reasons"]
         if "CLI native-only reason" in names
         else None,
-        "judge_usage": reviewer_usage("judge"),
-        "audit_usage": reviewer_usage("audit"),
+        "parent": offline_summary(parents)
+        if has_usage("judge")
+        and {"Partial inputs", "B Duration ms", "B calls with usage"} <= set(names)
+        else None,
+        "judge_usage": review_usage(rows) if has_usage("judge") else None,
+        "audit_usage": review_usage(rows, "audit") if has_usage("audit") else None,
         "review_timing": {
             k: live[k] for k in ("review_lead_samples", "review_lead_ms_median", "ready_between")
         }

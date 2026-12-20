@@ -94,6 +94,12 @@ def token(worker):
     return "—"
 
 
+def _arm_tokens(arm):
+    if arm["total_tokens"] is None:
+        return "—"
+    return f"{arm['total_tokens']:,} ({arm['with_tokens']}/{arm['attempts']} attempts)"
+
+
 def _review_tokens(usage):
     if not usage["calls"]:
         return "no calls"
@@ -1084,7 +1090,7 @@ def shadow_section(summary, rows, folder):
                         name,
                         summary[k]["attempts"],
                         *[summary[k]["verdicts"].get(vote, 0) for vote in verdicts],
-                        v(summary[k]["by_arm"]["total_tokens"]),
+                        _arm_tokens(summary[k]["by_arm"]),
                         _review_tokens(summary[k]["judge_usage"]),
                     ]
                     for k, name in (
@@ -1095,7 +1101,16 @@ def shadow_section(summary, rows, folder):
                 ],
             )
         )
-    if partial := summary["parent"].get("partial_inputs"):
+    parent = summary["parent"]
+    if parent["attempts"]:
+        done = sum(parent["verdicts"].values())
+        detail += (
+            f"<p>Background reviews returned a verdict for {done} of {parent['attempts']} "
+            "direct workspace edits. The parent received no choice between proposals. "
+            f"Reviews without a verdict ({parent['judge_no_verdict']}). "
+            f"Edits without a recorded review ({parent['unjudged']}).</p>"
+        )
+    if partial := parent.get("partial_inputs"):
         detail += (
             f"<p>{partial} workspace comparisons omitted external inputs. "
             "These are offline reviews of the project changes only.</p>"

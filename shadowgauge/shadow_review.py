@@ -671,12 +671,16 @@ def handoffs(rows):
     }
 
 
-def _offline(rows):
+def offline_summary(rows):
     usage = review_usage(rows)
+    missing = [r for r in rows if r.get("verdict") not in VERDICTS]
+    attempted = sum(bool(r.get("judge_status") or r.get("judge_calls")) for r in missing)
     return {
         "attempts": len(rows),
         "partial_inputs": sum(r.get("partial_inputs") is True for r in rows),
         "verdicts": dict(Counter(r["verdict"] for r in rows if r.get("verdict") in VERDICTS)),
+        "judge_no_verdict": attempted,
+        "unjudged": len(missing) - attempted,
         "by_arm": _arm(r.get("b") for r in rows),
         "judge_usage": usage,
         "judge_tokens": usage["tokens"],
@@ -686,7 +690,9 @@ def _offline(rows):
 def summary(rows, dispatches=None):
     """Eval metrics from blind verdicts; adoption stages are reported separately, never as wins."""
     rows = [r for r in rows if isinstance(r, dict)]
-    offline = {k: _offline([r for r in rows if r.get("source") == k]) for k in ("parent", "replay")}
+    offline = {
+        k: offline_summary([r for r in rows if r.get("source") == k]) for k in ("parent", "replay")
+    }
     rows = [r for r in rows if r.get("source") not in offline]
     paired = [r for r in rows if all((r.get(k) or {}).get("status") == "ok" for k in ("a", "b"))]
     judged = [r for r in paired if r.get("verdict") in VERDICTS]
@@ -710,7 +716,7 @@ def summary(rows, dispatches=None):
         **launches,
         **offline,
         "handoff": handoffs(rows),
-        "passive": _offline([r for r in rows if r.get("source") == "passive"]),
+        "passive": offline_summary([r for r in rows if r.get("source") == "passive"]),
         "cross_tests": check_summary(r for r in paired if r.get("tests")),
         "primary_verdicts": dict(Counter(r["verdict"] for r in primary)),
         "judge_usage": usage,
