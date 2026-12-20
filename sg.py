@@ -44,10 +44,14 @@ def parser():
     unit = actions.add_parser("unit-run", help="Internal scoped parent evaluation")
     unit.add_argument("folder", type=Path)
     unit.add_argument("unit")
+    pair = actions.add_parser("pair-run", help="Internal CLI candidate or review")
+    pair.add_argument("folder", type=Path)
+    pair.add_argument("pair")
+    pair.add_argument("--review", action="store_true")
     replay = actions.add_parser(
         "replay", help="Rerun one retained M1 unit against the configured API"
     )
-    replay.add_argument("client", choices=["vscode"])
+    replay.add_argument("client", choices=["vscode", "codex", "claude"])
     replay.add_argument("workspace", type=Path)
     replay.add_argument("unit", help="Full observed unit id from status")
     worker = actions.add_parser("shadow-run", help="Internal isolated Copilot evaluation")
@@ -93,7 +97,7 @@ def parser():
             cmd.add_argument(
                 "--unified",
                 action="store_true",
-                help="Copilot native and API proposals, no wait at delivery. Includes scoped self-edits and local replay inputs.",
+                help="Compare proposals without waiting for late candidates in VS Code, Codex or Claude Code.",
             )
             cmd.add_argument(
                 "--include-worktrees",
@@ -275,6 +279,10 @@ def main():
             )
         )
         return
+    if args.action == "pair-run":
+        from shadowgauge.cli_pairs import run
+
+        return run(args.folder, args.pair, args.review)
     if args.action == "unit-run":
         from shadowgauge.handoff import run_unit
 
@@ -430,8 +438,13 @@ def main():
         if args.hybrid_percent is not None and args.pilot != "compare":
             raise ValueError("--hybrid-percent requires --pilot compare.")
         if args.shadow:
-            if not args.paired or args.client != "vscode" or args.pilot or args.baseline_url:
-                raise ValueError("--shadow requires --paired vscode with a native baseline.")
+            supported = args.client == "vscode" or (
+                args.unified and args.client in ("codex", "claude")
+            )
+            if not args.paired or not supported or args.pilot or args.baseline_url:
+                raise ValueError(
+                    "Use --unified with VS Code, Codex or Claude Code and a native baseline. Standalone --shadow requires --paired vscode."
+                )
             cfg["shadow"] = True
             if args.unified:
                 cfg["unified"] = True
@@ -555,7 +568,7 @@ def main():
         else:
             print(
                 "Installed locally. Review hooks and artifact tools, reload the window, then start a new Copilot chat."
-                if cfg.get("unified")
+                if cfg.get("unified") and args.client == "vscode"
                 else "Installed locally. Review project trust and MCP tools, then reopen the workspace."
             )
         for arm in ("a", "b"):
@@ -597,6 +610,7 @@ def main():
                 since=cfg.get("since", 0) if cfg.get("paired") else 0,
                 paired_root=cfg["root"] if cfg.get("paired") else None,
                 unified=cfg.get("unified", False),
+                client=cfg.get("client"),
             )
         )
 

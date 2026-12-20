@@ -33,7 +33,7 @@ def launch(folder, cfg, session, args, *, unit_id=None):
 def spawn(folder, cfg, *args):
     entry = Path(sys.argv[0]).resolve()
     if entry != Path(cfg["entry"]) or not entry.is_file():
-        return
+        return False
     flags = (
         {"creationflags": subprocess.CREATE_NO_WINDOW}
         if os.name == "nt"
@@ -54,6 +54,7 @@ def spawn(folder, cfg, *args):
         close_fds=True,
         **flags,
     )
+    return True
 
 
 def dispatched(folder, session):
@@ -79,14 +80,18 @@ def counts(store, since):
         return dict(db.execute("SELECT turn,count FROM shadow_counts WHERE ts>=?", (since,)))
 
 
-def records(store, since):
+def records(store, since, runs=()):
+    from .cli_pairs import observation
+
+    rows = [observation(r) for r in runs if r.get("cli_pair") and r["ts"] >= since]
     with store.db() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='shadows'").fetchone():
-            return []
-        return [
+            return rows
+        rows.extend(
             json.loads(r[0])
             for r in db.execute("SELECT data FROM shadows WHERE ts>=? ORDER BY ts DESC", (since,))
-        ]
+        )
+    return sorted(rows, key=lambda r: r["ts"], reverse=True)
 
 
 def _eligible(store, session):

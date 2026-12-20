@@ -92,3 +92,9 @@ To retry a retained, eligible unit, replace `FULL_ID` in `python -I ShadowGauge.
 ## Explicit pairs and artifacts
 
 For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirmation. Keep unverified edits separate. For generated files, the parent reviews generator code, renders both proposals only when safe and authorized, inspects the actual outputs and confirms the chosen files. A generator that looks plausible is insufficient evidence of a successful render.
+
+## CLI evidence
+
+The native worker's submission closes the comparison window in unified CLI mode. A live review requires the parent to retrieve both proposals. A fallback can have a verified file match without a live choice. A later verdict describes the background reviewer only. The parent can rate both results acceptable and equal while choosing just one. Identical files do not establish which arm supplied the edit.
+
+Model and token fields depend on the host. A model name reported by a client may describe a configured route. A missing identity or bill remains unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.

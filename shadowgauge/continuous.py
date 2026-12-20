@@ -311,6 +311,8 @@ def on_event(folder, cfg, event, followup, tool):
     session = sha(sid.encode())
     if tool:
         name = event.get("toolName")
+        if cfg.get("unified") and cfg["client"] != "vscode":
+            return _after_tool(folder, session, name)
         if cfg.get("unified") and "toolResult" not in event:
             from .handoff import sync_steering
 
@@ -543,11 +545,13 @@ def manage_paired(folder, cfg, action):
     since = cfg.get("since", 0)
     runs = [r for r in runs if r["ts"] >= since and r["mode"] == "native"]
     nudges = [row for row in nudges if row[0] >= since]
-    enrich_pairs(cfg["root"], runs)
+    if cfg["client"] == "vscode":
+        enrich_pairs(cfg["root"], runs)
     stats = paired_summary(runs, nudges, assignments=store.assignments(since), since=since)
     last = stats["last_request"]
-    if cfg["client"] == "vscode" and last and last["screening"] == "eligible":
+    if last and last["screening"] == "eligible":
         ts, _, _, tag = max(nudges, key=lambda n: n[0])
+    if cfg["client"] == "vscode" and last and last["screening"] == "eligible":
         with store.db() as db:
             _init(db)
             row = db.execute("SELECT session FROM pair_sessions WHERE turn=?", (tag,)).fetchone()
@@ -558,7 +562,7 @@ def manage_paired(folder, cfg, action):
         from .shadow import counts, records
         from .shadow_review import funnel, summary
 
-        background = records(store, since)
+        background = records(store, since, runs)
         dispatched = counts(store, since)
         stats["shadow"] = {**summary(background, dispatched), "latest": background[:5]}
         if cfg.get("unified"):
@@ -596,7 +600,11 @@ def manage_paired(folder, cfg, action):
                 )
     from .reliability import collect_host, executions, summarize
 
-    host = collect_host(store, cfg["root"], since) if cfg.get("unified") else {}
+    host = (
+        collect_host(store, cfg["root"] if cfg["client"] == "vscode" else None, since)
+        if cfg.get("unified")
+        else {}
+    )
     stats["reliability"] = summarize(executions(runs, background, host))
     latest = [
         {

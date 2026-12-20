@@ -1,0 +1,388 @@
+"""Independent CLI worker processes and the delivery cutoff."""
+
+import json
+import os
+import secrets
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from shadowgauge import (
+    cli_pairs,
+    continuous,
+    handoff,
+    hosts,
+    reliability,
+    shadow,
+    shadow_review,
+)
+from shadowgauge.core import Engine, digest
+
+KEY_ENV = "SG_TEST_CANDIDATE_KEY"
+BASE = "def f():\n    return 1\n"
+CANDIDATE = {"status": "ok", "content": "def f():\n    return 2\n", "ms": 7}
+NATIVE = "def f():\n    return 3\n"
+JUDGE = {"status": "ok", "content": "tie", "ms": 3, "model": "judge-m"}
+
+
+def _service():
+    return {
+        "url": "https://example.invalid/v1/chat/completions",
+        "model": "cand-m",
+        "timeout": 5,
+        "key_env": KEY_ENV,
+        "max_tokens": 256,
+    }
+
+
+class CliPairsTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {KEY_ENV: "fixture"}))
+        self.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self.tmp.name)
+        self.root = tmp / "repo"
+        self.root.mkdir()
+        self.folder = tmp / "state"
+        (self.root / "app.py").write_text(BASE)
+        self.cfg = {
+            "root": str(self.root),
+            "allow": ["*.py"],
+            "paired": True,
+            "unified": True,
+            "client": "claude",
+            "worker_model": "native-m",
+            "backup": "bk-1",
+            "limit": 0,
+            "b": _service(),
+        }
+        self.calls = []
+        self.spawn = mock.Mock(return_value=True)
+        self.timed = mock.Mock(side_effect=self._timed)
+        load = mock.Mock(side_effect=lambda folder: self.cfg)
+        targets = [
+            mock.patch.object(shadow, "spawn", self.spawn),
+            mock.patch.object(cli_pairs, "load", load),
+            mock.patch.object(continuous, "load", load),
+            mock.patch("shadowgauge.integrations.load", load),
+            mock.patch.object(cli_pairs, "timed_request", self.timed),
+            mock.patch("shadowgauge.provider.timed_request", self.timed),
+        ]
+        for p in targets:
+            p.start()
+            self.addCleanup(p.stop)
+        self.engine = Engine(self.cfg, self.folder)
+        self.worker = Engine(self.cfg, self.folder)
+        self.handle, self.turn = secrets.token_hex(8), secrets.token_hex(8)
+        with self.engine.store.db() as db:
+            continuous._init(db)
+            db.execute(
+                "INSERT INTO pair_sessions VALUES(?,?,?,NULL,0)",
+                (digest("sid-1"), self.handle, self.turn),
+            )
+            db.execute("INSERT INTO nudges VALUES(?,?,'eligible',0)", (self.turn, time.time()))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _timed(self, service, brief):
+        self.calls.append((service, json.loads(json.dumps(brief))))
+        return dict(CANDIDATE if len(self.calls) == 1 else JUDGE)
+
+    def _begin(self):
+        ticket = self.engine.prepare("app.py", "Return 2 from f.", "fix", self.handle)["ticket"]
+        reply = self.worker.worker(ticket)
+        return reply["pair"], reply["brief"]
+
+    def _row(self, rid):
+        with self.engine.store.edit(rid) as r:
+            return json.loads(json.dumps(r))
+
+    def _submit(self, rid):
+        return self.worker.worker(rid, content=NATIVE, context="shared_only")
+
+    def _label(self, rid, arm):
+        with self.engine.store.edit(rid) as r:
+            return next(k for k, v in r["payload"]["map"].items() if v == arm)
+
+    def _spawned(self, rid, *extra):
+        return [c for c in self.spawn.call_args_list if c.args[2:] == ("pair-run", rid, *extra)]
+
+    def test_launch_spawns_detached_run_without_request(self):
+        rid, _ = self._begin()
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.timed.assert_not_called()
+        self.assertTrue(self._row(rid).get("cli_pair"))
+
+    def test_unclaimed_codex_alternate_retries_default_but_keeps_intent(self):
+        self.cfg.update(client="codex")
+        self.cfg.pop("worker_model")
+        with mock.patch("shadowgauge.core.secrets.randbits", return_value=1):
+            ticket = self.engine.prepare("app.py", "Return 2 from f.", "fix", self.handle)["ticket"]
+        first = self.engine.dispatch(ticket, ["alt"], "alt")
+        self.assertEqual(first["task_args"], {"model": "alt"})
+        retry = self.engine.recover(ticket)
+        self.assertNotIn("task_args", retry)
+        self.assertIn("client default", retry["next"])
+        rid = self.worker.worker(retry["ticket"])["pair"]
+        row = self._row(rid)
+        self.assertEqual(row["worker_choice"], "alt")
+        self.assertEqual(row["worker_strategy"], "encouraged")
+        self.assertNotIn("model", row.get("a", {}))
+        self.assertEqual(len(self._spawned(rid)), 1)
+
+    def test_signature_accuracy_of_captured_brief(self):
+        rid, brief = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self.assertEqual(len(self.calls), 1)
+        service, sent = self.calls[0]
+        self.assertEqual(service, self.cfg["b"])
+        self.assertEqual(sent, brief)
+        self.assertEqual(sent, {"path": "app.py", "task": "Return 2 from f.", "content": BASE})
+        self.assertEqual(
+            digest(json.dumps(sent, ensure_ascii=False)), self._row(rid)["brief_sha256"]
+        )
+
+    def test_signature_mismatch_blocks_request(self):
+        rid, _ = self._begin()
+        with self.engine.store.edit(rid) as r:
+            r["brief_sha256"] = digest("tampered")
+        cli_pairs.run(self.folder, rid)
+        self.timed.assert_not_called()
+        self.assertNotIn("started", self._row(rid))
+
+    def test_early_candidate_is_reviewable(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        row = self._row(rid)
+        self.assertEqual(row["payload"]["candidate"]["status"], "ok")
+        self.assertNotIn("content", row["b"])
+        self.assertEqual(self._spawned(rid, "--review"), [])
+        self._submit(rid)
+        row = self._row(rid)
+        self.assertEqual(row["handoff"], "review")
+        self.assertEqual(row["stage"], "ready")
+        self.assertEqual(row["payload"]["attempts"]["b"], CANDIDATE["content"])
+        self.assertEqual(len(self._spawned(rid, "--review")), 1)
+        obs = cli_pairs.observation(row)
+        self.assertTrue(obs["ready"])
+        self.assertGreaterEqual(obs["lead_ms"], 0)
+
+    def test_late_candidate_falls_back_to_native(self):
+        rid, _ = self._begin()
+        self._submit(rid)
+        row = self._row(rid)
+        self.assertEqual(row["handoff"], "native")
+        self.assertEqual(row["presented_first"], "a")
+        self.assertIsNone(row["payload"]["attempts"]["b"])
+        cli_pairs.run(self.folder, rid)
+        row = self._row(rid)
+        self.assertEqual(row["b"]["status"], "ok")
+        self.assertNotIn("candidate", row["payload"])
+        self.assertIn("candidate_finished", row)
+        self.assertIn("evaluation", row)
+        self.assertEqual(self._spawned(rid, "--review"), [])
+
+    def test_failed_candidate_is_not_delivered(self):
+        self.timed.side_effect = lambda *a: {"status": "http_error", "ms": 2}
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self.timed.assert_called_once()
+        self.assertEqual(self._row(rid)["b"]["status"], "http_error")
+        self.assertIsNone(handoff.get(self.engine.store, rid).get("b"))
+        self._submit(rid)
+        self.assertEqual(self._spawned(rid, "--review"), [])
+
+    def test_no_credit_for_fallback(self):
+        rid, _ = self._begin()
+        self._submit(rid)
+        cli_pairs.run(self.folder, rid)
+        b_label = self._label(rid, "b")
+        review = self.engine.review(rid)
+        self.assertIsNone(review["candidates"][b_label])
+        with self.assertRaises(ValueError):
+            self.engine.choose(rid, b_label, "late", alignment="matched")
+        a_label = self._label(rid, "a")
+        self.engine.choose(rid, a_label, "native only", alignment="matched")
+        row = self._row(rid)
+        self.assertFalse(row["score_eligible"])
+        self.assertEqual(row["exclude_reason"], "missing_candidate")
+        obs = cli_pairs.observation(row)
+        self.assertFalse(obs["ready"])
+        self.assertIsNone(obs["parent_vote"])
+        self.assertFalse(obs["verified"])
+
+    def test_duplicate_invocation_is_idempotent(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        first = self._row(rid)["started"]
+        cli_pairs.run(self.folder, rid)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self._row(rid)["started"], first)
+        cli_pairs.delivered(
+            self.engine.store, self.cfg, {"id": rid}, "b", {"status": "ok", "content": "other"}
+        )
+        self._submit(rid)
+        with self.assertRaises(ValueError):
+            self._submit(rid)
+        self.assertEqual(len(self._spawned(rid, "--review")), 1)
+        self.assertEqual(self._row(rid)["payload"]["attempts"]["b"], CANDIDATE["content"])
+
+    def test_candidate_choice_verifies_adoption(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        b_label = self._label(rid, "b")
+        self.engine.review(rid)
+        out = self.engine.choose(rid, b_label, "candidate correct", alignment="matched")
+        self.assertEqual(out["content"], CANDIDATE["content"])
+        (self.root / "app.py").write_text(CANDIDATE["content"])
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+        row = self._row(rid)
+        self.assertEqual(row["selected"], "b")
+        self.assertEqual(row["readback"], "match")
+        obs = cli_pairs.observation(row)
+        self.assertTrue(obs["verified"])
+        self.assertEqual(obs["parent_vote"], "b")
+
+    def test_mismatched_direct_edit_gets_no_credit(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        b_label = self._label(rid, "b")
+        self.engine.review(rid)
+        self.engine.choose(rid, b_label, "candidate", alignment="matched")
+        (self.root / "app.py").write_text("def f():\n    return 99\n")
+        self.assertFalse(self.engine.confirm(rid)["verified"])
+        self.assertEqual(self._row(rid)["readback"], "text_mismatch")
+
+    def test_pause_during_request_keeps_usage_without_sending_for_review(self):
+        rid, _ = self._begin()
+        self._submit(rid)
+
+        def pause(*args):
+            (self.folder / "paused").touch()
+            continuous.revoke(self.folder)
+            return dict(CANDIDATE, input=12, output=4)
+
+        self.timed.side_effect = pause
+        cli_pairs.run(self.folder, rid)
+        self.assertEqual(self._row(rid)["b"]["output"], 4)
+        self.assertIsNone(handoff.get(self.engine.store, rid))
+        self.timed.assert_called_once()
+
+    def test_quality_and_selected_arm_are_distinct(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.assertNotIn("handoff", cli_pairs.observation(self._row(rid)))
+        self.engine.review(rid)
+        self.engine.choose(
+            rid,
+            "tie",
+            "Both work",
+            take=self._label(rid, "b"),
+            alignment="matched",
+            quality="equal",
+            acceptable="both",
+        )
+        runs, _ = self.engine.store.metrics()
+        observations = shadow.records(self.engine.store, 0, runs)
+        stats = shadow_review.summary(observations, {self.turn: 1})
+        self.assertEqual(stats["observed"], 1)
+        self.assertEqual(stats["handoff"]["ratings"]["all"]["choices_when_both_equal"], {"b": 1})
+        self.assertEqual(len(reliability.executions(runs, observations)), 2)
+        self.assertEqual(shadow.records(self.engine.store, time.time() + 1, runs), [])
+        self.assertNotIn("payload", observations[0])
+
+    def test_identical_proposals_do_not_prove_exclusive_adoption(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self.worker.worker(rid, content=CANDIDATE["content"], context="shared_only")
+        self.engine.review(rid)
+        self.engine.choose(rid, "X", "identical", alignment="matched")
+        (self.root / "app.py").write_text(CANDIDATE["content"])
+        self.engine.confirm(rid)
+        outcome = cli_pairs.observation(self._row(rid))
+        self.assertFalse(outcome["verified"])
+        self.assertEqual(outcome["selected"], "same")
+
+    def test_client_direct_edits_frozen_before_write_and_grouped(self):
+        for client, name, args in (
+            ("claude", "Edit", {"file_path": str(self.root / "app.py")}),
+            (
+                "codex",
+                "Bash",
+                {
+                    "command": "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: app.py\n*** End Patch\nEOF"
+                },
+            ),
+            (
+                "codex",
+                "apply_patch",
+                {"command": "*** Begin Patch\n*** Update File: app.py\n*** End Patch"},
+            ),
+        ):
+            with self.subTest(client=client):
+                self.cfg["client"] = client
+                self.spawn.reset_mock()
+                event = {"session_id": client + name, "cwd": str(self.root)}
+
+                def hook(kind, event=event, **extra):
+                    return hosts.host_event(
+                        self.folder,
+                        self.cfg,
+                        dict(event, hook_event_name=kind, **extra),
+                        kind == "UserPromptSubmit",
+                        kind != "UserPromptSubmit",
+                    )
+
+                hook("UserPromptSubmit", prompt="Change f in app.py")
+                with self.engine.store.db() as db:
+                    turn = db.execute(
+                        "select turn from pair_sessions where session=?", (digest(client + name),)
+                    ).fetchone()[0]
+                rid = digest(turn + "\0parent")
+                hook("PreToolUse", tool_name=name, tool_input=args, agent_id="child")
+                self.assertIsNone(handoff.get(self.engine.store, rid))
+                hook("PreToolUse", tool_name=name, tool_input=args)
+                (self.root / "app.py").write_text(NATIVE)
+                hook("PreToolUse", tool_name=name, tool_input=args)
+                hook("Stop")
+                hook("Stop")
+                self.spawn.assert_called_once_with(self.folder, self.cfg, "unit-run", rid)
+                unit = handoff.get(self.engine.store, rid)
+                self.assertEqual(unit["base"]["app.py"], BASE)
+                self.assertEqual(unit["a"]["files"]["app.py"], NATIVE)
+                (self.root / "app.py").write_text(BASE)
+
+    def test_worker_failure_is_content_free_and_deduplicated(self):
+        message = "unsupported_reasoning_context secret-fragment"
+        event = {"tool_response": json.dumps({"status": {"worker": {"errored": message}}})}
+        for _ in range(2):
+            reliability.cli_failure(self.folder, digest("sid-1"), event)
+        host = reliability.collect_host(self.engine.store, None, 0)
+        self.assertEqual(len(host), 1)
+        self.assertNotIn("secret-fragment", json.dumps(host))
+        result = reliability.executions([], [], host)[0]
+        self.assertEqual(
+            (result["group"], result["parameter"]), ("compatibility", "reasoning.context")
+        )
+
+    def test_agent_usage_requires_same_session_ticket_and_pair(self):
+        result = self.engine.prepare("app.py", "Change f.", "fix", self.handle)
+        rid = self.worker.worker(result["ticket"])["pair"]
+        self._submit(rid)
+        event = {
+            "tool_input": {"prompt": result["worker_message"]},
+            "tool_response": {"content": [{"type": "text", "text": rid}], "totalTokens": 1234},
+        }
+        hosts._agent_usage(self.folder, digest("another"), event)
+        self.assertNotIn("host_total_tokens", self._row(rid)["a"])
+        hosts._agent_usage(self.folder, digest("sid-1"), event)
+        self.assertEqual(self._row(rid)["a"]["host_total_tokens"], 1234)
+
+
+if __name__ == "__main__":
+    unittest.main()

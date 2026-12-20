@@ -924,7 +924,7 @@ def reliability_section(rows, folder):
     {detail}</section>"""
 
 
-def generate(store, days=30, *, since=0, paired_root=None, unified=False):
+def generate(store, days=30, *, since=0, paired_root=None, unified=False, client=None):
     if days < 1:
         raise ValueError("days must be positive.")
     rows, nudges = store.metrics()
@@ -933,7 +933,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
     rows = [r for r in rows if r["ts"] >= cutoff]
     nudges = [x for x in nudges if x[0] >= cutoff]
     eligible = [x for x in nudges if x[1] == "eligible"]
-    if paired_root:
+    if paired_root and client in (None, "vscode"):
         from .observe import enrich_pairs
 
         enrich_pairs(paired_root, rows)
@@ -1106,7 +1106,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
         from .shadow import counts, records
         from .shadow_review import summary as background_summary
 
-        background = records(store, cutoff)
+        background = records(store, cutoff, rows)
         dispatches = counts(store, cutoff)
         if unified:
             from .followup import activities, skip_counts
@@ -1143,7 +1143,11 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False):
             )
     from .reliability import collect_host, executions
 
-    host = collect_host(store, paired_root, cutoff) if unified and paired_root else {}
+    host = (
+        collect_host(store, paired_root if client in (None, "vscode") else None, cutoff)
+        if unified and paired_root
+        else {}
+    )
     content += reliability_section(executions(rows, background, host), store.folder)
     prefix = "Unified handoff" if unified else f"{len(rows)} live pairs started"
     page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

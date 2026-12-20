@@ -44,7 +44,7 @@ def command(base, folder, action, client):
     return cmd
 
 
-def install_hooks(files, old, client, base, folder):
+def install_hooks(files, old, client, base, folder, *, unified=False):
     cursor = client == "cursor"
     path = {
         "codex": ".codex/hooks.json",
@@ -62,10 +62,15 @@ def install_hooks(files, old, client, base, folder):
         entry = {"command": command(base, folder, action, client), "timeout": 5}
         if not cursor:
             entry = {"hooks": [{"type": "command", **entry}]}
-            if action == "pair-tool":
-                entry["matcher"] = (
-                    "^(Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose))$"
-                )
+            if name == "PreToolUse":
+                entry["matcher"] = "^(Write|Edit|MultiEdit|apply_patch|Bash)$"
+            elif name == "PostToolUseFailure":
+                entry["matcher"] = "^Agent$"
+            elif name == "PostToolUse":
+                tools = "Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose)"
+                if unified:
+                    tools += "|Agent|spawn_agent|wait_agent|multi_agent_v1wait_agent"
+                entry["matcher"] = "^(" + tools + ")$"
         if type(hooks.setdefault(name, [])) is not list:
             raise ValueError(f"Expected a list for {name} in {path}.")
         hooks[name].append(entry)
@@ -74,6 +79,11 @@ def install_hooks(files, old, client, base, folder):
         append("sessionStart", "session-start")
     append("beforeSubmitPrompt" if cursor else "UserPromptSubmit", "pair-prompt")
     append("postToolUse" if cursor else "PostToolUse", "pair-tool")
+    if unified:
+        append("PreToolUse", "pair-tool")
+        append("Stop", "pair-tool")
+        if client == "claude":
+            append("PostToolUseFailure", "pair-tool")
     files[path] = dump(config)
 
 
@@ -155,6 +165,36 @@ def _evidence(folder, cfg, event, sid, nested):
         db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), pair))
 
 
+def _agent_usage(folder, session, event):
+    """Only a completed Agent returning the exact pair for its ticket can supply usage."""
+    from .core import Store, digest
+
+    args, reply = event.get("tool_input"), event.get("tool_response")
+    if not isinstance(args, dict) or not isinstance(reply, dict):
+        return
+    tickets = re.findall(r"\bTicket ([0-9a-f]{32})\.", str(args.get("prompt", "")))
+    parts = reply.get("content")
+    if len(tickets) != 1 or not isinstance(parts, list) or len(parts) != 1:
+        return
+    if not isinstance(parts[0], dict) or parts[0].get("type") != "text":
+        return
+    pair = str(parts[0].get("text", "")).strip()
+    tokens = reply.get("totalTokens")
+    if not re.fullmatch("[a-f0-9]{24}", pair) or type(tokens) is not int or tokens < 0:
+        return
+    with Store(folder).db() as db:
+        db.execute(
+            """UPDATE runs SET data=json_set(data,'$.a.host_total_tokens', ?)
+               WHERE id=? AND json_extract(data,'$.client')='claude'
+               AND json_extract(data,'$.a.status')='ok'
+               AND json_extract(data,'$.a.host_total_tokens') IS NULL
+               AND json_extract(data,'$.payload.ticket_hash')=?
+               AND json_extract(data,'$.opportunity') IN
+                   (SELECT turn FROM pair_sessions WHERE session=?)""",
+            (tokens, pair, digest(tickets[0]), session),
+        )
+
+
 def host_event(folder, cfg, event, followup, tool):
     from .continuous import invalidate, on_event
 
@@ -168,6 +208,12 @@ def host_event(folder, cfg, event, followup, tool):
         if followup
         else "sessionStart"
     )
+    if (
+        cfg.get("unified")
+        and tool
+        and event.get("hook_event_name") in ("PreToolUse", "Stop", "PostToolUseFailure")
+    ):
+        expected = event["hook_event_name"]
     if event.get("hook_event_name") != expected or not (cursor or followup or tool):
         return {}
     sid = (event.get("conversation_id") if cursor else None) or event.get("session_id")
@@ -218,6 +264,47 @@ def host_event(folder, cfg, event, followup, tool):
         _evidence(folder, cfg, event, parent if isinstance(parent, str) and parent else sid, nested)
     if nested:
         return {}
+    if cfg.get("unified") and tool:
+        from .continuous import _capture_event
+        from .core import digest
+        from .handoff import capture, checkpoint
+        from .shadow import dispatched
+
+        session = digest(sid)
+        if expected == "Stop":
+            checkpoint(folder, cfg, session)
+            return {}
+        name = event.get("tool_name")
+        if expected == "PostToolUseFailure" or name in ("wait_agent", "multi_agent_v1wait_agent"):
+            from .reliability import cli_failure
+
+            cli_failure(folder, session, event)
+            return {}
+        if expected == "PreToolUse":
+            args = event.get("tool_input")
+            if name == "Bash":
+                # Codex can dispatch the structured patch as a shell heredoc.
+                # Never execute shell text or infer paths from arbitrary commands.
+                command = args.get("command") if isinstance(args, dict) else None
+                if not isinstance(command, str) or not re.match(r"^\s*apply_patch\s*<<", command):
+                    return {}
+                name = "apply_patch"
+            if name == "apply_patch":
+                if isinstance(args, str):
+                    args = {"input": args}
+                elif isinstance(args, dict) and "command" in args:
+                    args = {"input": args["command"]}
+            if not isinstance(args, dict):
+                return {}
+            if name in ("Write", "Edit", "MultiEdit"):
+                args = {"path": args.get("file_path")}
+            mapped = {"sessionId": sid, "toolName": TOOLS.get(name, name), "toolArgs": args}
+            return _capture_event(folder, cfg, session, "edit", capture, mapped)
+        if name == DELEGATE[cfg["client"]]:
+            dispatched(folder, session)
+            if name == "Agent":
+                _agent_usage(folder, session, event)
+            return {}
     data = {"sessionId": sid, "source": event.get("source")}
     if followup:
         text = event.get("prompt")
@@ -241,6 +328,22 @@ def host_event(folder, cfg, event, followup, tool):
             return {}
         data.update(toolName=TOOLS.get(name, name), toolResult=True)
     answer = on_event(folder, cfg, data, followup, tool)
+    if cfg.get("unified") and followup and answer.get("additionalContext"):
+        from .core import Store, digest
+        from .handoff import save
+        from .shadow import _eligible
+
+        store = Store(folder)
+        session = digest(sid)
+        pair = _eligible(store, session)
+        if pair:
+            save(
+                store,
+                digest(pair[0] + "-prompt"),
+                session,
+                pair[0],
+                {"source": "prompt", "base": {}, "settled": True, "task": text},
+            )
     context = answer.get("additionalContext")
     if not context:
         return {}

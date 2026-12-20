@@ -29,9 +29,13 @@ def diagnose(message, http=None, *, host=False):
     if http:
         out["http"] = http
     param = re.search(
-        r"\b(top_p|temperature|cot_id|cot_summary|max_tokens|max_completion_tokens|reasoning_effort|response_format|tool_choice|tools)\b",
+        r"\b(top_p|temperature|cot_id|cot_summary|max_tokens|max_completion_tokens|reasoning_effort|reasoning\.context|response_format|tool_choice|tools)\b",
         text,
     )
+    if "unsupported_input_item" in text:
+        return dict(out, reason="unsupported_parameter", parameter="input")
+    if "unsupported_reasoning_context" in text:
+        return dict(out, reason="unsupported_parameter", parameter="reasoning.context")
     if "deprecated" in text and (param or "parameter" in text):
         reason = "deprecated_parameter"
     elif "unknown_parameter" in text or "unrecognized request argument" in text:
@@ -120,6 +124,46 @@ def _host_events(path, session, windows):
         yield rid, ts, json.dumps(dict(actor=actor, **info))
 
 
+def cli_failure(folder, session, event):
+    """Keep classified agent failures only. Repeated waits are not new failures."""
+    import time
+
+    from .core import Store, digest
+    from .shadow import _eligible
+
+    store = Store(folder)
+    if not _eligible(store, session):
+        return
+    failures = {}
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        if event.get("tool_name") == "Agent":
+            failures[event.get("tool_use_id")] = event.get("error")
+    else:
+        result = event.get("tool_response")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                return
+        states = result.get("status") if isinstance(result, dict) else None
+        if isinstance(states, dict):
+            for child, state in states.items():
+                if isinstance(state, dict) and state.get("errored"):
+                    failures[child] = state["errored"]
+    for key, message in failures.items():
+        if not isinstance(key, str) or not key or not isinstance(message, str):
+            continue
+        data = {"actor": "host_worker", "status": "failed", "failure": diagnose(message, host=True)}
+        with store.db() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO host_failures VALUES(?,?,?)",
+                (digest(session + "\0" + key), time.time(), json.dumps(data)),
+            )
+
+
 def collect_host(store, root, cutoff):
     """Import only enrolled turns, off the prompt and tool paths. No raw event storage."""
     from .shadow import _session
@@ -127,7 +171,7 @@ def collect_host(store, root, cutoff):
     with store.db() as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         windows = []
-        if "pair_sessions" in tables and not (store.folder / "paused").exists():
+        if root and "pair_sessions" in tables and not (store.folder / "paused").exists():
             windows = db.execute(
                 """SELECT session, n.ts, NULL FROM pair_sessions
                 JOIN nudges n ON n.id=turn WHERE n.reason='eligible' AND n.ts>=?""",
@@ -225,7 +269,7 @@ def executions(runs, background, host=None):
     """One terminal execution per actor. Tool steps are not retries."""
     host = dict(host or {})
     rows = []
-    for r in [*runs, *background]:
+    for r in [*(r for r in runs if not r.get("cli_pair")), *background]:
         if r.get("fixture") or r.get("source") == "replay":
             continue
         a, b = r.get("a") or {}, r.get("b") or {}

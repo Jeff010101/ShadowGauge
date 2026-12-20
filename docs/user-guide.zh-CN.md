@@ -1,0 +1,80 @@
+# ShadowGauge 快速入门（中文）
+
+英文原文见 [用户指南](user-guide.md)，另有 [概览](../README.md) 与 [指标说明](personal-evaluation.md)。
+
+## 1. 构建与演示
+
+需要 Python 3.11 或更高版本。
+
+```sh
+python build.py
+python -I ShadowGauge.pyz demo
+```
+
+应输出 `PASS` 和本地 `report.html` 路径。演示无需账号、密钥或编辑器。
+
+## 2. 准备候选服务
+
+- 准备以 `/chat/completions` 结尾的完整 HTTPS 地址（仅字面回环地址可用 HTTP）、模型或路由 ID 和 Bearer 令牌。
+- 设置 `SHADOWGAUGE_B_KEY`，或用 `--key-env 变量名` 指定其他变量。客户端及其子进程必须继承它，必要时重启客户端。
+- 保持压缩包、解释器和配置路径稳定。
+
+## 3. 统一模式 `--unified`
+
+适用于 VS Code、Codex 和 Claude Code，客户端 ID 依次为 `vscode`、`codex`、`claude`。以下以 `codex` 为例，先加 `--dry-run` 预览。
+
+```sh
+python -I ShadowGauge.pyz install codex ../my-project --unified \
+  --url https://api.example.com/v1/chat/completions \
+  --model your-model-or-route \
+  --allow 'src/*.py' --allow 'tests/*.py' --timeout 180 --dry-run
+```
+
+确认预览后去掉 `--dry-run` 再安装。安装后执行 `python -I ShadowGauge.pyz status codex ../my-project` 查看状态。VS Code 需要本地 Agent 会话，安装后请重新加载窗口。其他客户端直接开启新会话。之后像平时一样提任务，无需特殊命令。
+
+## 4. 配对模式 `--paired`
+
+沿用同一端点和 `--allow` 范围，把 `--unified` 换成下表参数。status、report 和卸载使用同一客户端 ID。
+
+| 客户端 | ID 与参数 |
+| --- | --- |
+| VS Code | `vscode` · `--paired` |
+| Codex | `codex` · `--paired` |
+| Cursor 桌面版 | `cursor` · `--paired` |
+| Cursor CLI | `cursor` · `--paired --cursor-cli` |
+| Claude Code | `claude` · `--paired` |
+
+配对模式通过 MCP 等待候选结果。统一模式下，两个 CLI 也通过 MCP 配对，但原生结果交付时不会等候迟到的候选。迟到的结果可以在后台复评，不算主模型的实时选择。安装后开启新会话，在 status 中查看 `latest` 和 `last_request`。
+
+## 5. 隐私
+
+- 实时评测可能把任务文本、所选文件和提案发送到你的端点。请只在允许共享的项目中使用。
+- `--allow` 只限制文件访问，不过滤提示词内容。
+- 回放输入 24 小时后过期，暂停或卸载时会清除。
+- 指标和报告留在本地，含时间、模型 ID、计数和检查结果，请视为私有。
+- 配置默认在压缩包旁的 `.shadowgauge/`，请勿放进被评测仓库。
+
+## 6. 信任
+
+- 安装前先预览，再检查生成的项目文件与钩子。
+- 按客户端提示确认项目信任，必要时批准项目服务。
+- 生成文件可能含本地绝对路径，提交前请查看 `git status`。
+- 已修改的受管文件不会被覆盖，需要先自行合并。
+
+## 7. 报告
+
+```sh
+python -I ShadowGauge.pyz report codex ../my-project --days 30
+```
+
+打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。配对客户端另有 `pairs.csv`。
+
+## 8. 卸载
+
+```sh
+python -I ShadowGauge.pyz pause codex ../my-project
+python -I ShadowGauge.pyz resume codex ../my-project
+python -I ShadowGauge.pyz uninstall codex ../my-project
+```
+
+`pause` 停止新评测并清除回放输入，`resume` 恢复，`uninstall` 移除受管配置。已发出的请求仍可能完成。本地指标和报告不会被自动删除。详见 [数据与控制](user-guide.md#data-and-controls)。

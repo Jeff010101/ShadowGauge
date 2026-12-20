@@ -649,8 +649,11 @@ def _capture(store, trees, session, event, turn, since, units, tree, paths):
     rid = digest(turn + "\0parent" + tree)
     unit = units.get(rid)
     if not unit:
-        path = _session(Path(cfg["root"]), session, event["sessionId"])
-        task = _request(path, event["sessionId"], since) if path else None
+        if cfg.get("client") in ("codex", "claude"):
+            task = units.get(digest(turn + "-prompt"), {}).get("task")
+        else:
+            path = _session(Path(cfg["root"]), session, event["sessionId"])
+            task = _request(path, event["sessionId"], since) if path else None
         if not task or (cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]):
             return
         if save(

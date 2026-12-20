@@ -86,7 +86,8 @@ TOOLS = {
             "Parent only. Choose for the project even if inputs differ. Omit take for X or Y. "
             "Use take only to break a tie. Set alignment=matched only if "
             "shared_task contains ALL original acceptance criteria and no worker received private criteria. "
-            "Otherwise use different or unknown. Does not edit files."
+            "Otherwise use different or unknown. For two proposals, report quality and "
+            "acceptable independently of what you selected. Does not edit files."
         ),
         {
             "pair": "Pair ID",
@@ -94,6 +95,8 @@ TOOLS = {
             "reason": "One short, non-sensitive justification, discarded after validation",
             "take": ["X", "Y"],
             "alignment": ["matched", "different", "unknown"],
+            "quality": ["X", "Y", "equal", "unknown"],
+            "acceptable": ["X", "Y", "both", "neither", "unknown"],
         },
     ),
     "confirm": (
@@ -169,7 +172,7 @@ def schema(name, all_tasks=False, paired=False):
             },
         }
     desc, fields = TOOLS[name]
-    optional = {"take", "opportunity", "path", "paths", "content", "files"}
+    optional = {"take", "opportunity", "path", "paths", "content", "files", "quality", "acceptable"}
     if name == "worker":
         optional.add("context")
     props = {

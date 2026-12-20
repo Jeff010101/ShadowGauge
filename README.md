@@ -15,7 +15,7 @@ python -I ShadowGauge.pyz demo
 
 Open the printed `report.html` path. The demo uses fixed responses over loopback. It needs no account, API key or editor. The numbers illustrate the workflow.
 
-**[Connect your coding assistant](docs/user-guide.md)** · [Read the metrics](docs/personal-evaluation.md) · [Run a session experiment](docs/context-offload.md) · [Contribute](CONTRIBUTING.md)
+**[Connect your coding assistant](docs/user-guide.md)** · [中文快速入门](docs/user-guide.zh-CN.md) · [Roadmap](docs/roadmap.md) · [Read the metrics](docs/personal-evaluation.md) · [Run a session experiment](docs/context-offload.md) · [Contribute](CONTRIBUTING.md)
 
 ## Where it fits
 
@@ -33,11 +33,11 @@ Developer → parent agent → task and initial files
               Parent integrates changes → local readback and metrics
 ```
 
-This is the **unified** workflow for local VS Code Copilot. It avoids waiting for a late candidate. Reviewing two proposals still takes time. Regular subagents with their own tools and direct parent edits can also supply background comparisons, reported separately. A task can continue even when no comparison is possible.
+The **unified** workflow uses Copilot hooks in local VS Code and an MCP worker in Codex CLI and Claude Code. It avoids waiting for a late candidate. Reviewing two proposals still takes time. Regular Copilot subagents with their own tools and direct parent edits can also supply background comparisons, reported separately. A task can continue even when no comparison is possible.
 
 | What you want to learn | Where to start |
 | --- | --- |
-| Can a candidate handle the same work? | `--unified` in VS Code Copilot or `--paired` in VS Code, Codex, Cursor and Claude Code |
+| Can a candidate handle the same work? | `--unified` in VS Code Copilot, Codex CLI or Claude Code. Cursor supports `--paired`. |
 | Did the parent choose a particular model more often when quality was equal? | [Review outcomes and model groups](docs/personal-evaluation.md) |
 | Does offloading work change end-to-end effort, quality or usage? | [Session experiments](docs/context-offload.md) in VS Code Copilot |
 

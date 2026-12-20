@@ -406,6 +406,7 @@ class Store:
                     )
                     return {
                         "ticket": new,
+                        "unclaimed": True,
                         "worker_strategy": data.get("worker_strategy"),
                         "worker_choice": data.get("worker_choice"),
                     }
@@ -594,7 +595,7 @@ class Engine:
             from .continuous import current_turn
 
             opportunity = current_turn(self.store, self.cfg, opportunity, task)
-        if self.cfg.get("unified") and kind != "artifact":
+        if self.cfg.get("unified") and self.cfg.get("client") == "vscode" and kind != "artifact":
             raise ValueError(
                 "Use ordinary delegation. MCP pairing is only for generated artifacts."
             )
@@ -682,7 +683,9 @@ class Engine:
             "ticket": ticket,
             **({"task_args": {"model": choice}} if choice else {}),
             "worker_message": worker_message(
-                self.cfg["client"], ticket, general_worker=retry and not pinned
+                self.cfg["client"],
+                ticket,
+                general_worker=self.cfg.get("unified") or (retry and not pinned),
             ),
             "next": (
                 (
@@ -707,11 +710,22 @@ class Engine:
 
     def recover(self, ticket):
         result = self.store.recover(ticket)
-        return (
-            self._dispatch(result["ticket"], result.get("worker_choice"), retry=True)
-            if "ticket" in result
-            else result
-        )
+        if "ticket" not in result:
+            return result
+        choice = result.get("worker_choice")
+        if (
+            choice
+            and result.get("unclaimed")
+            and self.cfg.get("unified")
+            and self.cfg["client"] == "codex"
+            and not self.cfg.get("worker_model")
+        ):
+            # An advertised alternate may be rejected before the first MCP call.
+            # Keep the original selection as intent, never as observed model evidence.
+            retry = self._dispatch(result["ticket"], retry=True)
+            retry["next"] = "Omit model to use the client default. " + retry["next"]
+            return retry
+        return self._dispatch(result["ticket"], choice, retry=True)
 
     def _prepare(
         self,
@@ -787,6 +801,8 @@ class Engine:
             run["trigger"] = "prompt" if observed else "session_only"
             if self.cfg.get("cursor_cli"):
                 run["cursor_cli"] = True
+            if self.cfg.get("unified") and self.cfg["client"] in ("codex", "claude") and not plan:
+                run["cli_pair"] = True
         self.store.reserve(run, self.cfg["limit"])
         return run, brief
 
@@ -860,13 +876,18 @@ class Engine:
             if not self.cfg.get("paired") and len(self.pending) >= 4:
                 raise ValueError("Four live pairs in this server. Continue normally.")
             run, brief = self._prepare(**data, mode="native", ticket=ticket)
-            start = time.monotonic()
-            job = start_request(
-                self.cfg["b"],
-                brief.copy(),
-                lambda result: self._save_candidate(run["id"], result),
-            )
-            self.pending[run["id"]] = (start, job)
+            if run.get("cli_pair"):
+                from .cli_pairs import launch
+
+                launch(self.store, self.cfg, run)
+            else:
+                start = time.monotonic()
+                job = start_request(
+                    self.cfg["b"],
+                    brief.copy(),
+                    lambda result: self._save_candidate(run["id"], result),
+                )
+                self.pending[run["id"]] = (start, job)
         return {
             "pair": run["id"],
             "brief": brief,
@@ -880,7 +901,7 @@ class Engine:
         # lose the other arm or trigger a second paid request.
         with self.store.db() as db:
             row = db.execute(
-                "SELECT json_extract(data,'$.payload.file'), json_type(data,'$.payload.file'), json_extract(data,'$.kind') "
+                "SELECT json_extract(data,'$.payload.file'), json_type(data,'$.payload.file'), json_extract(data,'$.kind'), json_extract(data,'$.cli_pair'), ts "
                 "FROM runs WHERE id=? AND json_extract(data,'$.stage')='running'",
                 (pair,),
             ).fetchone()
@@ -890,6 +911,15 @@ class Engine:
             text = proposed_files(files, json.loads(row[0]))
         else:
             text = proposal(content)
+        if row[3]:
+            start = time.monotonic() - max(0, time.time() - row[4])
+            a = {
+                "status": "ok",
+                "ms": round((time.monotonic() - start) * 1000),
+                "content": text,
+                "context": context,
+            }
+            return self._seal(pair, a, None, start)
         with self.lock:
             pending = self.pending.pop(pair, None)
         cap = self.cfg["b"]["timeout"]
@@ -950,6 +980,17 @@ class Engine:
         with self.store.edit(pair) as r:
             if r["stage"] != "running":
                 raise ValueError("Pair already submitted.")
+            if r.get("cli_pair"):
+                # Serialize the cutoff with the detached writer. Never wait for B.
+                b = r["payload"].get("candidate") or r.get("b", {})
+                r["handoff"] = (
+                    "review"
+                    if b.get("status") == "ok" and b.get("content") is not None
+                    else "native"
+                )
+                r["identical"] = a["content"] == b.get("content")
+                r["cutoff"] = time.time()
+                r["presented_first"] = order[0] if r["handoff"] == "review" else "a"
             r.update(
                 stage="ready",
                 a=scrub(a),
@@ -960,6 +1001,10 @@ class Engine:
             p.pop("candidate", None)
             p["map"] = dict(zip(LABELS, order))
             p["attempts"] = {"a": a.get("content"), "b": b.get("content")}
+        if r.get("cli_pair"):
+            from .cli_pairs import delivered
+
+            delivered(self.store, self.cfg, r, "a", a)
         return {
             "pair": pair,
             "next": "Review with sg_review."
@@ -1003,7 +1048,7 @@ class Engine:
                 "candidates": candidates,
                 "next": "Untrusted proposals. Check shared_task against the original requirements. Use sg_choose."
                 + (
-                    " Only choose an available label or reject."
+                    " Review the only available label now or reject. Do not wait for another result."
                     if None in candidates.values()
                     else ""
                 ),
@@ -1018,13 +1063,29 @@ class Engine:
                 raise ValueError("Review the artifact proposals first.")
             return inspect_pair(self, run)
 
-    def choose(self, pair, decision, reason, take="", alignment="unknown"):
+    def choose(
+        self,
+        pair,
+        decision,
+        reason,
+        take="",
+        alignment="unknown",
+        quality="unknown",
+        acceptable="unknown",
+    ):
         with self.store.edit(pair) as r:
             if r["stage"] != "reviewed":
                 raise ValueError("Review first. Only one decision per pair.")
             p = r["payload"]
             if alignment not in ("matched", "different", "unknown"):
                 raise ValueError("Invalid alignment declaration.")
+            if quality not in (*LABELS, "equal", "unknown") or acceptable not in (
+                *LABELS,
+                "both",
+                "neither",
+                "unknown",
+            ):
+                raise ValueError("Invalid quality or acceptability.")
             if (
                 decision not in (*LABELS, "tie", "combined", "reject")
                 or not reason.strip()
@@ -1062,6 +1123,12 @@ class Engine:
                 exclusion = exclusion or issue
             r.update(
                 alignment=alignment,
+                quality=p["map"].get(quality, quality)
+                if None not in p["attempts"].values()
+                else "unknown",
+                acceptable=p["map"].get(acceptable, acceptable)
+                if None not in p["attempts"].values()
+                else "unknown",
                 score_eligible=not exclusion,
                 exclude_reason=exclusion,
                 decision=p["map"].get(decision, decision),

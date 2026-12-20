@@ -1,6 +1,6 @@
 # User guide
 
-[Overview](../README.md) · [Metrics](personal-evaluation.md) · [Session experiments](context-offload.md)
+[Overview](../README.md) · [中文快速入门](user-guide.zh-CN.md) · [Metrics](personal-evaluation.md) · [Session experiments](context-offload.md)
 
 Use the offline demo to check your environment. Then try a small project with a coding assistant and a Chat Completions endpoint. Start with a scoped install and review the files it will manage.
 
@@ -138,12 +138,18 @@ Use the same endpoint and scope. Replace `vscode` with the client ID and replace
 | Client | ID and flags | Setup check |
 | --- | --- | --- |
 | VS Code Copilot | `vscode` · `--paired` | Review `.github` hooks and instructions, then check the project MCP server in `.vscode/mcp.json`. |
-| Codex | `codex` · `--paired` | Review `AGENTS.md` and project configuration, agent and hooks under `.codex/`. Trust the project and required tools. |
+| Codex CLI | `codex` · `--unified` | Review `AGENTS.md` and project configuration, agent and hooks under `.codex/`. Trust the project and required tools. Enable subagents. |
 | Cursor desktop | `cursor` · `--paired` | Review `.cursor/` rules and hooks. Enable the project MCP server and check for `sg_prepare`. |
 | Cursor CLI | `cursor` · `--paired --cursor-cli` | Review the MCP permissions added to `.cursor/cli.json`. Server approval is separate. Use a separate profile from desktop. |
-| Claude Code | `claude` · `--paired` | Review `.mcp.json` and the project settings, rules and agent under `.claude/`. Approve the project server if appropriate. |
+| Claude Code | `claude` · `--unified` | Review `.mcp.json` and the project settings, rules and agent under `.claude/`. Approve the project server if appropriate. |
 
-Start a new session after installation. These clients use an explicit MCP pairing workflow. Look for `latest` and `last_request` in status and `pairs.csv` in the report directory. For remote development, install where the agent runs and verify access to the candidate from that environment.
+Start a new session after installation. For remote development, install where the agent runs and verify access to the candidate from that environment.
+
+For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. On native submission the available proposals are fixed. If only one is available the parent can continue immediately. A late proposal can receive a separate background verdict. Generated artifacts retain the paired rendering and inspection workflow.
+
+Check `shadow.requests`, `shadow.handoff` and `latest` in status. Use `pairs.csv` for MCP decisions and `shadow.csv` for delivery and background outcomes. These views can describe the same task. Ordinary CLI agents without a ticket contribute to observed dispatch counts when the client reports them. Their outputs are not automatically paired. Direct edit comparisons require a visible edit target before the write and a stop hook. Arbitrary shell writes can be missed.
+
+Codex and Claude Code also accept `--paired` for the original workflow that waits for the candidate up to its timeout.
 
 For VS Code, `--paired --shadow` adds background observation of ordinary subagents to the MCP workflow. Choose `--unified` for automatic delivery based on candidate readiness.
 

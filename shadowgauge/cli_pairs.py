@@ -1,0 +1,153 @@
+"""Nonblocking MCP delivery. Only a pair ID crosses the process boundary."""
+
+import json
+import sqlite3
+import time
+from contextlib import suppress
+
+from . import handoff, shadow
+from .core import Store, digest, scrub, shared_brief
+from .integrations import load
+from .provider import timed_request
+
+
+def launch(store, cfg, row):
+    # A native subagent's MCP server may disappear before the HTTP request returns.
+    rid, p, turn = row["id"], row["payload"], row["opportunity"]
+    with store.db() as db:
+        owner = db.execute("SELECT session FROM pair_sessions WHERE turn=?", (turn,)).fetchone()
+    if not owner:
+        with store.edit(rid) as r:
+            r["b"] = r["payload"]["candidate"] = {"status": "stale"}
+        return
+    base = p["base"] if isinstance(p["base"], dict) else {p["file"]: p["base"]}
+    handoff.save(
+        store,
+        rid,
+        owner[0],
+        turn,
+        {
+            "source": "delegate",
+            "settled": True,
+            "backup": cfg["backup"],
+            "task": p["task"],
+            "base": base,
+            "seed": digest(base),
+            "file": p["file"],
+            "kind": row["kind"],
+            "read_only": row["kind"] == "answer",
+        },
+    )
+    try:
+        if shadow.spawn(store.folder, cfg, "pair-run", rid) is False:
+            raise OSError("Stale installation")
+    except OSError:
+        with store.edit(rid) as r:
+            r["b"] = r["payload"]["candidate"] = {"status": "launch_failed"}
+
+
+def _proposal(unit, value):
+    if unit["read_only"]:
+        return {"files": {}, "answer": value}
+    files = value if isinstance(value, dict) else {unit["file"]: value}
+    return {"files": files, "answer": ""}
+
+
+def delivered(store, cfg, row, arm, result):
+    """The second successful delivery schedules checks outside the MCP call."""
+    if result.get("status") != "ok":
+        return
+    rid = row["id"]
+    with suppress(ValueError, OSError, sqlite3.Error):
+        with store.db() as db:
+            found = db.execute("SELECT data FROM units WHERE id=?", (rid,)).fetchone()
+            if not found:
+                return
+            unit = json.loads(found[0])
+            if arm in unit:
+                return
+            unit[arm] = _proposal(unit, result["content"])
+            db.execute("UPDATE units SET data=? WHERE id=?", (json.dumps(unit), rid))
+        if "a" in unit and "b" in unit:
+            if arm == "b":
+                run(store.folder, rid, True)
+            else:
+                shadow.spawn(store.folder, cfg, "pair-run", rid, "--review")
+
+
+def run(folder, rid, review=False):
+    cfg = load(folder)
+    if not cfg.get("unified") or cfg["client"] not in ("codex", "claude"):
+        return
+    store = Store(folder)
+    unit = handoff.get(store, rid)
+
+    def active():
+        return (
+            not (folder / "paused").exists()
+            and load(folder)["backup"] == cfg["backup"]
+            and handoff.get(store, rid) is not None
+        )
+
+    if not unit or unit.get("backup") != cfg["backup"] or not active():
+        return
+    path, base = unit["file"], unit["base"]
+    brief = shared_brief(
+        path, unit["task"], base[path] if isinstance(path, str) else base, unit["kind"]
+    )
+    with store.edit(rid) as row:
+        if (
+            not row.get("cli_pair")
+            or digest(json.dumps(brief, ensure_ascii=False)) != row["brief_sha256"]
+        ):
+            return
+        flag = "check_started" if review else "started"
+        if row.get(flag):
+            return
+        row[flag] = time.time()
+    if review:
+        evidence = {"handoff": row["handoff"]}
+        handoff.evaluate(cfg, evidence, unit, active)
+        with store.edit(rid) as row:
+            row["evaluation"] = evidence
+        return
+    try:
+        result = timed_request(cfg["b"], brief)
+    except (OSError, ValueError, TypeError, OverflowError):
+        result = {"status": "internal_error"}
+    live = active()
+    with store.edit(rid) as row:
+        row["b"] = scrub(result)
+        row["candidate_finished"] = time.time()
+        if live and row["stage"] == "running":
+            row["payload"]["candidate"] = result
+    if live:
+        delivered(store, cfg, row, "b", result)
+
+
+def observation(r):
+    """Project a content-free MCP record onto the common handoff reporting fields."""
+    late = r.get("handoff") == "native"
+    aligned = r.get("alignment") == "matched" and r.get("a", {}).get("context") == "shared_only"
+    out = {k: v for k, v in r.items() if k not in ("payload", "evaluation", "judge_model")}
+    out.update(
+        source="delegate",
+        runtime="frozen",
+        read_only=r["kind"] == "answer",
+        parity=aligned,
+        comparable=aligned,
+        parent_model=r.get("judge_model"),
+        verified=r["stage"] == "verified" and not r.get("identical"),
+        parent_vote=None if late else r.get("selected") or r.get("decision"),
+        source_count=r.get("file_count"),
+    )
+    if r.get("handoff"):
+        out["ready"] = not late
+    if r.get("identical") and r["stage"] == "verified":
+        out["selected"] = "same"
+    if r.get("candidate_finished") and r.get("cutoff"):
+        out["lead_ms"] = round(1000 * (r["cutoff"] - r["candidate_finished"]))
+    out.update(r.get("evaluation", {}))
+    if not late and r.get("handoff") and not r.get("review_ts"):
+        out.pop("handoff")
+    return out

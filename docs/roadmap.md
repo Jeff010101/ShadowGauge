@@ -1,13 +1,35 @@
-# Project scope
+# Roadmap
 
-[ShadowGauge](../README.md) helps developers decide which work they can delegate to a model or routing service and what that decision costs. Keep the parent in charge of delivery. Preserve the distinction between evidence available during a task and conclusions drawn later.
+[ShadowGauge](../README.md) helps developers decide which work to delegate and what that decision costs. The parent stays in charge of delivery. Evidence available during a task stays separate from conclusions drawn later.
 
-| Milestone | Question | Evidence |
-| --- | --- | --- |
-| M1 · [Paired evaluation](personal-evaluation.md) | Can another service deliver acceptable work on the same task? | Comparable proposals, explicit quality assessments, actual adoption and failure rates. |
-| M2 · [Session experiments](context-offload.md) | How does substituting work affect an entire session? | Independent acceptance checks, elapsed time, usage and cost across Native and Hybrid sessions. |
-| M3 · Reusable evaluation | Can results be reproduced across projects and clients? | A planned common protocol, portable metrics and reproducible workloads. |
+## M1 · [Paired evaluation](personal-evaluation.md)
 
-M1 is the current priority. Verify that ordinary requests can produce several independent comparisons in parallel and on follow-ups. Track late and missing results. A late candidate must never hold up the parent. Keep related files together. Verify file adoption and inspect generated artifacts separately.
+The current priority is personal evaluation in VS Code Copilot, Codex CLI and Claude Code.
 
-For M2, include failed attempts and parent rework in the totals. Evidence from one developer's workload has a limited scope. A public benchmark would need explicit permission to share examples, independent checks and a clear account of client and tool differences.
+- Real client trials covering multiple units per request and recovery after interruption.
+- No-wait delivery, so a late or missing candidate never holds up the parent. Late and missing results are tracked.
+- Edits that reached disk recorded separately from quality ratings, since two proposals can be equally good when only one is used.
+- Related files kept together, with adoption verified and generated artifacts inspected separately.
+
+Confirm that ordinary requests yield several independent comparisons in parallel and on follow-ups.
+
+Move on when each client can demonstrate recovery, timely delivery, accurate readback and separate quality and reliability metrics. Document gaps where the host cannot provide evidence.
+
+## M2 · [Session experiments](context-offload.md)
+
+Compare Native and Hybrid sessions once M1 is reliable.
+
+- Whole-session comparisons with independent acceptance checks, elapsed time, usage and cost.
+- Totals that include failed attempts and parent rework.
+
+Confirm acceptance checks are independent of the worker being measured.
+
+Report changes in parent and total usage separately. Check repeated runs before estimating savings, and limit conclusions to the measured workload.
+
+## M3 · Reusable evaluation
+
+Build a common protocol, portable metrics and reproducible workloads.
+
+Public examples need explicit permission to share, independent checks and a clear account of client and tool differences.
+
+Verify reproducibility on a second project before considering a shared benchmark.
