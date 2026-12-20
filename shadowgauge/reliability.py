@@ -19,7 +19,7 @@ def diagnose(message, http=None, *, host=False):
         ):
             out["retry_wait_ms"] = round(float(m[1]) * (1 if m[2] == "ms" else 1000))
     if type(http) is not int or not 100 <= http <= 599:
-        m = re.search(r"(?:last error:|http(?:/\d\.\d)?)\s*([45]\d\d)\b", text)
+        m = re.search(r"(?:last error:|execution failed:|http(?:/\d\.\d)?)\s*([45]\d\d)\b", text)
         http = int(m[1]) if m else None
     if m := re.search(r"request failed:\s*([45]\d\d)\b", text):
         inner = int(m[1])
@@ -45,7 +45,11 @@ def diagnose(message, http=None, *, host=False):
     ):
         reason = "unsupported_parameter"
     else:
-        if http == 429:
+        if http in (None, 400, 404, 422) and re.search(
+            r"\b(?:unsupported_model|model_not_supported|requested model is not supported)\b", text
+        ):
+            reason = "unsupported_model"
+        elif http == 429:
             reason = "rate_limit"
         elif http in (401, 403):
             reason = "authentication"
@@ -228,7 +232,12 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         reason = None
     elif status in ("cancelled", "skipped", "expired", "stale", "interrupted"):
         group = "interrupted"
-    elif reason in ("deprecated_parameter", "unknown_parameter", "unsupported_parameter"):
+    elif reason in (
+        "deprecated_parameter",
+        "unknown_parameter",
+        "unsupported_parameter",
+        "unsupported_model",
+    ):
         group = "compatibility"
     elif status in (
         "invalid",

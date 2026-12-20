@@ -40,7 +40,8 @@ def _service():
 
 class CliPairsTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.dict(os.environ, {KEY_ENV: "fixture"}))
+        # Restoring the process environment drops empty Git config values on Windows.
+        self.enterContext(mock.patch.object(os, "environ", {**os.environ, KEY_ENV: "fixture"}))
         self.tmp = tempfile.TemporaryDirectory()
         tmp = Path(self.tmp.name)
         self.root = tmp / "repo"

@@ -49,6 +49,15 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(diagnose(None), {"reason": "unknown"})
         self.assertNotIn("retries", diagnose(ERROR))
 
+    def test_unsupported_model_is_distinct_from_parameter_rejection(self):
+        self.assertEqual(diagnose("model_not_supported"), {"reason": "unsupported_model"})
+        self.assertEqual(diagnose("unsupported_model", 429)["reason"], "rate_limit")
+        self.assertEqual(
+            diagnose("top_p is not supported for this model", 400),
+            {"reason": "unsupported_parameter", "parameter": "top_p", "http": 400},
+        )
+        self.assertEqual(diagnose("unsupported_model_option", 400)["reason"], "invalid_request")
+
     def test_provider_discards_body_and_preserves_http_on_broken_read(self):
         service = {"model": "route", "url": "https://example.org/chat/completions", "timeout": 12}
         with (
@@ -187,6 +196,20 @@ class HostEvidence(unittest.TestCase):
                 json.dumps({"timestamp": stamp, "type": kind, "data": data, "agentId": child}),
                 file=f,
             )
+
+    def test_model_rejection_keeps_host_actor_without_provider_attribution(self):
+        message = (
+            "Execution failed: 400 The requested model is not supported. (Request ID: PRIVATE)"
+        )
+        self.add(4, "session.error", message=message)
+        host = collect_host(self.store, self.root, 0)
+        rows = executions([], [], host)
+        (row,) = [r for r in rows if r["reason"] == "unsupported_model"]
+        self.assertEqual(
+            (row["actor"], row["group"], row["http"]), ("host_parent", "compatibility", 400)
+        )
+        self.assertIsNone(row["parameter"])
+        self.assertNotIn("PRIVATE", json.dumps(host))
 
     def test_import_once_even_when_paired_and_logs_rotate(self):
         self.assertEqual(collect_host(self.store, self.home, 0), {})
