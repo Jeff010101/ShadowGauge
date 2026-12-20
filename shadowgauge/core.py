@@ -125,6 +125,37 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def file_matches(base, current, a=None, b=None):
+    """Count exact matches on offered changes only. Inputs are normalized text or digests."""
+    a, b = a or {}, b or {}
+    counts = dict.fromkeys(("a", "b", "same", "unchanged", "other"), 0)
+    for path in a.keys() | b.keys():
+        original = base.get(path)
+        x, y = a.get(path, original), b.get(path, original)
+        if x == y == original:
+            continue
+        if path not in current:
+            return None  # No evidence for the full set of targets.
+        value = current[path]
+        if value == original:
+            key = "unchanged"
+        elif value == x == y:
+            key = "same"
+        elif value == x:
+            key = "a"
+        elif value == y:
+            key = "b"
+        else:
+            key = "other"
+        counts[key] += 1
+    return counts if any(counts.values()) else None
+
+
+def _file_hashes(path, values):
+    files = values if isinstance(values, dict) else {path: values}
+    return {k: digest(v) for k, v in files.items()}
+
+
 def service_label(cfg, arm):
     """Differentiate two hosts offering the same model without exporting endpoints."""
     if arm not in cfg:
@@ -1183,13 +1214,17 @@ class Engine:
                 r["payload"] = {
                     "file": p["file"],
                     "expected": digest(text),
-                    **(
-                        {"files_expected": {k: digest(v) for k, v in text.items()}}
-                        if isinstance(text, dict)
-                        else {}
-                    ),
                     "base_hash": p["base_hash"],
                 }
+                if r.get("cli_pair"):
+                    # Only sealed proposals were visible. A late response cannot earn a file match.
+                    evidence = {"base": _file_hashes(p["file"], p["base"])}
+                    for arm, proposal_text in p["attempts"].items():
+                        if proposal_text is not None:
+                            evidence[arm] = _file_hashes(p["file"], proposal_text)
+                    r["payload"]["offered"] = evidence
+                elif isinstance(text, dict):
+                    r["payload"]["files_expected"] = _file_hashes(p["file"], text)
                 result.update(
                     {"files": files_wire(text)} if isinstance(text, dict) else {"content": text}
                 )
@@ -1213,14 +1248,21 @@ class Engine:
             p = r["payload"]
             actual = snapshot(self.cfg, p["file"], verification=True)
             current = digest(actual)
+            expected = p.get("files_expected", {})
+            if "offered" in p:
+                if isinstance(actual, dict):
+                    expected = p["offered"][r["selected"]]
+                r["file_matches"] = file_matches(
+                    current=_file_hashes(p["file"], actual), **p["offered"]
+                )
             if current != p["expected"]:
                 r["readback"] = "text_mismatch"
                 # Return paths to the reviewing host only. The temporary
                 # per-file hashes are discarded with the selection payload.
                 changed_paths = [
                     path
-                    for path, expected in p.get("files_expected", {}).items()
-                    if digest(actual.get(path)) != expected
+                    for path, target_hash in expected.items()
+                    if digest(actual.get(path)) != target_hash
                 ]
                 return {
                     **({"differing_paths": changed_paths} if changed_paths else {}),

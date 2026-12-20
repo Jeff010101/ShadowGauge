@@ -451,6 +451,13 @@ def _evidence(h):
         if d
         else "<p>No explicit quality ratings yet.</p>"
     )
+    if files := h.get("file_matches"):
+        body += (
+            "<p>Files in matched live reviews with readback: "
+            f"{files['a']} native only, {files['b']} API only, {files['same']} identical proposals, "
+            f"{files['unchanged']} unchanged, {files['other']} other edits. "
+            "Partial matches never count as an adopted task.</p>"
+        )
     if conflicts := h.get("test_conflicts"):
         body += (
             f"<p>Rated acceptable despite a failed check: Native {conflicts.get('a', 0)}, "
@@ -512,6 +519,7 @@ def _evidence(h):
 
 def shadow_section(summary, rows, folder):
     from .shadow_review import (
+        FILE_MATCH_KEYS,
         audit_group,
         parent_group,
         parent_overlap,
@@ -664,6 +672,7 @@ def shadow_section(summary, rows, folder):
     ]
     for role in ("Judge", "Audit"):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
+    extra.extend("Files " + k for k in FILE_MATCH_KEYS)
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -706,6 +715,8 @@ def shadow_section(summary, rows, folder):
         for role in ("judge", "audit"):
             usage = review_usage([row], role)
             exported[-1].extend([v(usage["tokens"]), usage["with_usage"], usage["calls"]])
+        matches = row.get("file_matches") or {}
+        exported[-1].extend(v(matches.get(k)) for k in FILE_MATCH_KEYS)
     _csv(folder / "shadow.csv", head + extra, exported)
     primary = summary["primary_verdicts"]
     checked = summary["cross_tests"]

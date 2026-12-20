@@ -279,6 +279,48 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual((row["parent_vote"], row["quality"], row["selected"]), ("b", "equal", "b"))
         self.assertTrue(row["verified"])
 
+    def test_partial_changes_are_evidence_without_whole_unit_credit(self):
+        from shadowgauge.shadow import _claim, _save, records
+        from shadowgauge.shadow_review import handoffs
+
+        row = {
+            "id": self.rid,
+            "ts": time.time(),
+            "stage": "captured",
+            "source": "delegate",
+            "parity": True,
+        }
+        _claim(self.store, row, 0)
+        unit = {
+            "base": {
+                "f": "old",
+                "g": None,
+                "h": "orig",
+                "i": "0",
+                "j": "unchanged",
+                "doc": "context",
+            },
+            "order": ["b", "a"],
+            "a": {"files": {"f": "A", "g": "X", "h": "both\n", "i": "1", "j": "new"}},
+            "b": {"files": {"f": "Y", "g": "B", "h": "both\n", "i": "2", "doc": "context"}},
+        }
+        current = dict(unit["base"], f="A", g="B", h="both\r\n", i="manual")
+        self.assertEqual(handoff.record_readback(self.store, self.rid, unit, current), "unmatched")
+        _save(self.store, dict(row, handoff="review"))
+        saved = records(self.store, 0)[0]
+        self.assertFalse(saved["verified"])
+        counts = {"a": 1, "b": 1, "same": 1, "unchanged": 1, "other": 1}
+        self.assertEqual(saved["file_matches"], counts)
+        self.assertEqual(handoffs([saved])["file_matches"], counts)
+        self.assertEqual(handoffs([saved])["adopted"], {"a": 0, "b": 0})
+        unit["order"] = ["a"]
+        handoff.record_readback(self.store, self.rid, unit, current)
+        saved = records(self.store, 0)[0]
+        self.assertEqual(
+            saved["file_matches"], {"a": 2, "b": 0, "same": 0, "unchanged": 1, "other": 2}
+        )
+        self.assertIsNone(handoffs([dict(saved, handoff="native")])["file_matches"])
+
     def test_ratings_follow_blind_order_and_do_not_decide_adoption(self):
         from shadowgauge.shadow import _claim, records
         from shadowgauge.shadow_review import handoffs
@@ -355,6 +397,8 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(row["Model group"], "different")
         self.assertEqual(row["B reported models"], "m2, m3")
         self.assertEqual(row["B calls"], "2")
+        self.assertEqual(row["Files unchanged"], "1")
+        self.assertEqual(row["Files b"], "0")
         self.assertEqual(row["Quality"], "equal")
         self.assertEqual(row["Verified"], "False")
         self.assertNotIn("Private", str(row))

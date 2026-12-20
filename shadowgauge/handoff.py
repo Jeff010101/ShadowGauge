@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .checkouts import Checkouts, OutsideCheckout, location
 from .continuous import _reason, delegation_reason
-from .core import TTL, Store, all_project_text, digest, snapshot
+from .core import TTL, Store, all_project_text, digest, file_matches, snapshot
 from .shadow import _eligible, _session, launch
 from .shadow_agent import CONTRACT, action_reason, brief, decode_action, safe, step
 
@@ -468,12 +468,14 @@ def record_readback(store, rid, unit, current):
     # Only count a complete offered arm at this checkpoint. A fallback is never a vote.
     a, b = [(unit.get(k) or {}).get("files", {}) for k in ("a", "b")]
     selected = match(unit["base"], a, b, current, unit["order"])
+    offered = {arm: _norm(unit[arm]["files"]) for arm in unit["order"]}
+    counts = file_matches(_norm(unit["base"]), _norm(current), **offered)
     with store.db() as db:
         updated = db.execute(
             """UPDATE shadows SET data=json_set(data,'$.selected',?,
-            '$.verified',json(?),'$.readback_ts',?) WHERE id=?
+            '$.verified',json(?),'$.readback_ts',?,'$.file_matches',json(?)) WHERE id=?
             AND COALESCE(json_extract(data,'$.verified'),0)=0""",
-            (selected, json.dumps(selected in ("a", "b")), time.time(), rid),
+            (selected, json.dumps(selected in ("a", "b")), time.time(), json.dumps(counts), rid),
         )
         if updated.rowcount and selected in ("a", "b"):
             from .followup import register

@@ -32,6 +32,10 @@ The parent assesses each proposal against the request before choosing. ShadowGau
 | `Parent choice` | What the parent said it used. Values include `a`, `b`, `mix`, `tie` and `reject`. |
 | `Readback` | Whether the complete set of files matched A or B at the checkpoint. `same` means both match, `unchanged` means no change and `unmatched` means neither proposal matches. |
 
+For structured text edits, the `Files a`, `Files b`, `Files same`, `Files unchanged` and `Files other` columns count files that match only A, only B, both, the original, or none of them. The counts cover just the changes proposed by workers visible to the parent. An unused input file contributes nothing. Missing evidence stays blank or appears as a dash. A new readback replaces the previous counts for the same pending task.
+
+Use these counts to inspect mixed edits and later adjustments. An exact file match alone cannot show who authored it. Only an exact match across the whole unit can establish verified adoption. The summary pools files from live reviews with matched environments. Single deliveries remain separate in the export.
+
 For example, `both / equal / a / a` means both solutions were acceptable, the parent saw no material quality difference, chose Native and applied it. B was usable. A was adopted. Neither earned a quality win.
 
 The parent sends a short Markdown reference in its answer. It may be visible in raw chat history. Missing or ambiguous assessments stay unknown. Older choice-only records do not acquire ratings. Read-only answers have no file adoption. Edits require one unique, complete match across the original scope after normalizing line endings. A match says nothing about later revisions or user satisfaction.

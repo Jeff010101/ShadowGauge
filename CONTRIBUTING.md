@@ -31,5 +31,5 @@ python -m ruff format --check --line-length 100 shadowgauge tests sg.py build.py
 
 - Keep native and candidate inputs comparable. Preserve the parent's ability to continue when a candidate fails or arrives late.
 - Cover the behavior and a failure path with synthetic tests. Check that missing judgments remain unknown and that a choice alone cannot verify a file edit.
-- Use a disposable project for live checks. Keep tokens, local project paths, chat logs, profiles, reports and built archives out of commits.
+- Use authorized ongoing work for live checks when possible. Use disposable projects for isolated tests and failure injection. Keep tokens, local project paths, chat logs, profiles, reports and built archives out of commits.
 - Update the [user guide](docs/user-guide.md) and [metrics reference](docs/personal-evaluation.md) when behavior or exported fields change. See [project scope](docs/roadmap.md) for the evaluation goals.

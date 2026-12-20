@@ -367,6 +367,40 @@ class CliPairsTest(unittest.TestCase):
         row.update(kind="fix", stage="unchanged", readback="match")
         self.assertEqual(cli_pairs.observation(row)["selected"], "unchanged")
 
+    def test_multi_file_readback_counts_only_changes_and_replaces_pending_evidence(self):
+        names = ["app.py", "cfg.py", "lib.py", "context.py"]
+        for name in names[1:]:
+            (self.root / name).write_text(BASE)
+        native = dict(zip(names, [NATIVE, "n=1", "same=1", BASE]))
+        candidate = dict(zip(names, [CANDIDATE["content"], "n=2", "same=1", BASE]))
+        self.timed.side_effect = [dict(CANDIDATE, content=candidate)]
+        ticket = self.engine.prepare(
+            paths=names, task="Change f and configuration.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        cli_pairs.run(self.folder, rid)
+        self.worker.worker(
+            rid, files=[{"path": k, "content": v} for k, v in native.items()], context="shared_only"
+        )
+        self.engine.review(rid)
+        self.engine.choose(rid, self._label(rid, "b"), "candidate", alignment="matched")
+        for name, text in candidate.items():
+            (self.root / name).write_text("n=7" if name == "cfg.py" else text)
+        self.assertFalse(self.engine.confirm(rid)["verified"])
+        obs = cli_pairs.observation(self._row(rid))
+        self.assertEqual(
+            obs["file_matches"], {"a": 0, "b": 1, "same": 1, "other": 1, "unchanged": 0}
+        )
+        self.assertFalse(obs["verified"])
+        (self.root / "cfg.py").write_text(candidate["cfg.py"])
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+        obs = cli_pairs.observation(self._row(rid))
+        self.assertEqual(
+            obs["file_matches"], {"a": 0, "b": 2, "same": 1, "other": 0, "unchanged": 0}
+        )
+        self.assertTrue(obs["verified"])
+        self.assertNotIn("payload", self._row(rid))
+
     def test_candidate_choice_verifies_adoption(self):
         rid, _ = self._begin()
         cli_pairs.run(self.folder, rid)
