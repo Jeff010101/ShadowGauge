@@ -91,7 +91,10 @@ Use `status` for totals by role and `reliability.csv` for individual executions.
 | `route`, `model` | Requested route and reported model when available. A client can report a router alias without revealing its backend. |
 | `group`, `reason`, `parameter` | Failure class, specific reason and recognized parameter. Compatibility failures are a subset of failures. Interruptions are separate. |
 | `outer_http`, `http` | Wrapper status and underlying status when both are visible. |
-| `calls`, `retries`, `redispatches` | Worker steps, repeated requests and native task relaunches are distinct. A successful judge retry keeps the first formatting error in `retry_reason`. |
+| `pair_id` | Short local ID for joining both workers to a comparison. It is blank for unlinked errors. |
+| `calls`, `retries`, `redispatches` | Worker steps, repeated requests and native task relaunches are distinct. A replacement counts when it claims its ticket. A successful judge retry keeps the first formatting error in `retry_reason`. |
+| `before_recovery_ms`, `resume_ms` | Time from ticket assignment to recovery request, then from request to replacement claim. The second value stays blank for an unclaimed ticket. These intervals can overlap worker time. Do not add them to elapsed time. |
+| `invalid_submissions`, `replacements` | Native proposals rejected during CLI validation and the count of exact replacements in a delivered proposal. Neither measures API retries. Blank values mean no recorded event. |
 | `ms`, `retry_wait_ms`, `retry_ms` | Execution duration, reported retry delay and measured duration of repeated calls. These can overlap. Parallel sums cannot establish the user's added wait. |
 
 For a failed direct call, `request_id` and `request_time` identify the response and local send time if a recognized trace header was present. When a judge retries, `retry_of_id` and `retry_of_time` refer to the first failed call, even if the retry succeeded. A trace ID helps the provider locate a request. It does not establish fault. Keep these IDs private when sharing reports.
@@ -110,6 +113,8 @@ Review token totals include each call that reported both input and output, inclu
 | `invalid` | The response could not be parsed. Inspect `A Format error` or `B Format error` for `non_json`, `invalid_json` or `wrong_type` when available. |
 | `invalid_action` | The proposed action failed validation, for example a write outside the snapshot. |
 | `native_failed` | The client reported a failed native subagent. A started comparison counts toward coverage. It cannot count as a completed pair, a cancellation or a win for either side. |
+| `delegate_launch_failed` in hook skips | The observer could not start. The native task keeps its original prompt and later direct edits remain eligible. |
+| `source_unavailable` | The hook could not recheck the inputs. The parent gets the unverified native response with a warning. No winner is recorded. |
 | `read_only_text` in a recovered format column | An explicitly read-only task returned ordinary prose. Only advice was recovered. |
 | `http_…` or a timeout | Check the endpoint, credentials, availability and time budget. |
 
@@ -131,7 +136,7 @@ On later eligible turns in the same chat, structured editor events or a new veri
 
 Model and token fields depend on the host. A model name reported by a client may describe a configured route. A missing identity or bill remains unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.
 
-CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent.
+CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent. A withdrawn request is excluded from model matching. An expired pair with no native result counts as interrupted and has no inferred native duration.
 
 ## Missed work
 

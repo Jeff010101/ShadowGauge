@@ -271,6 +271,11 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "retry_ms": arm.get("retry_ms"),
         "retry_reason": arm.get("retry_reason"),
         "redispatches": 0,
+        "pair_id": None,
+        "before_recovery_ms": None,
+        "resume_ms": None,
+        "invalid_submissions": None,
+        "replacements": arm.get("replacements"),
         "request_id": arm.get("request_id"),
         "request_time": arm.get("request_time"),
         "retry_of_id": arm.get("retry_of_id"),
@@ -286,7 +291,10 @@ def executions(runs, background, host=None):
     for r in [*(r for r in runs if not r.get("cli_pair") or r["id"] not in projected), *background]:
         if r.get("fixture") or r.get("source") == "replay":
             continue
+        first = len(rows)
         a, b = r.get("a") or {}, r.get("b") or {}
+        if r.get("cli_pair") and r.get("stage") == "expired" and not a.get("status"):
+            a = {"status": "expired"}
         if a.get("status") and r.get("source") != "parent":
             api = r.get("mode") == "api"
             extra = host.pop(r.get("id"), {})
@@ -294,10 +302,16 @@ def executions(runs, background, host=None):
                 r["ts"],
                 "baseline" if api else "native",
                 {**extra, **a},
-                r.get("worker_choice") or r.get("baseline"),
+                None if r.get("choice_withdrawn") else r.get("worker_choice") or r.get("baseline"),
                 direct=api,
             )
             entry["redispatches"] = int(bool(r.get("retried")))
+            entry["invalid_submissions"] = r.get("invalid_submissions")
+            if issued := r.get("recovery_ts"):
+                start = r.get("assignment_ts") or r["ts"]
+                entry["before_recovery_ms"] = round(1000 * max(0, issued - start))
+                if resumed := r.get("resumed_ts"):
+                    entry["resume_ms"] = round(1000 * max(0, resumed - issued))
             rows.append(entry)
         if b.get("status"):
             rows.append(_execution(r["ts"], "candidate", b, r.get("service"), direct=True))
@@ -310,6 +324,9 @@ def executions(runs, background, host=None):
                 if arm.get("calls"):
                     entry["retries"] = arm["calls"] - 1
                 rows.append(entry)
+        if re.fullmatch("[0-9a-f]{12,64}", str(r.get("id"))):
+            for entry in rows[first:]:
+                entry["pair_id"] = str(r["id"])[:12]
     for item in host.values():
         rows.append(_execution(item["ts"], item["actor"], item))
     return sorted(rows, key=lambda r: r["ts"], reverse=True)

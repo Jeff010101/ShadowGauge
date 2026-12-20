@@ -635,6 +635,7 @@ def manage_paired(folder, cfg, action):
                     "worker_policy",
                     "worker_options",
                     "worker_choice",
+                    "choice_withdrawn",
                     "judge_model",
                     "same_model",
                     "artifacts_verified",

@@ -175,7 +175,9 @@ def _worker_results(group):
     observed = [(model_key(w.get("dispatch_model")), model_key(w.get("model"))) for w in workers]
     known = [parent != child for parent, child in observed if parent and child]
     chosen = [
-        (model_key(r.get("worker_choice")), model_key(r.get("a", {}).get("model"))) for r in group
+        (model_key(r.get("worker_choice")), model_key(r.get("a", {}).get("model")))
+        for r in group
+        if not r.get("choice_withdrawn")
     ]
     compared = [wanted == actual for wanted, actual in chosen if wanted and actual]
     return {

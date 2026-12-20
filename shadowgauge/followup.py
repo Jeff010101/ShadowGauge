@@ -12,6 +12,8 @@ from .tool_info import arguments, exit_code, validation
 
 
 def skip_reason(error):
+    if isinstance(error, ChildProcessError):
+        return "launch_failed"
     if isinstance(error, OutsideCheckout):
         return "outside_checkout"
     if isinstance(error, IgnoredFile):

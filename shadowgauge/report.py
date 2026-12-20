@@ -890,6 +890,11 @@ def reliability_section(rows, folder):
         "request_time",
         "retry_of_id",
         "retry_of_time",
+        "pair_id",
+        "before_recovery_ms",
+        "resume_ms",
+        "invalid_submissions",
+        "replacements",
     )
     _csv(
         folder / "reliability.csv",
@@ -912,6 +917,7 @@ def reliability_section(rows, folder):
             "Failed",
             "Compatibility",
             "Interrupted",
+            "Worker relaunches",
             "Known retries",
             "Wait (ms)",
             "Retry calls (ms)",
@@ -927,6 +933,7 @@ def reliability_section(rows, folder):
                         "failures",
                         "compatibility",
                         "interrupted",
+                        "redispatches",
                         "retries",
                         "retry_wait_ms",
                         "retry_ms",
@@ -941,7 +948,8 @@ def reliability_section(rows, folder):
         [
             stamp(r["ts"]),
             r["actor"],
-            r["route"] or r["model"] or "—",
+            r["route"] or "—",
+            r["model"] or "—",
             r["reason"] or r["retry_reason"],
             show(r["parameter"]),
             show(r["outer_http"]),
@@ -957,7 +965,8 @@ def reliability_section(rows, folder):
             [
                 "Local time",
                 "Role",
-                "Route or model",
+                "Requested route",
+                "Reported model",
                 "Reason",
                 "Parameter",
                 "Outer HTTP",

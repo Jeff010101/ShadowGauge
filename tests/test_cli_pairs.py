@@ -171,9 +171,24 @@ class CliPairsTest(unittest.TestCase):
         rid = self.worker.worker(retry["ticket"])["pair"]
         row = self._row(rid)
         self.assertEqual(row["worker_choice"], "alt")
+        self.assertTrue(row["choice_withdrawn"])
         self.assertEqual(row["worker_strategy"], "encouraged")
         self.assertNotIn("model", row.get("a", {}))
         self.assertEqual(len(self._spawned(rid)), 1)
+        self._submit(rid)
+        from shadowgauge.metrics import _worker_results
+
+        row = self._row(rid)
+        row["a"]["model"] = "host-m"
+        stats = _worker_results([row])
+        self.assertEqual(stats["parent_choices"], {"alt": 1})
+        self.assertEqual(stats["choices_observed"], 0)
+        [entry] = reliability.executions([row], [])
+        self.assertIsNone(entry["route"])
+        self.assertEqual(entry["model"], "host-m")
+        self.assertEqual(entry["redispatches"], 1)
+        self.assertGreaterEqual(entry["before_recovery_ms"], 0)
+        self.assertGreaterEqual(entry["resume_ms"], 0)
 
     def test_signature_accuracy_of_captured_brief(self):
         rid, brief = self._begin()
@@ -234,6 +249,12 @@ class CliPairsTest(unittest.TestCase):
             self.assertTrue(call(**data)["isError"])
         self.assertFalse(call(edits=[edit]).get("isError"))
         self.assertEqual(self._row(rid)["a"]["replacements"], 1)
+        rows = reliability.executions([], [cli_pairs.observation(self._row(rid))])
+        self.assertEqual({r["pair_id"] for r in rows}, {rid[:12]})
+        native = next(r for r in rows if r["actor"] == "native")
+        self.assertEqual(native["invalid_submissions"], 5)
+        self.assertEqual(native["replacements"], 1)
+        self.assertIsNone(native["retries"])
         self.assertEqual((self.root / "app.py").read_text(), BASE)
         review = self.engine.review(rid)
         self.assertNotIn("replacements", json.dumps(review))
@@ -437,6 +458,37 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(self._row(rid)["handoff"], "review")
         self.assertEqual(self.engine.recover(out["ticket"])["pair"], rid)
         self.timed.assert_called_once()
+        native = next(
+            r for r in reliability.executions([self._row(rid)], []) if r["actor"] == "native"
+        )
+        self.assertEqual(native["redispatches"], 1)
+        self.assertGreaterEqual(native["resume_ms"], 0)
+
+    def test_unclaimed_resume_is_not_a_second_worker(self):
+        ticket, rid = self._open("app.py")
+        retry = self.engine.recover(ticket)["ticket"]
+        self.assertNotIn("ticket", self.engine.recover(retry))
+        self._submit(rid)
+        with self.assertRaises(ValueError):
+            self.worker.worker(retry)
+        [entry] = reliability.executions([self._row(rid)], [])
+        self.assertEqual(entry["redispatches"], 0)
+        self.assertGreaterEqual(entry["before_recovery_ms"], 0)
+        self.assertIsNone(entry["resume_ms"])
+
+    def test_missing_worker_at_expiry_preserves_redispatch_without_fake_usage(self):
+        ticket, rid = self._open("app.py")
+        self.worker.worker(self.engine.recover(ticket)["ticket"])
+        with self.engine.store.db() as db:
+            db.execute("UPDATE runs SET ts=0 WHERE id=?", (rid,))
+        Engine(self.cfg, self.folder)
+        row = self._row(rid)
+        self.assertNotIn("payload", row)
+        [entry] = reliability.executions([row], [cli_pairs.observation(row)])
+        self.assertEqual(entry["group"], "interrupted")
+        self.assertEqual(entry["redispatches"], 1)
+        self.assertIsNone(entry["ms"])
+        self.assertIsNone(entry["calls"])
 
     def test_readback_requires_an_edit_checkpoint(self):
         row = {

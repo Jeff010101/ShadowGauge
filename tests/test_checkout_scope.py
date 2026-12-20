@@ -97,6 +97,50 @@ class CheckoutTests(unittest.TestCase):
         )
         self.assertNotIn(str(self.link), json.dumps(units))
 
+    def test_observer_launch_failure_leaves_native_and_later_edits_alone(self):
+        from shadowgauge.continuous import _capture_event
+        from shadowgauge.followup import skip_counts
+
+        self.cfg["shadow"] = True
+        args = {"agent_type": "sg-developer", "prompt": 'Update the function.\nSG_FILES ["a.py"]'}
+        self.spawn.side_effect = [False, OSError("could not start")]
+        for _ in range(2):
+            with patch.object(handoff, "_call", return_value=("call", "parent")):
+                reply = _capture_event(
+                    self.folder, self.cfg, self.session, "delegate", handoff.enroll, args
+                )
+            self.assertEqual(reply, {})
+            self.assertFalse(handoff._units(self.store, self.session, "tag"))
+        self.assertEqual(skip_counts(self.store, 0), {"delegate_launch_failed": 2})
+        self.spawn.side_effect = None
+        self.edit(self.main)
+        self.main.write_text("native", encoding="utf8")
+        self.checkpoint()
+        parent = handoff.get(self.store, digest("tag\0parent"))
+        self.assertEqual(parent["a"]["files"], {"a.py": "native"})
+
+    def test_temporarily_unreadable_checkout_preserves_unverified_native_only(self):
+        from shadowgauge.shadow import _evaluate
+
+        self.enroll([self.other])
+        rid = digest(self.session + "\0call")
+        row = {"id": rid}
+        with patch.object(Checkouts, "verify", side_effect=OSError()):
+            _evaluate(self.store, self.cfg, row, "", [], "call", "worker", lambda: True)
+        self.assertEqual(row["stage"], "skipped")
+        self.assertEqual(handoff.get(self.store, rid)["child"], "worker")
+        handoff.publish(
+            self.store, rid, {"status": "ok", "content": {"files": {"a.py": "candidate"}}}
+        )
+        event = {"sessionId": self.sid, "agentId": "worker", "response": "native answer"}
+        with patch.object(handoff, "_readback", side_effect=OSError()):
+            result = handoff.deliver(self.folder, self.cfg, event)["modifiedResponse"]
+        self.assertIn("native answer", result)
+        self.assertNotIn("candidate", result)
+        self.assertIn("unverified", result)
+        handoff.finish(self.store, self.cfg, row, None, lambda: True)
+        self.assertEqual((row["stage"], row["reason"]), ("unscored", "source_unavailable"))
+
     def mixed_dispatch(self, paths):
         self.cfg.update(client="vscode", shadow=True, all_tasks=True)
         args = {

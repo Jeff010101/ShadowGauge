@@ -289,7 +289,16 @@ def enroll(folder, cfg, session, args, sid=None):
         return {}
     wrapped = CONTRACT + "\n" + json.dumps(brief(task, base, {}), ensure_ascii=False)
     if cfg.get("shadow"):
-        launch(folder, cfg, session, args, unit_id=rid)
+        try:
+            started = launch(folder, cfg, session, args, unit_id=rid)
+        except OSError:
+            started = False
+        if not started:
+            # No observer can collect this task. Keep the original native prompt
+            # and let subsequent direct edits capture the same paths.
+            with store.db() as db:
+                db.execute("DELETE FROM units WHERE id=?", (rid,))
+            raise ChildProcessError("Observer did not start.")
     return {"modifiedArgs": {**args, "prompt": wrapped}}
 
 
@@ -347,9 +356,11 @@ def deliver(folder, cfg, event):
                 "modifiedResponse": "Inputs changed. Recheck current sources before proceeding. Do not apply stale proposals."
             }
     except (OSError, ValueError):
-        put(store, rid, handoff="stale")
+        put(store, rid, handoff="stale", stale_reason="source_unavailable")
+        native = event.get("response")
         return {
-            "modifiedResponse": "Cannot verify current sources. Recheck locally before proceeding."
+            "modifiedResponse": "Cannot verify current sources. Check locally before using this unverified native result.\n"
+            + (native if isinstance(native, str) else "")
         }
     state = unit.get("state", {})
     format_reason = None
@@ -438,7 +449,10 @@ def finish(store, cfg, row, trace, active):
     unit = get(store, row["id"])
     if not unit or not unit.get("handoff") or unit["handoff"] == "stale":
         row.update(
-            stage="unscored", reason="no_delivery" if not unit or "handoff" not in unit else "stale"
+            stage="unscored",
+            reason="no_delivery"
+            if not unit or "handoff" not in unit
+            else unit.get("stale_reason", "stale"),
         )
         return
     row.update({k: unit[k] for k in ("handoff", "ready", "delivery_ms", "cutoff") if k in unit})

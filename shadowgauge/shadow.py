@@ -25,9 +25,8 @@ def launch(folder, cfg, session, args, *, unit_id=None):
     ):
         return
     if unit_id:
-        spawn(folder, cfg, "shadow-run", session, unit_id, str(time.time()), "--enrolled")
-    else:
-        spawn(folder, cfg, "shadow-run", session, sha(prompt.encode()), str(time.time()))
+        return spawn(folder, cfg, "shadow-run", session, unit_id, str(time.time()), "--enrolled")
+    return spawn(folder, cfg, "shadow-run", session, sha(prompt.encode()), str(time.time()))
 
 
 def spawn(folder, cfg, *args):
@@ -252,6 +251,9 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
     unit = get(store, row["id"]) if cfg.get("unified") else None
     try:
         if unit:
+            # The native worker already has the shared brief. Keep its delivery hook
+            # available even if the candidate's checkout check fails.
+            put(store, row["id"], child=child)
             if unit.get("tree") or unit.get("mounts"):
                 from .checkouts import Checkouts
 
@@ -259,7 +261,6 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
                 row["linked_worktree"] = True
             base = unit["base"]
             prompt = unit["task"]
-            put(store, row["id"], child=child)
             row.update(source="delegate", runtime="frozen")
             row.update(
                 {k: unit.get(k) for k in ("parent_model", "worker_strategy", "worker_choice")}

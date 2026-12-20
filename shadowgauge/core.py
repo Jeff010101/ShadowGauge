@@ -125,7 +125,11 @@ def worker_message(client, ticket, *, general_worker=False):
         f"brief.files with complete replacement contents). {partial}"
         "Use shared_only if no other task details, extra if any, unknown if unsure. "
         "Return only the pair ID, denied on permission refusal, or unavailable on other failure. "
-        "No workspace writes, other tools or delegation."
+        + (
+            "No workspace writes, other tools or delegation."
+            if partial
+            else "No edits, other tools or delegation."
+        )
     )
 
 
@@ -455,6 +459,8 @@ class Store:
                 if not data.get("retried"):
                     new = secrets.token_hex(16)
                     data["retried"] = True
+                    data["recovery_ts"] = time.time()
+                    data["assignment_ts"] = row[0]
                     db.execute(
                         "UPDATE tickets SET id=?,data=? WHERE id=?",
                         (new, json.dumps(data, ensure_ascii=False), ticket),
@@ -478,6 +484,7 @@ class Store:
             if (
                 run.get("stage") == "running"
                 and not run.get("retried")
+                and not run.get("recovery_ts")
                 and time.time() - run["ts"] < TICKET_TTL
             ):
                 candidate = run["payload"].get("candidate") or {}
@@ -498,7 +505,8 @@ class Store:
                         "next": "Call sg_review now. Review the sole proposal or reject it.",
                     }
                 new = secrets.token_hex(16)
-                run["retried"] = True
+                # The original worker may finish before the replacement claims this ticket.
+                run["recovery_ts"] = time.time()
                 run["payload"]["ticket_hash"] = digest(new)
                 run["payload"].pop("worker_session", None)
                 db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
@@ -844,6 +852,7 @@ class Engine:
         worker_options=None,
         worker_choice=None,
         assignment_ts=None,
+        recovery_ts=None,
     ):
         base = self._validate(path, task, kind, opportunity)
         if base_hash is not None and digest(base) != base_hash:
@@ -901,6 +910,10 @@ class Engine:
                 run["requested_worker_model"] = self.cfg["worker_model"]
             run["payload"]["ticket_hash"] = digest(ticket)
             run["retried"] = retried
+            if recovery_ts is not None:
+                run.update(
+                    recovery_ts=recovery_ts, assignment_ts=assignment_ts, resumed_ts=run["ts"]
+                )
         if self.cfg.get("paired"):
             from .continuous import check_turn
 
@@ -910,6 +923,14 @@ class Engine:
                 run["cursor_cli"] = True
             if cli_pair:
                 run["cli_pair"] = True
+                if (
+                    retried
+                    and worker_choice
+                    and self.cfg["client"] == "codex"
+                    and not self.cfg.get("worker_model")
+                ):
+                    # A rotated ticket has already fallen back to the client default.
+                    run["choice_withdrawn"] = True
         self.store.reserve(run, self.cfg["limit"])
         return run, brief
 
@@ -967,6 +988,7 @@ class Engine:
                 from .artifacts import check_inputs
 
                 check_inputs(self.cfg, p["plan"])
+            run.update(retried=True, resumed_ts=time.time())
             return shared_brief(
                 p["file"], p["task"], p["base"], run["kind"], exact=run.get("cli_pair")
             )
@@ -1018,17 +1040,26 @@ class Engine:
                 "FROM runs WHERE id=? AND json_extract(data,'$.stage')='running'",
                 (edits is not None, pair),
             ).fetchone()
-        if not row or sum(v is not None for v in (content, files, edits)) != 1:
+        if not row:
             raise ValueError("Expected one complete submission for an active pair.")
-        if edits is not None:
-            if not row[3] or row[2] == "answer":
-                raise ValueError("Exact replacements require an existing CLI edit task.")
-            base = json.loads(row[5]) if row[1] == "array" else row[5]
-            text = edited_files(base, edits, None if row[1] == "array" else row[0])
-        elif row[1] == "array" and row[2] != "answer" and row[0] != "[]":
-            text = proposed_files(files, json.loads(row[0]))
-        else:
-            text = proposal(content)
+        try:
+            if sum(v is not None for v in (content, files, edits)) != 1:
+                raise ValueError("Expected one complete submission for an active pair.")
+            if edits is not None:
+                if not row[3] or row[2] == "answer":
+                    raise ValueError("Exact replacements require an existing CLI edit task.")
+                base = json.loads(row[5]) if row[1] == "array" else row[5]
+                text = edited_files(base, edits, None if row[1] == "array" else row[0])
+            elif row[1] == "array" and row[2] != "answer" and row[0] != "[]":
+                text = proposed_files(files, json.loads(row[0]))
+            else:
+                text = proposal(content)
+        except ValueError:
+            if row[3]:
+                with self.store.edit(pair) as run:
+                    if run["stage"] == "running":
+                        run["invalid_submissions"] = run.get("invalid_submissions", 0) + 1
+            raise
         if row[3]:
             start = time.monotonic() - max(0, time.time() - row[4])
             a = {
