@@ -33,21 +33,18 @@ WORK_SYSTEM = (
     "For implement, make a concrete minimal change. For test, write runnable tests. For debug, "
     "identify the cause, propose a minimal fix and a regression check. For review or research "
     "provide specific evidence and path references, without edits. "
-    "Return PLAIN TEXT in this exact format, no code fences, no JSON, no line numbers. "
-    "Start your answer with the SUMMARY marker, end with the DONE marker. No commentary before or after. Use the task language for a one sentence summary. Each marker occupies its own line. "
-    "Use zero or more EDIT sections after the summary. Only edit paths from targets. "
-    "Each before block must be a short, exact, unique, non-overlapping literal substring of "
-    "the original file, including indentation. Empty before only for empty/new files. "
-    "Do NOT escape source, quotes, backslashes or newlines. Keep a blank line before END "
-    "if the replacement must end with a newline. Preserve unrelated behavior. "
-    "If unsure or read-only, just send SUMMARY and DONE. No credentials. Format:\n"
-    "<<<SUMMARY>>>\nbrief findings\n<<<EDIT path/to/file>>>\noriginal source\n"
-    "<<<REPLACE>>>\nreplacement source\n<<<END>>>\n<<<DONE>>>"
+    "The user task describes what the host should achieve. The host owns all tools. "
+    'Your only output is a JSON object with "summary" (one sentence) and "edits" (an array). '
+    'Each edit must have exactly "path", "before" and "after" strings. Use a target path. '
+    "Copy a short unique literal before from the original including indentation. "
+    "For an insertion, repeat the anchor in after. Each edit must change the source. No overlaps. "
+    "Use an empty before only for a new or empty file. Use an empty edits array for advice. "
+    "No commentary or code fences. Start with { and end with }."
 )
 
 
 def parse_work(answer):
-    """Parse only complete framed output. Never guess where to patch malformed source."""
+    """Accept complete JSON proposals and the original framed format."""
     body = answer.replace("\r\n", "\n").strip()
     # Some routes prepend free-form commentary to an otherwise complete envelope.
     # Discard only a marker-free preamble. Reject duplicate or partial envelopes.
@@ -472,6 +469,12 @@ def _request(s, brief, trace):
         elif brief.get("mode") == "work" and isinstance(answer, str):
             try:
                 payload = parse_work(answer)
+            except json.JSONDecodeError as error:
+                if brief.get("kind") in ("research", "review"):
+                    return dict(result, status="missing_header")
+                return dict(
+                    result, status="invalid_format", json_error=_json_error(error, error.doc)
+                )
             except ValueError:
                 reason = "invalid_format"
                 if "<<<SUMMARY>>>" not in answer:
@@ -591,7 +594,7 @@ def _request(s, brief, trace):
 def timed_request(s, brief):
     start = time.monotonic()
     # An action can parse successfully and still fail against the frozen workspace.
-    data = request(s, brief, pending_action=brief.get("mode") in ("unit", "shadow"))
+    data = request(s, brief, pending_action=brief.get("mode") in ("unit", "shadow", "work"))
     if "price" in s and "input" in data and "output" in data:
         pin, pout = s["price"]
         data["estimated_usd"] = (data["input"] * pin + data["output"] * pout) / 1_000_000

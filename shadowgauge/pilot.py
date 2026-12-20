@@ -101,10 +101,6 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
         "source_bytes": sum(len((s or "").encode()) for s in files.values()),
         "source_mix": source_mix(files),
     }
-    if phase:
-        stats["phase"] = phase
-    if isinstance(cap, store.FollowUp) and cap.session in cfg.get("continued_sessions", {}):
-        stats["continued"] = True
     changes = {}
     result = {"ref": ref}
     try:
@@ -130,6 +126,12 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
                         "output",
                         "model",
                         "estimated_usd",
+                        "request_id",
+                        "request_time",
+                        "failure",
+                        "format_reason",
+                        "json_error",
+                        "connection_reason",
                     )
                     if k in reply
                 }
@@ -158,6 +160,10 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
     except (ValueError, OSError, TypeError, KeyError, RuntimeError, sqlite3.Error):
         result, changes = {}, {}
     finally:
+        # A syntactically valid response may still fail local edit validation.
+        if stats["status"] in ("advice", "proposed"):
+            stats.pop("request_id", None)
+            stats.pop("request_time", None)
         store.record(folder, ref, stats, changes)
     return dict(result, status=stats["status"])
 

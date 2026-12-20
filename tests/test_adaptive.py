@@ -250,6 +250,57 @@ class AdaptiveTest(unittest.TestCase):
         self.assertEqual(load(self.folder)["budget"], 1)
         self.assertFalse(self.post("task"))
 
+    def test_interrupted_followup_keeps_original_assignment_and_changed_policy(self):
+        from dataclasses import replace
+
+        from shadowgauge.control import migrate
+
+        self.setup_hook(budget=1, limit=0)
+        migrate(self.folder, Path("sg.py"), dict(self.cfg, budget=0), True)
+        new = load(self.folder)
+        cap = store.upcoming(self.folder, new, SID, "after_edit")
+        ref = store.reserve(
+            self.folder, new, replace(cap, progress="edit-1"), "fix", "x", phase="after_edit"
+        )
+        # The process may exit before a final result reaches the ledger.
+        for expected in ("started", "advice"):
+            [row] = store.rows(self.folder)
+            self.assertEqual(row["assigned_policy"], store.policy(self.cfg))
+            self.assertEqual(row["policy"], "mixed-" + row["assigned_policy"])
+            call = row["calls"][-1]
+            self.assertEqual((call["phase"], call["status"]), ("after_edit", expected))
+            self.assertTrue(call["continued"])
+            if expected == "started":
+                store.record(self.folder, ref, {"status": "advice"}, {})
+
+    def test_failed_hybrid_call_retains_provider_diagnostics_without_response_body(self):
+        from shadowgauge.reliability import diagnose
+
+        failure = diagnose("unknown_parameter: top_p. private detail", 400)
+        trace = "req_" + "a" * 32
+        reply = {
+            "status": "http_400",
+            "request_id": trace,
+            "request_time": "2026-01-01T10:00:00Z",
+            "failure": failure,
+            "content": "private detail",
+        }
+        with patch("shadowgauge.core.timed_request", return_value=reply):
+            self.setup_hook(prompt="Improve the function in calc.py.")
+        [row] = store.rows(self.folder)
+        [call] = row["calls"]
+        self.assertEqual(call["kind"], "implement")
+        self.assertEqual(call["request_id"], trace)
+        self.assertEqual(call["failure"]["parameter"], "top_p")
+        self.assertNotIn("private detail", json.dumps(row))
+
+    def test_unknown_feedback_source_does_not_become_a_user_rating(self):
+        self.setup_hook()
+        [row] = store.rows(self.folder)
+        with self.assertRaises(ValueError):
+            store.feedback(self.folder, row["session"], "pass", "independant")
+        self.assertEqual(store.rows(self.folder)[0]["quality"], "unknown")
+
     def test_remove_limit_never_restores_revoked_session(self):
         from shadowgauge.control import migrate
 

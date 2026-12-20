@@ -22,6 +22,8 @@ Hybrid may send the request and selected source to your endpoint. Automatic sele
 
 `--wait` sets the work budget per trigger, including indexing. `--timeout` sets the API timeout. Zero daily and session limits remove those call caps. Session experiments have distinct input and file selection limits. Read `status` for the effective values.
 
+The current policy requests JSON edits and still accepts earlier framed proposals. Start fresh pilot chats after upgrading. New assignments form separate blocks so results from the two instructions are never pooled in one block.
+
 ## Inspect and measure
 
 ```sh
@@ -43,6 +45,10 @@ The report reconstructs each policy's randomized blocks in assignment order. Eac
 Check the missing counts beside each metric. They count complete blocks where Native, at least one Hybrid session, or both sides lack that measurement. A failed external call with unknown usage can leave combined tokens missing even when parent tokens are available. If missing data clusters around failures, the measured blocks can overstate the benefit of offloading.
 
 Copilot totals include the parent and subagents. Combined tokens add external API usage once, including measured failed calls. Failed checks and subsequent parent writes indicate possible rework. Session span includes idle gaps. Time in parent turns excludes gaps between turns. Copilot nanoAIU at shutdown and estimated external USD use different units. Compare similar workloads with independent checks before drawing conclusions about cost or quality.
+
+A session continued under a changed policy keeps its original assignment and is marked as mixed once it starts a follow-up under the new policy. A call still marked `started` has no recorded outcome. An interruption can leave it in that state even if the service processed the request.
+
+In `pilot.json`, compare the selected `model` with `actual_models` reported on parent messages. An Auto selection can resolve to a single model for the whole session. For failed calls, check `rows[].calls[]` for a recognized request ID, timestamp and failure details. Keep these private. A local `deadline` alone cannot establish whether the service failed or how much work it did.
 
 Use [pause, resume or uninstall](user-guide.md#data-and-controls) to manage the experiment.
 

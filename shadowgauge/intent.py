@@ -45,7 +45,7 @@ def category(prompt):
             return "test"
         return "research"
     if re.search(
-        r"(?i)(?:增加|添加|写一个|编写)(?!\s*(?:回归|单元|集成)?(?:测试|用例))[^。；\n]{1,120}(?:并|同时|，)|实现|功能|改造|新增(?!测试)|重构|优化|支持|开发|\b(implement|refactor|build|feature|support)\b"
+        r"(?i)(?:增加|添加|写一个|编写)(?!\s*(?:回归|单元|集成)?(?:测试|用例))[^。；\n]{1,120}(?:并|同时|，)|实现|功能|改造|新增(?!测试)|重构|优化|支持|开发|\b(implement|refactor|build|feature|support|improve)\b"
         r"|\b(?:add|create|modify|update)\s+(?!(?:\w+\s+){0,2}tests?\b)[^\n.;]{1,120}?\b(?:and|with)\b.{0,32}\btests?\b",
         prompt,
     ):

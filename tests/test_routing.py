@@ -53,6 +53,13 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(list(work[0][2]), ["README.md"])
         self.assertEqual(set(work[1][2]), {"src/a.py", "tests/test_a.py"})
 
+    def test_improve_a_file_vs_discuss_improvements(self):
+        self.assertEqual(
+            category("Improve the scorer in src/score.py. Only edit src/score.py."), "implement"
+        )
+        self.assertEqual(category("Discuss the design to improve the scorer"), "research")
+        self.assertEqual(category("Explain how to improve the scorer"), "research")
+
     def test_test_only_vs_implementation_and_tests(self):
         self.assertEqual(category("Add a parser and regression tests"), "implement")
         self.assertEqual(category("Add regression tests for the parser"), "test")

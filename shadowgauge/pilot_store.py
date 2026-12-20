@@ -37,7 +37,7 @@ def policy(cfg):
                 "model": b["model"],
                 "tokens": b.get("max_tokens"),
                 "timeout": b["timeout"],
-                "revision": 3,
+                "revision": 4,
             }
         )[:10]
     )
@@ -262,6 +262,9 @@ def reserve(folder, cfg, cap, kind, stamp, phase=None):
         metadata = {"status": "started"}
         if phase:
             metadata["phase"] = phase
+        # A client can exit before record() supplies an outcome.
+        if isinstance(cap, FollowUp) and key in cfg.get("continued_sessions", {}):
+            metadata["continued"] = True
         db.execute(
             "INSERT INTO calls VALUES (?,?,?,?,?,?,NULL)",
             (ref, key, now, stamp, kind, json.dumps(metadata)),
@@ -277,7 +280,7 @@ def record(folder, ref, stats, changes):
                 (ref, json.dumps([digest(p) for p in changes])),
             )
         db.execute(
-            "UPDATE calls SET data=?,expected=? WHERE id=?",
+            "UPDATE calls SET data=json_patch(data,?),expected=? WHERE id=?",
             (json.dumps(stats), digest(changes) if changes else None, ref),
         )
 
@@ -355,6 +358,8 @@ def sync(folder, cfg, state_dir=None):
 
 
 def feedback(folder, prefix, result, source="user"):
+    if source not in ("generated", "independent", "user"):
+        raise ValueError("Unknown feedback source.")
     if (
         len(prefix) < 8
         or any(c not in "abcdef0123456789" for c in prefix)

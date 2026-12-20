@@ -125,6 +125,31 @@ class PilotEdges(unittest.TestCase):
             )
         return result, pilot_store.rows(self.folder)[0]["calls"][0], start
 
+    def test_only_rejected_edits_retain_the_request_trace(self):
+        for before, expected in (("1", "proposed"), ("not in file", "invalid_anchors")):
+            with self.subTest(status=expected):
+                reply = {
+                    "summary": "ok",
+                    "edits": [{"path": "a.py", "before": before, "after": "2"}],
+                }
+                trace = "req_" + "a" * 32
+                with patch(
+                    "shadowgauge.core.timed_request",
+                    return_value={
+                        "status": "ok",
+                        "content": reply,
+                        "request_id": trace,
+                        "request_time": "2026-01-01T00:00:00Z",
+                    },
+                ):
+                    self.call("implement a.py " + expected)
+                stats = pilot_store.rows(self.folder)[0]["calls"][-1]
+                self.assertEqual(stats["status"], expected)
+                self.assertEqual(
+                    stats.get("request_id"), trace if expected == "invalid_anchors" else None
+                )
+                self.assertEqual("request_time" in stats, expected == "invalid_anchors")
+
     def test_late_completed_response_keeps_usage_not_proposal(self):
         job = Future()
         job.set_result(

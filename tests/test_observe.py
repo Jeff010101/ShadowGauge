@@ -125,6 +125,22 @@ class ObserveTest(unittest.TestCase):
         # Child models in client-wide metrics are not a parent model change.
         self.assertFalse(s["model_changed"])
 
+    def test_auto_selection_distinguishes_initial_routing_from_a_model_change(self):
+        start = self.start().replace('"gpt-x"', '"auto"')
+        lines = [start, ev("user.message", 1, {"content": PROMPT})]
+        lines.append(ev("assistant.message", 2, {"model": "customendpoint/gpt-x"}))
+        lines.append(ev("assistant.message", 3, {"model": "gpt-x"}))
+        self.write(lines)
+        [r] = self.run_()
+        self.assertEqual(
+            (r["model"], r["actual_models"], r["model_changed"]), ("auto", ["gpt-x"], False)
+        )
+        with (self.state / "a" / "events.jsonl").open("a", encoding="utf-8") as f:
+            f.write(ev("assistant.message", 4, {"model": "gpt-y"}) + "\n")
+        [r] = self.run_()
+        self.assertTrue(r["model_changed"])
+        self.assertEqual(r["actual_models"], ["gpt-x", "gpt-y"])
+
     def test_usage_fields_missing_negative_or_boolean_in_any_model_stay_absent(self):
         self.write(
             self.shutdown(

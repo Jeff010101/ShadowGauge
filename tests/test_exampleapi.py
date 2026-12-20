@@ -286,6 +286,31 @@ class ExampleAPICredentialTests(unittest.TestCase):
                         self.secret.encode(), https.return_value.request.call_args.args[2]
                     )
 
+    def test_work_format_failure_is_distinct_from_a_missing_review_marker(self):
+        from shadowgauge.provider import timed_request
+
+        with patch("http.client.HTTPSConnection") as https:
+            rid = "req_" + "a" * 32
+            https.return_value.getresponse.return_value.getheader.side_effect = {
+                "x-request-id": rid
+            }.get
+            brief = {"mode": "work", "kind": "implement"}
+            self.unit_reply(https, '{"summary":"ok","edits":[]}')
+            data = timed_request(self.service, brief)
+            self.assertEqual((data["status"], data["request_id"]), ("ok", rid))
+            system = json.loads(https.return_value.request.call_args.args[2])["messages"][0][
+                "content"
+            ]
+            self.assertIn("JSON object", system)
+            self.unit_reply(https, '{"summary": "private')
+            failure = timed_request(self.service, brief)
+            self.assertEqual(failure["status"], "invalid_format")
+            self.assertEqual(failure["json_error"], "unexpected_end")
+            self.assertNotIn("private", json.dumps(failure))
+            self.assertEqual(
+                request(self.service, dict(brief, kind="review"))["status"], "missing_header"
+            )
+
     def test_direct_failure_collects_only_validated_service_trace_headers(self):
         rid = "ref_" + "X7" * 12
         with patch("http.client.HTTPSConnection") as https:

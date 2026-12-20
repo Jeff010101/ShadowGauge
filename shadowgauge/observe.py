@@ -349,12 +349,15 @@ def _summary(path, written=None, linked=()):
     agents = end.get("agentMetrics")
     parent = agents.get("main") if isinstance(agents, dict) else None
     nano = (end or checkpoint).get("totalNanoAiu")
+    actual = sorted({_label(m.removeprefix("customendpoint/")) for m in models} - {None})
+    selected = _label(str(model).removeprefix("customendpoint/")) if model else None
     if written is not None and changed and packet:
         written[digest(sid)] = changed
     return sid, {
         "session": digest(sid),
         "started": first.timestamp(),
         "model": _label(model),
+        "actual_models": actual,
         "effort": _label(start.get("reasoningEffort")),
         "messages": messages,
         "checks": checks,
@@ -404,10 +407,8 @@ def _summary(path, written=None, linked=()):
         "packet": bool(packet),
         **evidence.summary(),
         "interrupted": interrupted or (not done and bool(end)),
-        "model_changed": any(
-            name.removeprefix("customendpoint/") != str(model).removeprefix("customendpoint/")
-            for name in models
-        ),
+        "model_changed": len(actual) > 1
+        or bool(actual and selected not in (None, "auto", actual[0])),
     }
 
 
