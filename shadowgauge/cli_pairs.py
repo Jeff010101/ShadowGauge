@@ -1,6 +1,5 @@
 """Nonblocking MCP delivery. Only a pair ID crosses the process boundary."""
 
-import ast
 import http.client
 import json
 import os
@@ -10,10 +9,11 @@ from contextlib import suppress
 from urllib.parse import urlsplit
 
 from . import handoff, shadow
-from .core import Store, _replacements, digest, scrub, shared_brief
+from .core import Store, digest, scrub, shared_brief
 from .integrations import load
 from .metrics import ALIGNMENT_ISSUES, INPUT_GAPS, delivery_gaps
-from .provider import expand, timed_request
+from .parallel import combine, record_combinations
+from .provider import timed_request
 
 
 def configured_origin(cfg):
@@ -195,55 +195,6 @@ def edit_targets(payload, current):
     return {k: current[k] for k in targets}
 
 
-def _parallel_definitions(path, old, now, proposal):
-    """Keep verified definitions first when both workers insert at the same boundary."""
-    if not path.endswith(".py"):
-        return None
-    base, first, second = (s.splitlines(True) for s in (old, now, proposal))
-    at = next((i for i, (a, b) in enumerate(zip(base, first)) if a != b), len(base))
-    middle = at + len(first) - len(base)
-    end = at + len(second) - len(base)
-    if not (at < middle and at < end and first[middle:] == second[end:] == base[at:]):
-        return None
-    if second[:at] != base[:at] or not first[middle - 1].endswith(("\n", "\r")):
-        return None
-    merged = "".join(first[:middle] + second[at:])
-    last = middle + end - at
-    try:
-        tree = ast.parse(merged)
-        for scope in [tree, *(n for n in tree.body if isinstance(n, ast.ClassDef))]:
-            body = scope.body
-            left = [n for n in body if at < n.lineno <= middle]
-            right = [n for n in body if middle < n.lineno <= last]
-            if not left or not right:
-                continue
-            added = left + right
-            names = {getattr(n, "name", None) for n in body if n not in added}
-            for node in ast.walk(scope):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                    names.add(node.id)
-                if isinstance(node, ast.alias):
-                    names.add(node.asname or node.name.split(".")[0])
-            for node in added:
-                if (
-                    not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    or node.name in names
-                    or node.decorator_list
-                    or any(isinstance(n, ast.Call) for n in ast.walk(node.args))
-                ):
-                    return None
-                names.add(node.name)
-            # Each side must survive intact, including indentation and scope.
-            for removed, source in ((left, proposal), (right, now), (added, old)):
-                scope.body = [n for n in body if n not in removed]
-                if ast.dump(tree) != ast.dump(ast.parse(source)):
-                    return None
-            return merged
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    return None
-
-
 def preserve_siblings(db, rid, payload, current):
     """Project the frozen proposals onto verified sibling edits, without touching disk."""
     from .followup import sibling_write
@@ -263,30 +214,12 @@ def preserve_siblings(db, rid, payload, current):
         if not old or not now or not sibling_write(db, rid, path, old, now):
             return
         changed.append(path)
-        sibling = _replacements(old, now)
-        try:
-            if expand(old, sibling) != now:
+        for proposal in attempts.values():
+            text = proposal[path]
+            merged = now if text == old else combine(path, old, now, text)
+            if merged is None:
                 return
-            for proposal in attempts.values():
-                text = proposal[path]
-                if text == old:
-                    proposal[path] = now
-                    continue
-                edits = _replacements(old, text)
-                if expand(old, edits) != text:
-                    return
-                merged = None
-                with suppress(ValueError):
-                    candidate = expand(text, sibling)
-                    if expand(now, edits) == candidate:
-                        merged = candidate
-                if merged is None:
-                    merged = _parallel_definitions(path, old, now, text)
-                    if merged is None:
-                        return
-                proposal[path] = merged
-        except ValueError:
-            return  # Missing, overlapping or ambiguous anchors. Keep the conflict guard.
+            proposal[path] = merged
     payload.update(base=current, base_hash=digest(current), parallel_changes=changed)
     for arm, result in attempts.items():
         payload["attempts"][arm] = result[single] if single else result
@@ -308,6 +241,7 @@ def end_turn(store, cfg, session, turn, units):
     if not pending:
         return
     engine = Engine(cfg, store.folder)
+    unmatched = {}
     for rid, selected_paths in pending:
         unit = units.get(rid)
         if not unit or unit.get("read_only") or unit.get("backup") != cfg["backup"]:
@@ -319,11 +253,14 @@ def end_turn(store, cfg, session, turn, units):
             with store.locked_run(rid) as (db, row):
                 if row["stage"] == "selected":
                     engine._confirm(db, row, current)
+                    if row.get("readback") == "text_mismatch":
+                        unmatched[rid] = current if isinstance(current, dict) else {path: current}
                 elif row["stage"] == "decided" and not row.get("readback"):
                     offered = row["payload"]["offered"]
                     counts = file_matches(current=_file_hashes(path, current), **offered)
                     row.update(readback="observed", readback_ts=time.time(), file_matches=counts)
                     del row["payload"]
+    record_combinations(store, units, unmatched, cli=True)
 
 
 def _input_gaps(row, delivery):

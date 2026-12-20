@@ -556,7 +556,7 @@ def record_readback(store, rid, unit, current):
     counts = file_matches(_norm(unit["base"]), _norm(current), **offered)
     with store.db() as db:
         updated = db.execute(
-            """UPDATE shadows SET data=json_set(data,'$.selected',?,
+            """UPDATE shadows SET data=json_set(json_remove(data,'$.combined_files'),'$.selected',?,
             '$.verified',json(?),'$.readback_ts',?,'$.file_matches',json(?)) WHERE id=?
             AND COALESCE(json_extract(data,'$.verified'),0)=0""",
             (selected, json.dumps(selected in ("a", "b")), time.time(), json.dumps(counts), rid),
@@ -951,6 +951,7 @@ def _settle(store, folder, cfg, turn, units):
         for target in _targets(u)
     }
     applied = set()
+    unmatched = {}
     # A new user message can land between a proposal and the parent's first
     # edit. Resolve those proposals before charging for a direct edit.
     for rid, unit in sorted(units.items(), key=lambda item: item[1]["source"] == "parent"):
@@ -1020,8 +1021,16 @@ def _settle(store, folder, cfg, turn, units):
                         captured=time.time(),
                     )
                     spawn(folder, cfg, "unit-run", rid)
-        elif unit["base"] and record_readback(store, rid, unit, current) in ("a", "b", "same"):
-            applied.update(_targets(unit))
+        elif unit["base"]:
+            result = record_readback(store, rid, unit, current)
+            if result in ("a", "b", "same"):
+                applied.update(_targets(unit))
+            elif result == "unmatched" and unit.get("handoff") == "review":
+                unmatched[rid] = current
+    if unmatched:
+        from .parallel import record_combinations
+
+        record_combinations(store, units, unmatched)
 
 
 def run_unit(folder, rid, replay=False):

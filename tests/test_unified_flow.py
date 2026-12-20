@@ -65,6 +65,59 @@ class HandoffFlow(unittest.TestCase):
     def deliver(self, **kw):
         return handoff.deliver(self.store.folder, self.cfg, self.event(**kw))
 
+    def test_parallel_votes_can_explain_a_combined_file_without_adoption(self):
+        from shadowgauge.shadow import _claim, records
+
+        base = "class Suite:\n    def test_first(self): pass\n"
+        left = "    def test_left(self): pass\n"
+        right = "    def test_right(self): pass\n"
+        path = self.root / "a.py"
+        path.write_text(base)
+        for rid, vote, native, candidate in (
+            ("left", "a", base + left, base + "# other"),
+            ("right", "b", base + "# alternative", base + right),
+        ):
+            unit = {
+                "source": "delegate",
+                "task": "t",
+                "base": {"a.py": base},
+                "child": rid,
+                "backup": "install",
+            }
+            handoff.save(self.store, rid, self.s, "tag", unit)
+            handoff.publish(
+                self.store, rid, {"status": "ok", "content": {"files": {"a.py": candidate}}}
+            )
+            event = self.event(response=json.dumps({"action": "finish", "files": {"a.py": native}}))
+            event["agentId"] = rid
+            handoff.deliver(self.store.folder, self.cfg, event)
+            _claim(
+                self.store,
+                {
+                    "id": rid,
+                    "ts": time.time(),
+                    "stage": "offered",
+                    "source": "delegate",
+                    "handoff": "review",
+                    "parent_vote": vote,
+                    "a": {"status": "ok"},
+                    "b": {"status": "ok"},
+                    "parity": True,
+                },
+                0,
+            )
+
+        for text, count in ((base + right + left, 1), (base + right + left + "# added", None)):
+            path.write_text(text)
+            handoff.checkpoint(self.store.folder, self.cfg, self.s)
+            rows = list(records(self.store, 0))
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertEqual(row["selected"], "unmatched")
+                self.assertFalse(row["verified"])
+                self.assertEqual(row.get("combined_files"), count)
+                self.assertNotIn("test_left", json.dumps(row))
+
     def test_parallel_edits_share_context_without_sharing_adoption(self):
         from shadowgauge.shadow import _claim, records
         from shadowgauge.shadow_review import handoffs

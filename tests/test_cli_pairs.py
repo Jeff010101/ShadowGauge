@@ -16,6 +16,7 @@ from shadowgauge import (
     followup,
     handoff,
     hosts,
+    parallel,
     reliability,
     shadow,
     shadow_review,
@@ -1121,6 +1122,58 @@ class CliPairsTest(unittest.TestCase):
         )
         self.assertEqual((self.root / "app.py").read_text(), first)
 
+    def _concurrent_choices(self):
+        first, second = self._siblings(confirm=False)
+        for rid, arm in ((first, "b"), (second, "a")):
+            self.engine.review(rid)
+            self.engine.choose(rid, self._label(rid, arm), "best", alignment="matched")
+        joint = self._line(self._line(self.SRC24, 3, "b"), 19, "a")
+        (self.root / "app.py").write_text(joint)
+        return (first, second), joint
+
+    def test_stop_detects_joint_writes_without_crediting_either_as_a_whole_edit(self):
+        ids, joint = self._concurrent_choices()
+        for rid in ids:
+            self.assertFalse(self.engine.confirm(rid)["verified"])
+        self._hook("Stop")
+        for rid in ids:
+            row = self._row(rid)
+            self.assertEqual(row["combined_files"], 1)
+            self.assertEqual(row["file_matches"]["other"], 1)
+            self.assertEqual(row["readback"], "text_mismatch")
+            self.assertNotIn(joint, json.dumps(row))
+            self.assertFalse(cli_pairs.observation(row)["verified"])
+        self.assertEqual((self.root / "app.py").read_text(), joint)
+        (self.root / "app.py").write_text(self._line(joint, 10, "user"))
+        self._hook("Stop")
+        for rid in ids:
+            self.assertNotIn("combined_files", self._row(rid))
+
+    def test_stop_does_not_infer_joint_writes_from_an_unselected_proposal(self):
+        ids, joint = self._concurrent_choices()
+        (self.root / "app.py").write_text(self._line(joint, 3, "a"))
+        self._hook("Stop")
+        for rid in ids:
+            self.assertNotIn("combined_files", self._row(rid))
+
+    def test_a_single_whole_proposal_can_explain_an_apparent_combination(self):
+        ids, joint = self._concurrent_choices()
+        handoff.save(
+            self.engine.store,
+            "third",
+            digest("sid-1"),
+            self.turn,
+            {
+                "source": "delegate",
+                "settled": True,
+                "base": {"app.py": self.SRC24},
+                "a": {"files": {"app.py": joint}},
+            },
+        )
+        self._hook("Stop")
+        for rid in ids:
+            self.assertNotIn("combined_files", self._row(rid))
+
     def test_second_review_rejects_overlapping_sibling(self):
         _, r2 = self._siblings(second=3)
         self._assert_rejected(r2, self._line(self.SRC24, 3, "b"))
@@ -1148,7 +1201,7 @@ class CliPairsTest(unittest.TestCase):
         base = "class T:\n    def test_before(self): pass\n"
         helper = "    def rows(self): return [1]\n    def test_rows(self): assert self.rows()\n"
         new = "    def test_other(self): assert False\n    def test_next(self): pass\n"
-        merge = cli_pairs._parallel_definitions
+        merge = parallel._parallel_definitions
         self.assertEqual(merge("t.py", base, base + helper, base + new), base + helper + new)
         self.assertIsNone(merge("t.py", base, base + helper.rstrip() + "  # end", base + new))
         self.assertIsNone(merge("t.py", base, base + helper, base + "    def rows(self): pass\n"))
@@ -1167,16 +1220,16 @@ class CliPairsTest(unittest.TestCase):
         ):
             with self.subTest(extra=extra):
                 self.assertIsNone(
-                    cli_pairs._parallel_definitions("test.py", base, first, base + extra)
+                    parallel._parallel_definitions("test.py", base, first, base + extra)
                 )
         other = base + "def test_next(): pass\n"
-        self.assertIsNone(cli_pairs._parallel_definitions("notes.txt", base, first, other))
+        self.assertIsNone(parallel._parallel_definitions("notes.txt", base, first, other))
         start = "from lib import load as test_new\n"
         self.assertIsNone(
-            cli_pairs._parallel_definitions("test.py", start + base, start + first, start + other)
+            parallel._parallel_definitions("test.py", start + base, start + first, start + other)
         )
         self.assertEqual(
-            cli_pairs._parallel_definitions("test.py", base, first, other),
+            parallel._parallel_definitions("test.py", base, first, other),
             first + other[len(base) :],
         )
 

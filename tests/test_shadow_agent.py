@@ -103,6 +103,10 @@ class ShadowAgentTests(unittest.TestCase):
         )
         self.assertEqual(self.run_agent([bad], cfg)["calls"], 1)
         self.assertEqual(self.run_agent([bad, bad], cfg, correct_prose=True)["status"], "invalid")
+        invalid = self.run_agent([bad, {"action": "unsupported"}], cfg, correct_prose=True)
+        self.assertEqual(invalid["status"], "invalid_action")
+        self.assertEqual(invalid["retry_reason"], "non_json")
+        self.assertNotIn("format_recovered", invalid)
         cancelled = self.run_agent(
             [bad], cfg, active=iter([True, False]).__next__, correct_prose=True
         )

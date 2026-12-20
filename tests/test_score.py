@@ -77,12 +77,46 @@ class ScoreTest(unittest.TestCase):
         with path.open(encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f))
         drop = {i for i, n in enumerate(rows[0]) if n.startswith("Files ")}
-        self.assertEqual(len(drop), len(shadow_review.FILE_MATCH_KEYS))
+        self.assertEqual(len(drop), len(shadow_review.FILE_MATCH_KEYS) + 1)
         with path.open("w", encoding="utf-8", newline="") as f:
             csv.writer(f).writerows([c for i, c in enumerate(r) if i not in drop] for r in rows)
         old = score_export(path)
         self.assertIsNone(old["file_matches"])
         self.assertEqual(old["live"], out["live"])
+
+    def test_combined_files_round_trip_and_old_exports_lack_them(self):
+        matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
+        matches["other"] = 2
+        base = [pair(i, file_matches=matches, selected="unmatched", verified=False) for i in (1, 2)]
+        plain, _ = self.export(base)
+        edits = [dict(r, combined_files=1) for r in base]
+        path, summary = self.export(edits)
+        out = score_export(path)
+        self.assertEqual(out["combined_files"], 2)
+        self.assertEqual(out["combined_files"], summary["handoff"]["combined_files"])
+        self.assertEqual(out["live"]["adopted"], {"a": 0, "b": 0})
+        self.assertIn(
+            "contributions to combined files (2)", shadow_section(summary, edits, path.parent)
+        )
+        ref = score_export(plain)
+        for key in ("live", "file_matches", "verified_by_delivery", "distinct_reviewer"):
+            self.assertEqual(out[key], ref[key])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        pos = rows[0].index("Files combined")
+        self.assertEqual(rows[0][pos - 1], "Files " + shadow_review.FILE_MATCH_KEYS[-1])
+        for bad in ("x", "-1"):
+            rows[1][pos] = bad
+            with path.open("w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(rows)
+            with self.assertRaisesRegex(ValueError, "Invalid counter"):
+                score_export(path)
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:pos] + r[pos + 1 :] for r in rows)
+        old = score_export(path)
+        self.assertIsNone(old["combined_files"])
+        self.assertEqual(old["live"], out["live"])
+        self.assertEqual(old["file_matches"], out["file_matches"])
 
     def test_file_counts_require_a_complete_readback_in_a_live_comparison(self):
         matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
@@ -645,6 +679,36 @@ class ScoreTest(unittest.TestCase):
         with path.open("w", encoding="utf-8", newline="") as f:
             csv.writer(f).writerows(row[:pos] + row[pos + 1 :] for row in data)
         self.assertIsNone(score_export(path)["parent"])
+
+    def test_combined_bounds(self):
+        matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
+        matches["other"] = 1
+        oversized = pair(1, file_matches=matches, combined_files=2)
+        valid = pair(2, file_matches=matches, combined_files=1)
+        path, summary = self.export([oversized, valid])
+        out = score_export(path)
+        self.assertEqual(summary["handoff"]["combined_files"], 1)
+        self.assertEqual(out["combined_files"], 1)
+        path, summary = self.export([oversized])
+        out = score_export(path)
+        self.assertIsNone(summary["handoff"]["combined_files"])
+        self.assertIsNone(out["combined_files"])
+
+    def test_combined_excludes_unmatched_inputs(self):
+        matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
+        matches["other"] = 1
+        common = {"file_matches": matches, "combined_files": 1}
+        rows = [
+            pair(1, parity=False, **common),
+            pair(2, applied_before_choice=True, **common),
+            pair(3, read_only=True, **common),
+            pair(4, selected="unmatched", verified=False, **common),
+        ]
+        path, summary = self.export(rows)
+        out = score_export(path)
+        self.assertEqual(summary["handoff"]["combined_files"], 1)
+        self.assertEqual(out["combined_files"], 1)
+        self.assertEqual(out["live"]["adopted"], {"a": 0, "b": 0})
 
     def test_reject_incomplete_or_duplicated_rows(self):
         path, _ = self.export([pair(1), pair(1)])

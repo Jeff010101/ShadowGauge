@@ -1586,6 +1586,7 @@ class Engine:
     def _confirm(self, db, r, actual):
         p = r["payload"]
         current = digest(actual)
+        r.pop("combined_files", None)
         expected = p.get("files_expected", {})
         if "offered" in p:
             if isinstance(actual, dict):

@@ -142,6 +142,8 @@ To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-compa
 
 The `parent` block counts direct edits reviewed in the background. It separates missing reviews from reviews without a verdict. Check how many worker attempts and review calls reported tokens before comparing usage. These results have no parent choice.
 
+When two selected changes reach disk together, `combined_files` counts each confirmed contribution to the shared file. One file can count once for each review. This does not give either proposal a whole-task win. A blank count means the export lacks evidence of a combination.
+
 Check `review_timing` and `native_only_reasons` for CLI delivery. A late result may receive a background verdict without changing the original adoption. `judge_usage` and `audit_usage` count known review tokens, including retries and reviews excluded from quality scoring. See [CLI evidence](personal-evaluation.md#cli-evidence) for timing and coverage details.
 
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.

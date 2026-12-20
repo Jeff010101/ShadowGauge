@@ -520,6 +520,12 @@ def _evidence(h):
             f"{files['unchanged']} unchanged, {files['other']} other edits. "
             "Partial matches never count as an adopted task.</p>"
         )
+        if combined := h.get("combined_files"):
+            body += (
+                f"<p>Confirmed contributions to combined files ({combined}). "
+                "Each contributing review counts once per file under other edits. "
+                "The combined file matches two selected changes together.</p>"
+            )
     matches = [
         [label, counts["a"], counts["b"]]
         for mode, label in (
@@ -765,6 +771,7 @@ def shadow_section(summary, rows, folder):
     for role in ("Judge", "Audit"):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
+    extra.append("Files combined")
     extra.extend(WORKER_COLUMNS)
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
     extra.extend(["B calls with usage", "B request ms", "Read only", "Late judge group"])
@@ -821,6 +828,7 @@ def shadow_section(summary, rows, folder):
             exported[-1].extend([v(usage["tokens"]), usage["with_usage"], usage["calls"]])
         matches = row.get("file_matches") or {}
         exported[-1].extend(v(matches.get(k)) for k in FILE_MATCH_KEYS)
+        exported[-1].append(v(row.get("combined_files")))
         exported[-1].extend(v(value) for value in _worker_evidence(row))
         exported[-1].extend(
             [

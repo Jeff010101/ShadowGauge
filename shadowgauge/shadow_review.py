@@ -574,12 +574,19 @@ def handoffs(rows):
         if late_group(r) and all((r.get(k) or {}).get("status") == "ok" for k in "ab")
     ]
     primary = [r for r in matched if parent_overlap(r) == "different"]
-    files = [
-        counts
+    matches = [
+        r
         for r in edits
         if r.get("parity")
         and isinstance(counts := r.get("file_matches"), dict)
         and all(_count(counts.get(k)) is not None for k in FILE_MATCH_KEYS)
+    ]
+    files = [r["file_matches"] for r in matches]
+    # Integrated paths are a subset of "other" and never an adoption.
+    combined = [
+        n
+        for r in matches
+        if (n := _count(r.get("combined_files"))) is not None and n <= r["file_matches"]["other"]
     ]
 
     timed = [
@@ -619,6 +626,7 @@ def handoffs(rows):
         "file_matches": {k: sum(item[k] for item in files) for k in FILE_MATCH_KEYS}
         if files
         else None,
+        "combined_files": sum(combined) if combined else None,
         "primary_adopted": votes(primary),
         "unattributed": len(edits) - len(matched),
         "choices_without_readback": sum(readback_label(r) == "not_observed" for r in edits),

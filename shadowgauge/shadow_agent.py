@@ -242,15 +242,15 @@ def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=
             },
         )
         info["calls"] += 1
-        if correction is not None:
+        correcting = correction is not None
+        if correcting:
             info["retry_reason"] = "non_json"
             info["retry_ms"] = reply.get("ms")
             if correction.get("request_id"):
                 info["retry_of_id"] = correction["request_id"]
                 info["retry_of_time"] = correction.get("request_time")
-            info.pop("format_reason", None)
-            if reply.get("status") == "ok":
-                info["format_recovered"] = "non_json"
+            for key in ("format_reason", "connection_reason", "failure"):
+                info.pop(key, None)
             correction = None
         if all(type(reply.get(k)) is int and reply[k] >= 0 for k in ("input", "output")):
             info["usage_calls"] += 1
@@ -311,6 +311,8 @@ def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=
             except ValueError as error:
                 info.update(status="invalid_action", format_reason=action_reason(error))
                 break
+            if correcting:
+                info["format_recovered"] = "non_json"
             if submitted is not None:
                 info.update(status="ok", content=submitted)
                 if state.get("anchor_error"):
