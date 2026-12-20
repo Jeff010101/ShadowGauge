@@ -50,7 +50,9 @@ Use `acceptable` to estimate how often B was usable. Divide `both + b` by `both 
 
 `shadow.handoff.adopted` counts verified edit matches in comparable reviews. `primary_adopted` further requires a distinct parent model. `shadow.handoff.edit_checks` summarizes cross-tests for reviewed edits with matching conditions. `A tests` and `B tests` show each implementation against the available Python suites. Identical suites run once. A pass on both sides is useful evidence of functional agreement. It cannot determine overall quality.
 
-Syntax-only checks and unavailable tests count as incomplete. `missing_module` indicates that the isolated test loader could not import a module absent from its snapshot. It cannot establish why the module was missing. A failed assertion or a runtime error in the same suite still counts as a failure.
+Both workers can try a temporary Python unittest module in memory. It lasts for one check. Only files declared in the task can appear in the proposed changes.
+
+Syntax-only checks and unavailable tests count as incomplete. `missing_module` means the test loader could not import a module absent from the snapshot. `unsupported_filesystem` means a check required a temporary directory or a disk copy of an in-memory source. Run those checks in the parent workspace. Failed assertions and unrelated runtime errors still count as failures.
 
 Use `Full ID` to join records and `Replay source ID` to link retries. Keep failures and late results in reliability and latency totals. Token counts depend on client and service reporting. Missing usage is unknown. Running both workers adds cost. Use the [session experiment](context-offload.md) to assess savings.
 

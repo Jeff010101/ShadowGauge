@@ -10,7 +10,7 @@ from .checkouts import Checkouts, OutsideCheckout, location
 from .continuous import _reason, delegation_reason
 from .core import TTL, Store, all_project_text, digest, snapshot
 from .shadow import _eligible, _session, launch
-from .shadow_agent import CONTRACT, brief, decode_action, safe, step
+from .shadow_agent import CONTRACT, action_reason, brief, decode_action, safe, step
 
 EDIT_GUIDE = (
     "For file changes describe the desired result. Let the hook handle delivery. "
@@ -322,7 +322,8 @@ def deliver(folder, cfg, event):
                 + json.dumps(state["history"][-1])
                 + ". Continue with one JSON action. No host tools.",
             }
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError) as error:
+        format_reason = format_reason or action_reason(error)
         native = None
     # The hook timestamp, not eventual completion of local bookkeeping, is the cutoff.
     ts = event.get("timestamp")

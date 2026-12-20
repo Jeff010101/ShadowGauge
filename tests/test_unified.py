@@ -82,6 +82,24 @@ class StepTests(unittest.TestCase):
             self.run_step({"action": "test", "files": {"evil.py": "x"}})
         chk.assert_not_called()
 
+    def test_scratch_test_is_private_to_one_check(self):
+        name = "tests/helper_test.py"
+        with mock.patch("shadowgauge.shadow_agent.check", return_value="pass") as check:
+            self.run_step({"action": "test", "files": {name: "pass"}})
+            self.assertIn(name, check.call_args.args[0])
+            self.run_step({"action": "test", "files": {"a.py": "x=5"}})
+            self.assertNotIn(name, check.call_args.args[0])
+        for action in (
+            {"action": "read", "paths": [name]},
+            {"action": "finish", "files": {name: ""}},
+        ):
+            with self.assertRaisesRegex(ValueError, "outside snapshot"):
+                self.run_step(action)
+        for path in ["../test.py", "/test.py", "C:/test.py", "t/test.txt", "t.test.py"]:
+            with self.assertRaisesRegex(ValueError, "outside snapshot"):
+                self.run_step({"action": "test", "files": {path: "pass"}})
+        self.assertEqual(self.base, self.frozen)
+
     def test_repeated_action_rejected(self):
         action = {"action": "search", "query": "x"}
         self.run_step(action)

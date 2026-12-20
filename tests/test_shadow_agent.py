@@ -50,6 +50,16 @@ class ShadowAgentTests(unittest.TestCase):
             self.assertEqual(payload["mode"], "unit")
             self.assertEqual(list(payload)[-1], "response_contract")
 
+    def test_unified_worker_can_test_but_cannot_publish_scratch(self):
+        cfg = {**self.cfg, "unified": True}
+        files = {"a.py": "x = 2", "test_sandbox.py": "pass"}
+        with mock.patch.object(sa, "check", return_value="pass") as check:
+            out = self.run_agent([{"action": "test", "files": files}, {"action": "finish"}], cfg)
+        check.assert_called_once_with(files)
+        self.assertEqual(out["content"]["files"], {"a.py": "x = 2"})
+        rejected = self.run_agent([{"action": "finish", "files": files}], cfg)
+        self.assertEqual(rejected["format_reason"], "outside_snapshot")
+
     def test_freeze_reads_only_existing_local_files(self):
         task = "Edit a.py, missing.py, ../outside.txt and obj.attr"
         self.assertEqual(
@@ -77,6 +87,14 @@ class ShadowAgentTests(unittest.TestCase):
                 sa.check({"pkg/__init__.py": "", "test_pkg.py": "import pkg.missing"}), "fail"
             )
             self.assertEqual(sa.check({"test_x.py": test + "pass"}), "pass")
+
+            def absent(name):
+                return test + f"raise FileNotFoundError(44, 'No such file or directory', {name!r})"
+
+            disk = {"m.py": "x = 1", "test_x.py": absent("/m.py")}
+            self.assertEqual(sa.check({**disk, **missing}), "unsupported_filesystem")
+            self.assertEqual(sa.check({"test_x.py": absent("/missing.py")}), "fail")
+            self.assertEqual(sa.check({**disk, "test_y.py": test + "self.fail()"}), "fail")
 
     def test_paired_checks_run_same_tests_on_both_arms(self):
         base = {"m.py": "base", "test_m.py": "T"}

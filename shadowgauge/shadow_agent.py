@@ -102,6 +102,12 @@ def warmup():
     return "runtime unavailable, syntax only"
 
 
+def _is_test(path):
+    return path.endswith(".py") and (
+        Path(path).name.startswith("test") or path.endswith("_test.py")
+    )
+
+
 def check(files):
     """No native execution fallback. Pass only Python text to the WebAssembly guest."""
     modules = {k: v for k, v in files.items() if k.endswith(".py") and isinstance(v, str)}
@@ -112,7 +118,7 @@ def check(files):
             ast.parse(code, filename=name)
     except (SyntaxError, ValueError, RecursionError):
         return "syntax_error"
-    if not any(Path(k).name.startswith("test") or k.endswith("_test.py") for k in modules):
+    if not any(_is_test(k) for k in modules):
         return "syntax_only"
     try:
         from wasi_python import run
@@ -148,7 +154,17 @@ if not result.wasSuccessful():
             continue
         if type(test).__name__ == '_FailedTest' and last.startswith("ModuleNotFoundError: No module named '"):
             if last.split("'")[1].split('.')[0] not in roots:
-                code = 4
+                code = max(code, 4)
+                continue
+        # WASI has no writable temp directory or disk copies of the imported sources.
+        prefix = "FileNotFoundError: [Errno 44] "
+        if last.startswith(prefix):
+            msg = last[len(prefix):]
+            if msg.startswith("No usable temporary directory found in [") or any(
+                msg == "No such file or directory: " + repr(path)
+                for name in FILES for path in (name, "/" + name)
+            ):
+                code = 5
                 continue
         sys.exit(1)
     sys.exit(code)
@@ -170,6 +186,8 @@ print('SG_TESTS_OK')
             return "unsupported_threads"
         if done.exit_code == 4:
             return "missing_module"
+        if done.exit_code == 5:
+            return "unsupported_filesystem"
         if done.exit_code == 0 and done.stdout.strip().endswith(b"SG_TESTS_OK"):
             return "pass"
         return "fail"
@@ -181,16 +199,13 @@ def paired_checks(base, a, b):
     """Run identical test text on both solutions. Keep cross-tests separate from authored tests."""
     versions = [{**base, **arm} for arm in (a, b)]
 
-    def is_test(k):
-        return k.endswith(".py") and (Path(k).name.startswith("test") or k.endswith("_test.py"))
-
-    suites = [{k: v for k, v in version.items() if is_test(k) and v} for version in versions]
+    suites = [{k: v for k, v in version.items() if _is_test(k) and v} for version in versions]
     if suites[0] == suites[1]:
         suites = suites[:1]
     result = {}
     for label, version in zip("ab", versions):
         statuses = [
-            check({**{k: v for k, v in version.items() if not is_test(k)}, **suite})
+            check({**{k: v for k, v in version.items() if not _is_test(k)}, **suite})
             for suite in suites
         ]
         result[label] = "/".join(statuses)
@@ -248,8 +263,8 @@ def agent(cfg, task, base, started, active, ask=timed_request):
         if cfg.get("unified"):
             try:
                 submitted = step(base, state, reply.get("content"), task=task)
-            except ValueError:
-                info["status"] = "invalid_action"
+            except ValueError as error:
+                info.update(status="invalid_action", format_reason=action_reason(error))
                 break
             if submitted is not None:
                 info.update(status="ok", content=submitted)
@@ -376,11 +391,18 @@ def brief(task, base, state):
             else "For proposed edits, even when told not to apply them, put complete updated files "
             'in {"action":"finish","files":{"path":"complete text"},"answer":""}. '
             "This replaces code fences and edit blocks requested as a delivery format. "
+            "Virtual tests use in-memory Python unittest with no project filesystem, writable "
+            "temp directory or installed project dependencies. Leave integration runs to the parent. "
             "For analysis or a report only, use "
             '{"action":"finish","files":{},"answer":"..."}. '
             "Return one JSON action with escaped newlines and quotes. No text outside the object."
         ),
     }
+
+
+def action_reason(error):
+    """Report the protocol failure without recording arbitrary exception text."""
+    return "outside_snapshot" if str(error) == "outside snapshot" else "invalid_action"
 
 
 def step(base, state, action, *, task=""):
@@ -410,17 +432,26 @@ def step(base, state, action, *, task=""):
         if (
             not isinstance(changed, dict)
             or not isinstance(answer, str)
-            or not all(k in base and isinstance(v, str) for k, v in changed.items())
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in changed.items())
         ):
             raise ValueError("invalid proposal")
         if (changed or overlay) and _REVIEW.match(task):
             raise ValueError("read-only task cannot propose edits")
-        overlay.update({k: v.replace("\r\n", "\n") for k, v in changed.items()})
+        # A worker can try a temporary unittest module. Only declared paths survive this action.
+        scratch = changed.keys() - base.keys()
+        if scratch and (
+            label != "test"
+            or not all(
+                _is_test(k) and all(p.isidentifier() for p in k[:-3].split("/")) for k in scratch
+            )
+        ):
+            raise ValueError("outside snapshot")
+        overlay.update({k: v.replace("\r\n", "\n") for k, v in changed.items() if k in base})
         if label == "finish":
             if not (overlay or answer.strip()):
                 raise ValueError("empty proposal")
             return {"files": dict(overlay), "answer": "" if overlay else answer}
-        result = check({**base, **overlay})
+        result = check({**base, **overlay, **{k: changed[k] for k in scratch}})
     else:
         raise ValueError("unknown action")
     seen.append(key)

@@ -65,6 +65,19 @@ class HandoffFlow(unittest.TestCase):
     def deliver(self, **kw):
         return handoff.deliver(self.store.folder, self.cfg, self.event(**kw))
 
+    def test_transient_tests_do_not_forfeit_a_ready_pair(self):
+        self.publish_b()
+        files = {"a.py": "x=4", "test_probe_sandbox.py": "import unittest"}
+        with patch("shadowgauge.shadow_agent.check", return_value="pass") as check:
+            result = self.deliver(response=json.dumps({"action": "test", "files": files}))
+        self.assertEqual(result["decision"], "block")
+        check.assert_called_once_with(files)
+        unit = handoff.get(self.store, self.rid)
+        self.assertEqual(unit["state"]["overlay"], {"a.py": "x=4"})
+        result = self.deliver(response=json.dumps({"action": "finish"}))
+        self.assertNotIn("test_probe_sandbox.py", result["modifiedResponse"])
+        self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "review")
+
     def test_concurrent_delivery_keeps_first_receipt(self):
         self.publish_b()
         original = handoff.offer
