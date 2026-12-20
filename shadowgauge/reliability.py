@@ -284,6 +284,8 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "resume_ms": None,
         "invalid_submissions": None,
         "replacements": arm.get("replacements"),
+        "json_error": arm.get("json_error"),
+        "finish_reason": arm.get("finish_reason"),
         "request_id": arm.get("request_id"),
         "request_time": arm.get("request_time"),
         "retry_of_id": arm.get("retry_of_id"),

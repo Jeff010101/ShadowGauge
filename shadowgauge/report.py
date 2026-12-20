@@ -946,6 +946,8 @@ def reliability_section(rows, folder):
         "resume_ms",
         "invalid_submissions",
         "replacements",
+        "json_error",
+        "finish_reason",
     )
     _csv(
         folder / "reliability.csv",

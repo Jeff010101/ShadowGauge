@@ -20,6 +20,7 @@ from pathlib import Path
 from .metrics import WORKER_POLICY, incomplete_delivery
 from .provider import (
     EXACT_EDITS,
+    MIXED_EDITS,
     api_key,
     check_service,
     edited_files,
@@ -363,8 +364,10 @@ def shared_brief(path, task, base, kind, *, exact=False):
         brief = {"task": task, "files": files_wire(base)}
     else:
         brief = {"path": path, "task": task, "content": base}
-    if exact and kind != "artifact" and (all(base.values()) if isinstance(base, dict) else base):
-        brief["response_contract"] = EXACT_EDITS
+    if exact and kind != "artifact":
+        sources = base.values() if isinstance(base, dict) else (base,)
+        if any(sources):
+            brief["response_contract"] = EXACT_EDITS if all(sources) else MIXED_EDITS
     return brief
 
 
@@ -1065,7 +1068,7 @@ class Engine:
                 "SELECT json_extract(data,'$.payload.file'), json_type(data,'$.payload.file'), json_extract(data,'$.kind'), json_extract(data,'$.cli_pair'), ts, "
                 "CASE WHEN ? THEN json_extract(data,'$.payload.base') END "
                 "FROM runs WHERE id=? AND json_extract(data,'$.stage')='running'",
-                (edits is not None, pair),
+                (edits is not None or files is not None, pair),
             ).fetchone()
         if not row:
             raise ValueError("Expected one complete submission for an active pair.")
@@ -1078,7 +1081,7 @@ class Engine:
                 base = json.loads(row[5]) if row[1] == "array" else row[5]
                 text = edited_files(base, edits, None if row[1] == "array" else row[0])
             elif row[1] == "array" and row[2] != "answer" and row[0] != "[]":
-                text = proposed_files(files, json.loads(row[0]))
+                text = proposed_files(files, json.loads(row[5]) if files is not None else {})
             else:
                 text = proposal(content)
         except ValueError:

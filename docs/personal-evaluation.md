@@ -128,7 +128,9 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 
 ## CLI evidence
 
-For edits to existing, nonempty files, both workers may send full files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. Omitted files retain their original contents. The reviewer sees the reconstructed proposals without the transport format. New files require full contents.
+For edits to existing files, both workers may send complete files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. When the same task adds a file, an edit with an empty search string supplies the entire new file. Use the same form to populate an empty file. Omitted existing files stay unchanged, including empty files. The reviewer sees complete reconstructed proposals.
+
+For malformed JSON proposals, `reliability.csv` records the parser category in `json_error` and whether the endpoint reported a normal stop in `finish_reason`. An unexpected end alone cannot establish a service cutoff. Explicit length stops are classified as `output_limit` separately.
 
 In unified CLI mode, the first `sg_review` freezes which proposals the parent sees. The parent never waits for a missing candidate. A pair that the parent never fetched counts as a delegation and carries any measured usage. It stays out of the handoff denominator.
 

@@ -118,7 +118,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
 
         return shared_brief(path, "rename x", base, "fix", exact=True)
 
-    def test_shared_brief_exact_contract_only_for_existing_sources(self):
+    def test_shared_brief_exact_contract_requires_a_nonempty_source(self):
         from shadowgauge.core import shared_brief
         from shadowgauge.provider import EXACT_EDITS
 
@@ -129,11 +129,66 @@ class ExampleAPICredentialTests(unittest.TestCase):
         for brief in (
             self.exact_brief(None),
             self.exact_brief("", "a.py"),
-            self.exact_brief({"a.py": "x\n", "new.py": None}, None),
+            self.exact_brief({"a.py": "", "new.py": None}, None),
             shared_brief("a.py", "t", "x\n", "fix"),
             shared_brief(None, "t", {"a.py": "x\n"}, "answer", exact=True),
         ):
             self.assertNotIn("response_contract", brief)
+
+    def test_exact_edits_mixed_existing_and_new(self):
+        mixed = self.exact_brief({"a.py": "x = 1\n", "new.py": None}, None)
+        from shadowgauge.provider import MIXED_EDITS
+
+        self.assertEqual(mixed["response_contract"], MIXED_EDITS)
+        old = {"path": "a.py", "old": "x = 1", "new": "x = 2"}
+        create = {"path": "new.py", "old": "", "new": "y = 1\n"}
+        full = {
+            "files": [{"path": "a.py", "content": "x = 9\n"}, {"path": "new.py", "content": "z\n"}]
+        }
+        with patch("http.client.HTTPSConnection") as https:
+            for payload, expected in (
+                ({"edits": [old, create]}, {"a.py": "x = 2\n", "new.py": "y = 1\n"}),
+                ({"edits": [create]}, {"a.py": "x = 1\n", "new.py": "y = 1\n"}),
+                (full, {"a.py": "x = 9\n", "new.py": "z\n"}),
+            ):
+                with self.subTest(payload=payload):
+                    self.unit_reply(https, json.dumps(payload))
+                    out = request(self.service, mixed)
+                    self.assertEqual(out["status"], "ok")
+                    self.assertEqual(out["content"], expected)
+        bad = (
+            [old],  # new target missing
+            [create, create],  # identical duplicate
+            [old, dict(create, new="q\n"), create],  # two creations
+            [dict(create, old="y")],  # nonempty old on new file
+            [dict(create, new="")],  # empty creation
+            [dict(old, old="")],  # empty old on existing
+            [dict(old, old="missing"), create],  # no match
+            [{"path": "new.py", "old": ""}],  # malformed
+            [dict(create, path="other.py")],  # outside snapshot
+        )
+        for edits in bad:
+            with self.subTest(edits=edits), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, json.dumps({"edits": edits}))
+                out = request(self.service, mixed)
+                self.assertEqual(out["status"], "invalid")
+                self.assertNotIn("content", out)
+        self.assertFalse((self.ws / "new.py").exists())
+
+    def test_unchanged_empty_file_is_preserved_in_both_formats(self):
+        base = {"a.py": "v = 1", "__init__.py": ""}
+        brief = self.exact_brief(base, None)
+        expected = base | {"a.py": "v = 2"}
+        with patch("http.client.HTTPSConnection") as https:
+            for payload in (
+                {"edits": [{"path": "a.py", "old": "1", "new": "2"}]},
+                {"files": [{"path": k, "content": v} for k, v in expected.items()]},
+            ):
+                self.unit_reply(https, json.dumps(payload))
+                self.assertEqual(request(self.service, brief)["content"], expected)
+            invalid = {"files": [{"path": k, "content": ""} for k in base]}
+            self.unit_reply(https, json.dumps(invalid))
+            self.assertEqual(request(self.service, brief)["status"], "invalid")
 
     def test_exact_edits_valid_single_and_multi(self):
         from shadowgauge.provider import EXACT_EDITS
@@ -406,6 +461,28 @@ class ExampleAPICredentialTests(unittest.TestCase):
 
             self.unit_reply(https, "Explanation.\n" + final)
             self.assertNotEqual(request(self.service, {"mode": "answer"})["status"], "ok")
+
+    def test_invalid_proposal_keeps_only_structural_diagnostics(self):
+        from shadowgauge.reliability import executions
+
+        with patch("http.client.HTTPSConnection") as https:
+            for text, reason in (
+                ('{"content":"' + self.secret, "unexpected_end"),
+                ('{"content":"a\nb"}', "control_character"),
+                ("{} " + self.secret, "extra_data"),
+                (self.secret, "invalid_start"),
+                (r'{"content":"\q"}', "invalid_escape"),
+                ('{"key" "value"}', "syntax"),
+            ):
+                with self.subTest(reason=reason):
+                    self.unit_reply(https, text)
+                    out = request(self.service, self.exact_brief("x"))
+                    self.assertEqual(out["format_reason"], "invalid_json")
+                    self.assertEqual(out["json_error"], reason)
+                    self.assertEqual(out["finish_reason"], "missing")
+                    self.assertNotIn(self.secret, json.dumps(out))
+                    rows = executions([{"ts": 1, "b": out}], [])
+                    self.assertEqual(rows[0]["json_error"], reason)
 
     def test_blind_invalid_reports_structure_only_reason(self):
         with patch("http.client.HTTPSConnection") as https:

@@ -407,6 +407,60 @@ class CliPairsTest(unittest.TestCase):
         cli_pairs.run(self.folder, rid)
         self.timed.assert_not_called()
 
+    def test_mixed_new_file_edits_both_arms_without_writes(self):
+        from shadowgauge.provider import MIXED_EDITS
+
+        files = {"app.py": NATIVE, "new.py": "y = 1\n"}
+        self.timed.side_effect = [dict(CANDIDATE, content=files)]
+        self.cfg["all_tasks"] = True
+        ticket = self.engine.prepare(
+            paths=["app.py", "new.py"], task="Add new.py.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        reply = self.worker.worker(ticket)
+        rid = reply["pair"]
+        self.assertEqual(reply["brief"]["response_contract"], MIXED_EDITS)
+        cli_pairs.run(self.folder, rid)
+        self.assertEqual(self.timed.call_args.args[1], reply["brief"])
+        old = {"path": "app.py", "old": "return 1", "new": "return 3"}
+        create = {"path": "new.py", "old": "", "new": "y = 1\n"}
+        for edits in (
+            [old],
+            [create, create],
+            [dict(create, old="y")],
+            [dict(create, new="")],
+            [dict(old, old=""), create],
+            [{"path": "new.py", "new": "y"}],
+            [],
+        ):
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                self.worker.worker(rid, context="shared_only", edits=edits)
+        with self.assertRaises(ValueError):
+            self.worker.worker(rid, context="shared_only", edits=[old, create], content=NATIVE)
+        self.worker.worker(rid, context="shared_only", edits=[old, create])
+        row = self._row(rid)
+        self.assertEqual(row["payload"]["attempts"]["a"], files)
+        self.assertEqual(row["payload"]["attempts"]["b"], files)  # identical arms
+        self.assertEqual(row["a"]["replacements"], 2)
+        review = self.engine.review(rid)
+        for c in review["candidates"].values():
+            self.assertEqual({f["path"]: f["content"] for f in c["files"]}, files)
+        self.assertEqual((self.root / "app.py").read_text(), BASE)
+        self.assertFalse((self.root / "new.py").exists())
+        self.timed.assert_called_once()
+
+    def test_mixed_new_file_accepts_full_files(self):
+        self.cfg["all_tasks"] = True
+        ticket = self.engine.prepare(
+            paths=["app.py", "new.py"], task="Add new.py.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        full = [{"path": "app.py", "content": NATIVE}, {"path": "new.py", "content": "z\n"}]
+        self.worker.worker(rid, context="shared_only", files=full)
+        self.assertEqual(
+            self._row(rid)["payload"]["attempts"]["a"], {"app.py": NATIVE, "new.py": "z\n"}
+        )
+        self.assertFalse((self.root / "new.py").exists())
+
     def test_edit_submission_is_atomic_and_review_only_shows_complete_files(self):
         from shadowgauge.protocol import handle
 
