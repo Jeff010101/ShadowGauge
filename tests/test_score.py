@@ -135,6 +135,13 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(out["distinct_reviewer"]["choice"], dict(expected, b=0))
         self.assertEqual(out["live"]["adopted"], {"a": 1, "b": 0})
 
+    def test_matching_visible_context_alone_does_not_make_environments_equal(self):
+        path, _ = self.export([pair(1, parity=False, comparable=True, parent_vote="b")])
+        result = score_export(path)
+        for cohort in ("live", "distinct_reviewer"):
+            self.assertEqual(result[cohort]["reviews"], 0)
+            self.assertEqual(sum(result[cohort]["choice"].values()), 0)
+
     def test_incomplete_multi_call_usage_and_legacy_header(self):
         b = {"status": "ok", "calls": 2, "input": 4, "output": 5}
         path, summary = self.export(
