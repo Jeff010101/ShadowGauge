@@ -238,7 +238,7 @@ def enabled(db, folder, cfg, cap):
     return row[0]
 
 
-def reserve(folder, cfg, cap, kind, stamp, phase=None):
+def reserve(folder, cfg, cap, kind, stamp, phase=None, *, claim=None):
     with ledger(folder) as db:
         key = enabled(db, folder, cfg, cap)
         if isinstance(cap, FollowUp):
@@ -262,6 +262,8 @@ def reserve(folder, cfg, cap, kind, stamp, phase=None):
         metadata = {"status": "started"}
         if phase:
             metadata["phase"] = phase
+        if claim:
+            metadata.update(claim=claim, dispatched=False)
         # A client can exit before record() supplies an outcome.
         if isinstance(cap, FollowUp) and key in cfg.get("continued_sessions", {}):
             metadata["continued"] = True
@@ -280,7 +282,7 @@ def record(folder, ref, stats, changes):
                 (ref, json.dumps([digest(p) for p in changes])),
             )
         db.execute(
-            "UPDATE calls SET data=json_patch(data,?),expected=? WHERE id=?",
+            "UPDATE calls SET data=json_patch(json_remove(data,'$.claim'),?),expected=? WHERE id=?",
             (json.dumps(stats), digest(changes) if changes else None, ref),
         )
 
@@ -333,6 +335,7 @@ def rows(folder, since=0):
             if call["session"] in sessions:
                 session = sessions[call["session"]]
                 info = dict(kind=call["kind"], started=call["started"], **json.loads(call["data"]))
+                info.pop("claim", None)
                 if info.get("phase") and "receipts" in session:
                     info["received"] = digest(call["id"]) in session["receipts"]
                 if info.get("continued") and not session["policy"].startswith("mixed-"):

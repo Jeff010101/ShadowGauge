@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -94,7 +95,12 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
         raise ValueError("deadline")
     if guidance:
         brief["assignment"] = guidance
-    ref = store.reserve(folder, cfg, cap, kind, digest(brief), phase=phase)
+    # A short-lived adaptive hook cannot wait for a slow request to report usage.
+    isolated = phase and Path(sys.argv[0]).resolve() == Path(cfg.get("entry", ""))
+    stamp = digest(brief)
+    ref = store.reserve(
+        folder, cfg, cap, kind, stamp, phase=phase, claim=stamp if isolated else None
+    )
     stats = {
         "status": "error",
         "files": len(files),
@@ -109,8 +115,13 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
             stats["status"] = "paused" if (folder / "paused").exists() else "deadline"
             stats["dispatched"] = False
         else:
-            stats["dispatched"] = True
-            job = start_request(cfg["b"], brief)
+            if isolated:
+                from .pilot_request import bridge
+
+                job = start_request(cfg["b"], brief, runner=bridge(folder, cfg, ref, deadline))
+            else:
+                stats["dispatched"] = True
+                job = start_request(cfg["b"], brief)
             reply = collect(job, start, deadline - start, deadline_status="deadline")
             # A finished request can miss the handoff deadline. Keep its meter,
             # never its proposal, and never wait for a late request.
@@ -121,6 +132,7 @@ def delegate(folder, cfg, cap, kind, task, files, targets, deadline, *, phase=No
                     k: reply[k]
                     for k in (
                         "status",
+                        "dispatched",
                         "ms",
                         "input",
                         "output",

@@ -65,6 +65,20 @@ class ReplayTest(unittest.TestCase):
         self.assertIn("deadline", statuses)
         self.assertEqual(verify_report(saved), [])
 
+    def test_late_meter_is_separate_from_delivery_and_can_be_recomputed(self):
+        rows = _rows()
+        call = rows[1]["calls"][1]
+        call.update(request_ms=7100, request_status="ok", input=10, output=4)
+        saved = self._save(rows)
+        late = next(i for i in saved["incidents"] if i["status"] == "deadline")
+        self.assertEqual((late["group"], late["ms"]), ("local", 5000))
+        self.assertEqual((late["request_status"], late["request_ms"]), ("ok", 7100))
+        self.assertEqual(verify_report(saved), [])
+        late["request_ms"] += 1
+        self.assertIn("incidents", verify_report(saved))
+        call.update(request_status="<unknown>", request_ms=-2)
+        self.assertNotIn("request_status", json.dumps(self._save(rows)["incidents"]))
+
     def test_malformed_check_values_remain_in_raw_rows_only(self):
         rows = _rows()
         rows[0].update(independent=None, generated=True)

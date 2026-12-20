@@ -657,13 +657,13 @@ def _seal_results(r, a, b, elapsed_ms):
     p["attempts"] = {"a": a.get("content"), "b": b.get("content")}
 
 
-def start_request(service, brief, save=None):
+def start_request(service, brief, save=None, *, runner=None):
     job = futures.Future()
     deadline = time.monotonic() + service["timeout"]
 
     def fire():
         try:
-            candidate = timed_request(service, brief)
+            candidate = (runner or timed_request)(service, brief)
         except (OSError, ValueError, TypeError, OverflowError):
             candidate = {"status": "internal_error"}
         # A late response cannot be recovered. Do not reopen a finished

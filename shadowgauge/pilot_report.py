@@ -113,6 +113,15 @@ def incidents(rows):
                     r"[a-zA-Z0-9_][a-zA-Z0-9_:/.-]{0,99}", value
                 ):
                     item[key] = value
+            if status == "deadline":
+                outcome = call.get("request_status")
+                if isinstance(outcome, str) and (
+                    outcome == "ok" or _classify(outcome)[1] != "unknown"
+                ):
+                    item["request_status"] = outcome
+                    duration = _num(call.get("request_ms"))
+                    if duration is not None and 0 <= duration < float("inf"):
+                        item["request_ms"] = duration
             for key in ("ms", "started"):
                 n = _num(call.get(key))
                 if n is not None and n >= 0:
@@ -133,6 +142,8 @@ def _incident_table(events):
             "Category",
             "Status",
             "Duration ms",
+            "Request outcome",
+            "Request ms",
             "Requested model",
             "Returned model",
         ),
@@ -148,6 +159,8 @@ def _incident_table(events):
                 GROUPS[e["group"]],
                 e["status"],
                 e.get("ms"),
+                e.get("request_status"),
+                e.get("request_ms"),
                 e.get("requested"),
                 e.get("model"),
             ]

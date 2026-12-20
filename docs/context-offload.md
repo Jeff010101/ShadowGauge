@@ -48,7 +48,7 @@ Copilot totals include the parent and subagents. Combined tokens add external AP
 
 A session continued under a changed policy keeps its original assignment and is marked as mixed once it starts a follow-up under the new policy. A call still marked `started` has no recorded outcome. An interruption can leave it in that state even if the service processed the request.
 
-In `pilot.json`, compare the selected `model` with `actual_models` reported on parent messages. An Auto selection can resolve to a single model for the whole session. For failed calls, check `rows[].calls[]` for a recognized request ID, timestamp and failure details. Keep these private. A local `deadline` alone cannot establish whether the service failed or how much work it did.
+In `pilot.json`, compare the selected `model` with `actual_models` reported on parent messages. An Auto selection can resolve to a single model for the whole session. For failed calls, check `rows[].calls[]` for a recognized request ID, timestamp and failure details. Keep these private. A local `deadline` means the draft missed the handoff. For adaptive hooks, a request already in flight can finish after the hook exits. ShadowGauge can then fill in `request_status`, `request_ms` and any usage returned. The original delivery outcome stays unchanged. A late draft never reaches the editor. The request duration overlaps the hook wait. Count its tokens once as part of candidate usage. If the process ends before metering, leave usage unknown.
 
 Use [pause, resume or uninstall](user-guide.md#data-and-controls) to manage the experiment.
 

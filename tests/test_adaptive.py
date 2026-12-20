@@ -1,9 +1,12 @@
 """Adaptive dispatch against a real loopback endpoint and synthetic Copilot events."""
 
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,7 +14,7 @@ from unittest.mock import patch
 
 from shadowgauge import pilot_store as store
 from shadowgauge.adaptive import after_tool
-from shadowgauge.demo import config, fixture
+from shadowgauge.demo import Fixture, config, fixture
 from shadowgauge.integrations import install, load, session_start
 from shadowgauge.intent import category
 from shadowgauge.offload import Evidence, offload
@@ -79,6 +82,118 @@ class AdaptiveTest(unittest.TestCase):
                 **extra,
             },
         )
+
+    def _hook_process(self, wait):
+        cfg = dict(
+            config(self.root, self.api),
+            pilot="hybrid",
+            strategy="adaptive",
+            client="vscode",
+            allow=["*.py"],
+            budget=1,
+            wait=wait,
+        )
+        entry = Path("sg.py").resolve()
+        install(self.folder, entry, cfg, True)
+        event = dict(self.event, initialPrompt="Review calc.py for errors.", source="new")
+        return subprocess.run(
+            [sys.executable, "-E", str(entry), "session-start", str(self.folder)],
+            input=json.dumps(event).encode(),
+            capture_output=True,
+            cwd=self.root,
+            env=dict(os.environ, HOME=str(self.tmp), USERPROFILE=str(self.tmp)),
+            timeout=15,
+            check=True,
+        )
+
+    def test_adaptive_call_after_hook_exit_only_fills_its_meter(self):
+        arrived, release = threading.Event(), threading.Event()
+        original = Fixture.do_POST
+
+        def hold(request):
+            arrived.set()
+            release.wait(timeout=20)
+            original(request)
+
+        self.api.script.responses["ok"]["summary"] = "private late draft"
+        with patch.object(Fixture, "do_POST", hold):
+            try:
+                proc = self._hook_process(2)
+                self.assertTrue(arrived.is_set())
+                self.assertEqual(json.loads(proc.stdout), {})
+                pending = store.rows(self.folder)[0]["calls"][0]
+                self.assertEqual(pending["status"], "deadline")
+                self.assertNotIn("input", pending)
+            finally:
+                release.set()
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            calls = store.rows(self.folder)[0]["calls"]
+            if calls[0].get("request_status"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.api.script.requests), 1)
+        call = calls[0]
+        self.assertEqual((call["status"], call["request_status"]), ("deadline", "ok"))
+        self.assertEqual(call["ms"], pending["ms"])
+        self.assertGreater(call["request_ms"], 0)
+        self.assertEqual(call["input"], 96)
+        self.assertGreater(call["output"], 0)
+        for text in ("private late draft", "calc.py", "claim", "content", "edits"):
+            self.assertNotIn(text, json.dumps(call))
+
+    def test_meter_cannot_repeat_an_existing_call_or_restore_deleted_ledger(self):
+        from shadowgauge.core import digest
+        from shadowgauge.pilot_request import _call
+
+        self.setup_hook()
+        cap = store.upcoming(self.folder, self.cfg, SID, "after_edit")
+        brief = {"mode": "work", "task": "Review calc.py"}
+        ref = store.reserve(
+            self.folder,
+            self.cfg,
+            cap,
+            "review",
+            digest(brief),
+            phase="after_edit",
+            claim=digest(brief),
+        )
+        args = self.folder, ref, self.cfg["backup"], store.policy(self.cfg), time.monotonic() + 20
+        with patch(
+            "shadowgauge.core.timed_request", return_value={"status": "http_429"}
+        ) as request:
+            self.assertFalse(_call(*args, {})["dispatched"])
+            self.assertEqual(_call(*args, brief)["status"], "http_429")
+            self.assertFalse(_call(*args, brief)["dispatched"])
+            request.assert_called_once()
+            self.assertEqual(store.rows(self.folder)[0]["calls"][-1]["request_status"], "http_429")
+
+        def uninstall(service, packet):
+            (self.folder / "pilot.sqlite").unlink()
+            return {"status": "ok", "input": 5}
+
+        other = store.upcoming(self.folder, self.cfg, SID, "after_failure")
+        ref = store.reserve(
+            self.folder,
+            self.cfg,
+            other,
+            "debug",
+            digest(brief),
+            phase="after_failure",
+            claim=digest(brief),
+        )
+        with patch("shadowgauge.core.timed_request", side_effect=uninstall):
+            _call(self.folder, ref, *args[2:], brief)
+        self.assertFalse((self.folder / "pilot.sqlite").exists())
+
+    def test_adaptive_call_in_time_delivers_once(self):
+        result = self._hook_process(8)
+        self.assertIn("evidence", json.loads(result.stdout)["additionalContext"])
+        self.assertEqual(len(self.api.script.requests), 1)
+        call = store.rows(self.folder)[0]["calls"][0]
+        self.assertEqual((call["status"], call["request_status"]), ("advice", "ok"))
+        self.assertEqual(call["input"], 96)
 
     def test_parallel_roles_real_delivery_and_independent_followups(self):
         self.assertEqual(category(PROMPT), "implement")

@@ -42,6 +42,7 @@ def parser():
         "session-start",
         "pilot-prompt",
         "pilot-tool",
+        "pilot-request",
         "pair-prompt",
         "pair-tool",
     ):
@@ -301,6 +302,10 @@ def main():
             )
         )
         return
+    if args.action == "pilot-request":
+        from shadowgauge.pilot_request import run
+
+        return run(args.folder)
     if args.action == "pair-run":
         from shadowgauge.cli_pairs import run
 
