@@ -271,6 +271,102 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(len(self._spawned(rid, "--review")), 1)
         self.assertEqual(self._row(rid)["payload"]["attempts"]["b"], CANDIDATE["content"])
 
+    def _by_path(self, service, brief):
+        self.calls.append((service, json.loads(json.dumps(brief))))
+        return dict(CANDIDATE, content=self.outputs[brief["path"]])
+
+    def _open(self, path):
+        ticket = self.engine.prepare(path, f"Change f in {path}.", "fix", self.handle)["ticket"]
+        return ticket, self.worker.worker(ticket)["pair"]
+
+    def _parallel(self):
+        (self.root / "lib.py").write_text(BASE)
+        self.outputs = {"app.py": CANDIDATE["content"], "lib.py": "def f():\n    return 5\n"}
+        self.timed.side_effect = self._by_path
+        return self._open("app.py"), self._open("lib.py")
+
+    def test_recover_after_b_offers_only_candidate_without_credit(self):
+        (_, r1), (t2, r2) = self._parallel()
+        self.assertNotEqual(r1, r2)
+        cli_pairs.run(self.folder, r1)
+        cli_pairs.run(self.folder, r2)
+        self.assertEqual(sorted(c[1]["path"] for c in self.calls), ["app.py", "lib.py"])
+
+        # Ticket 1: ordinary two-sided review, take B.
+        self._submit(r1)
+        self.assertEqual(self._row(r1)["handoff"], "review")
+        b1 = self._label(r1, "b")
+        cands = self.engine.review(r1)["candidates"]
+        self.assertEqual(cands[b1]["content"], self.outputs["app.py"])
+        self.assertEqual(cands[self._label(r1, "a")]["content"], NATIVE)
+        self.engine.choose(r1, b1, "B correct", alignment="matched", quality=b1, acceptable="both")
+
+        # Ticket 2: native interrupted, parent recovers. Only B, held as "recover".
+        out = self.engine.recover(t2)
+        self.assertEqual(out.get("pair"), r2)
+        self.assertNotIn("ticket", out)
+        with self.assertRaises(ValueError):
+            self._submit(r2)
+        self.assertEqual(self.engine.recover(t2)["pair"], r2)
+        row = self._row(r2)
+        self.assertEqual((row["stage"], row["handoff"]), ("ready", "recover"))
+        self.assertIsNone(row["payload"]["attempts"]["a"])
+        b2 = self._label(r2, "b")
+        cands = self.engine.review(r2)["candidates"]
+        self.assertIsNone(cands[self._label(r2, "a")])
+        self.assertEqual(cands[b2]["content"], self.outputs["lib.py"])
+        self.engine.choose(r2, b2, "only available", alignment="matched", quality=b2)
+        row = self._row(r2)
+        self.assertFalse(row["score_eligible"])
+        self.assertEqual(row["a"]["status"], "interrupted")
+        self.assertEqual(row["exclude_reason"], "missing_native")
+        self.assertEqual((row["quality"], row["acceptable"]), ("unknown", "unknown"))
+
+        # Apply and confirm both files, each against its own pair.
+        (self.root / "app.py").write_text(self.outputs["app.py"])
+        (self.root / "lib.py").write_text(self.outputs["lib.py"])
+        self.assertTrue(self.engine.confirm(r1)["verified"])
+        self.assertTrue(self.engine.confirm(r2)["verified"])
+
+        # No cross-attribution, no second request, no preference or win from ticket 2.
+        one, two = self._row(r1), self._row(r2)
+        self.assertEqual((one["handoff"], two["handoff"]), ("review", "recover"))
+        self.assertEqual((one["selected"], two["selected"]), ("b", "b"))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self._spawned(r2)), 1)
+        self.assertEqual(self._spawned(r2, "--review"), [])
+        rows = [cli_pairs.observation(r) for r in (one, two)]
+        self.assertIsNone(rows[1]["parent_vote"])
+        h = shadow_review.handoffs(rows)
+        self.assertEqual(h["paths"], {"review": 1, "recover": 1})
+        self.assertEqual(h["reviews"], 1)
+        self.assertEqual(h["recovered"], 1)
+        self.assertEqual(h["adopted"], {"a": 0, "b": 1})
+        events = reliability.executions([], rows)
+        self.assertEqual(sum(e["group"] == "interrupted" for e in events), 1)
+
+    def test_recover_pending_candidate_resumes_without_duplicate_call(self):
+        ticket, rid = self._open("app.py")
+        out = self.engine.recover(ticket)
+        self.assertEqual(self.worker.worker(out["ticket"])["pair"], rid)
+        self.assertEqual(len(self._spawned(rid)), 1)
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.assertEqual(self._row(rid)["handoff"], "review")
+        self.assertEqual(self.engine.recover(out["ticket"])["pair"], rid)
+        self.timed.assert_called_once()
+
+    def test_readback_requires_an_edit_checkpoint(self):
+        row = {
+            "kind": "answer",
+            "stage": "decided",
+            "selected": "b",
+            "handoff": "review",
+        }
+        self.assertNotIn("selected", cli_pairs.observation(row))
+        row.update(kind="fix", stage="unchanged", readback="match")
+        self.assertEqual(cli_pairs.observation(row)["selected"], "unchanged")
+
     def test_candidate_choice_verifies_adoption(self):
         rid, _ = self._begin()
         cli_pairs.run(self.folder, rid)
@@ -287,6 +383,7 @@ class CliPairsTest(unittest.TestCase):
         obs = cli_pairs.observation(row)
         self.assertTrue(obs["verified"])
         self.assertEqual(obs["parent_vote"], "b")
+        self.assertEqual(obs["selected"], "b")
 
     def test_mismatched_direct_edit_gets_no_credit(self):
         rid, _ = self._begin()
@@ -295,9 +392,16 @@ class CliPairsTest(unittest.TestCase):
         b_label = self._label(rid, "b")
         self.engine.review(rid)
         self.engine.choose(rid, b_label, "candidate", alignment="matched")
+        pending = cli_pairs.observation(self._row(rid))
+        self.assertEqual(pending["parent_vote"], "b")
+        self.assertNotIn("selected", pending)
         (self.root / "app.py").write_text("def f():\n    return 99\n")
         self.assertFalse(self.engine.confirm(rid)["verified"])
         self.assertEqual(self._row(rid)["readback"], "text_mismatch")
+        obs = cli_pairs.observation(self._row(rid))
+        self.assertFalse(obs["verified"])
+        self.assertEqual(obs["parent_vote"], "b")
+        self.assertEqual(obs["selected"], "unmatched")
 
     def test_pause_during_request_keeps_usage_without_sending_for_review(self):
         rid, _ = self._begin()

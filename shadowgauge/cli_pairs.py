@@ -148,13 +148,21 @@ def observation(r):
         comparable=aligned,
         parent_model=r.get("judge_model"),
         verified=r["stage"] == "verified" and not r.get("identical"),
-        parent_vote=None if late else r.get("selected") or r.get("decision"),
+        parent_vote=(r.get("selected") or r.get("decision"))
+        if r.get("handoff") == "review"
+        else None,
         source_count=r.get("file_count"),
     )
     if r.get("handoff"):
         out["ready"] = not late
-    if r.get("identical") and r["stage"] == "verified":
-        out["selected"] = "same"
+    # The shared report uses selected for file evidence. A vote alone has no readback.
+    out.pop("selected", None)
+    if r["stage"] == "verified":
+        out["selected"] = "same" if r.get("identical") else r.get("selected")
+    elif r["stage"] == "unchanged":
+        out["selected"] = "unchanged"
+    elif r.get("readback") in ("text_mismatch", "artifact_mismatch"):
+        out["selected"] = "unmatched"
     if r.get("candidate_finished") and r.get("cutoff"):
         out["lead_ms"] = round(1000 * (r["cutoff"] - r["candidate_finished"]))
     out.update(r.get("evaluation", {}))

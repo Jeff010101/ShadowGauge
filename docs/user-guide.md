@@ -147,6 +147,8 @@ Start a new session after installation. For remote development, install where th
 
 For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. On native submission the available proposals are fixed. If only one is available the parent can continue immediately. A late proposal can receive a separate background verdict. Generated artifacts retain the paired rendering and inspection workflow.
 
+If the native worker starts but returns no pair ID, the parent can call `sg_recover` once. A completed candidate is available for immediate review. Otherwise the native worker can resume with the original inputs. Recovery with one proposal counts separately from a blind comparison. The Readback column shows no file match until the parent checks the files.
+
 Check `shadow.requests`, `shadow.handoff` and `latest` in status. Use `pairs.csv` for MCP decisions and `shadow.csv` for delivery and background outcomes. These views can describe the same task. Ordinary CLI agents without a ticket contribute to observed dispatch counts when the client reports them. Their outputs are not automatically paired. Direct edit comparisons require a visible edit target before the write and a stop hook. Arbitrary shell writes can be missed.
 
 Codex and Claude Code also accept `--paired` for the original workflow that waits for the candidate up to its timeout.

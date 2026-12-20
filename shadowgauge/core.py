@@ -432,6 +432,23 @@ class Store:
                 and not run.get("retried")
                 and time.time() - run["ts"] < TICKET_TTL
             ):
+                candidate = run["payload"].get("candidate") or {}
+                if (
+                    run.get("cli_pair")
+                    and candidate.get("status") == "ok"
+                    and candidate.get("content") is not None
+                ):
+                    # The parent reported a missing worker result. Offer B without redispatch.
+                    ms = round(1000 * (time.time() - run["ts"]))
+                    _seal_results(run, {"status": "interrupted", "ms": ms}, candidate, ms)
+                    db.execute(
+                        "UPDATE runs SET data=? WHERE id=?",
+                        (json.dumps(run), run["id"]),
+                    )
+                    return {
+                        "pair": run["id"],
+                        "next": "Call sg_review now. Review the sole proposal or reject it.",
+                    }
                 new = secrets.token_hex(16)
                 run["retried"] = True
                 run["payload"]["ticket_hash"] = digest(new)
@@ -506,6 +523,29 @@ class Store:
 
 def scrub(worker):
     return {k: v for k, v in worker.items() if k != "content"}
+
+
+def _seal_results(r, a, b, elapsed_ms):
+    """Freeze the available proposals under the same write lock as candidate delivery."""
+    order = ["a", "b"] if secrets.randbits(1) else ["b", "a"]
+    p = r["payload"]
+    if r.get("cli_pair"):
+        if a.get("content") is None:
+            way, first = "recover", "b"
+        elif b.get("status") == "ok" and b.get("content") is not None:
+            way, first = "review", order[0]
+        else:
+            way, first = "native", "a"
+        r.update(
+            handoff=way,
+            identical=a.get("content") == b.get("content"),
+            cutoff=time.time(),
+            presented_first=first,
+        )
+    r.update(stage="ready", a=scrub(a), b=scrub(b), elapsed_ms=elapsed_ms)
+    p.pop("candidate", None)
+    p["map"] = dict(zip(LABELS, order))
+    p["attempts"] = {"a": a.get("content"), "b": b.get("content")}
 
 
 def start_request(service, brief, save=None):
@@ -983,31 +1023,12 @@ class Engine:
         return self._seal(run["id"], a, b, start)
 
     def _seal(self, pair, a, b, start):
-        order = ["a", "b"] if secrets.randbits(1) else ["b", "a"]
         with self.store.edit(pair) as r:
             if r["stage"] != "running":
                 raise ValueError("Pair already submitted.")
             if r.get("cli_pair"):
-                # Serialize the cutoff with the detached writer. Never wait for B.
                 b = r["payload"].get("candidate") or r.get("b", {})
-                r["handoff"] = (
-                    "review"
-                    if b.get("status") == "ok" and b.get("content") is not None
-                    else "native"
-                )
-                r["identical"] = a["content"] == b.get("content")
-                r["cutoff"] = time.time()
-                r["presented_first"] = order[0] if r["handoff"] == "review" else "a"
-            r.update(
-                stage="ready",
-                a=scrub(a),
-                b=scrub(b),
-                elapsed_ms=round((time.monotonic() - start) * 1000),
-            )
-            p = r["payload"]
-            p.pop("candidate", None)
-            p["map"] = dict(zip(LABELS, order))
-            p["attempts"] = {"a": a.get("content"), "b": b.get("content")}
+            _seal_results(r, a, b, round((time.monotonic() - start) * 1000))
         if r.get("cli_pair"):
             from .cli_pairs import delivered
 
@@ -1115,6 +1136,8 @@ class Engine:
                 raise ValueError("Unavailable proposal.")
             if not r.get("brief_sha256") or "task" not in p:
                 exclusion = "legacy_unverified"
+            elif r.get("handoff") == "recover":
+                exclusion = "missing_native"
             elif r["mode"] == "native" and r["a"].get("context") != "shared_only":
                 exclusion = "extra_or_unknown_context"
             elif alignment != "matched":

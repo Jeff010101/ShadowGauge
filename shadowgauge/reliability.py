@@ -226,7 +226,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
     if status == "ok":
         group = "success"
         reason = None
-    elif status in ("cancelled", "skipped", "expired", "stale"):
+    elif status in ("cancelled", "skipped", "expired", "stale", "interrupted"):
         group = "interrupted"
     elif reason in ("deprecated_parameter", "unknown_parameter", "unsupported_parameter"):
         group = "compatibility"

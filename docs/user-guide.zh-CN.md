@@ -46,7 +46,11 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 | Cursor CLI | `cursor` · `--paired --cursor-cli` |
 | Claude Code | `claude` · `--paired` |
 
-配对模式通过 MCP 等待候选结果。统一模式下，两个 CLI 也通过 MCP 配对，但原生结果交付时不会等候迟到的候选。迟到的结果可以在后台复评，不算主模型的实时选择。安装后开启新会话，在 status 中查看 `latest` 和 `last_request`。
+配对模式通过 MCP 等待候选结果。统一模式下，两个 CLI 也通过 MCP 配对，但原生结果交付时不会等候迟到的候选。迟到的结果可以在后台复评，不算主模型的实时选择。
+
+如果原生子代理已经启动但没返回配对 ID，主模型可以调用一次 `sg_recover`。候选方案已就绪时直接交给主模型审阅，否则原生子代理可以用原始输入继续执行。单路恢复单独统计，不算盲评获胜。文件回读确认之前，不会记录为已采纳。
+
+安装后开启新会话，在 status 中查看 `latest` 和 `last_request`。
 
 ## 5. 隐私
 
