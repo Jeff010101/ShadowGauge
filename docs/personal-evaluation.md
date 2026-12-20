@@ -173,7 +173,13 @@ For malformed JSON proposals, `reliability.csv` records the parser category in `
 
 In unified CLI mode, the first `sg_review` freezes which proposals the parent sees. The parent never waits for a missing candidate. A pair that the parent never fetched counts as a delegation and carries any measured usage. It stays out of the handoff denominator.
 
-In `shadow.csv`, `B lead ms` measures candidate completion relative to native submission. `B lead at review ms` measures successful candidate completion relative to the first parent review. A negative first value and a positive second value mean B finished in time for review even though A submitted first. Neither value measures time spent waiting.
+In `shadow.csv`, `B lead ms` measures candidate completion relative to native submission. `B lead at review ms` measures successful candidate completion relative to the first parent review. A negative first value and a positive second value mean B finished in time for review even though A submitted first. Neither value measures time spent waiting. The first successful review freezes the candidate set and its timestamp before file checks. Fetching another page cannot admit a late result.
+
+For native-only CLI reviews, `CLI native-only reason` distinguishes a later delivery (`completed_late`), a successful result unavailable for review (`not_offered`), an unsuccessful attempt (`unsuccessful`), and no result as of export (`no_result_yet`). Only successful, timed deliveries enter the median. `score-pairs` reproduces these counts in `native_only_reasons`, alongside `review_timing` and its `ready_between` count. Missing columns in older files yield `null`.
+
+The offline `judge_usage` and `audit_usage` totals cover recorded delegations, including retries and attempts excluded from quality scores. Each total reports calls, calls with usage and known tokens. Missing usage remains unknown. Parent-only work and replay are separate.
+
+If a background comparison of a direct parent edit receives prose in place of a JSON action, it can request one correction using the same frozen inputs within the original deadline. The response text is discarded. The correction adds a metered call and its duration appears as `retry_ms` in `reliability.csv` when available. This never delays the parent or retries a live worker.
 
 For CLI reviews, compare the shared requirements for **one independently reviewable unit**. Include its applicable project rules, references and earlier decisions. Independent work assigned elsewhere has its own criteria. Two different solutions can have identical inputs.
 

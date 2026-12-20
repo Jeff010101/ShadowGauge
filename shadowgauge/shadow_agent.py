@@ -213,7 +213,7 @@ def paired_checks(base, a, b):
     return result
 
 
-def agent(cfg, task, base, started, active, ask=timed_request):
+def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=False):
     """Read, search, implement and test in memory. The service timeout bounds the agent loop."""
     start = time.monotonic()
     service = cfg["b"]
@@ -224,6 +224,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
         info["route"] = service["model"]
     sources = dict(base)
     state = {}
+    correction = None
     while (remaining := service["timeout"] - (time.monotonic() - start)) > 0:
         if not active():
             info["status"] = "cancelled"
@@ -241,6 +242,16 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             },
         )
         info["calls"] += 1
+        if correction is not None:
+            info["retry_reason"] = "non_json"
+            info["retry_ms"] = reply.get("ms")
+            if correction.get("request_id"):
+                info["retry_of_id"] = correction["request_id"]
+                info["retry_of_time"] = correction.get("request_time")
+            info.pop("format_reason", None)
+            if reply.get("status") == "ok":
+                info["format_recovered"] = "non_json"
+            correction = None
         if all(type(reply.get(k)) is int and reply[k] >= 0 for k in ("input", "output")):
             info["usage_calls"] += 1
         # A missing measurement on any call makes that total unknown, even on failure.
@@ -276,6 +287,22 @@ def agent(cfg, task, base, started, active, ask=timed_request):
         else:
             info["model_incomplete"] = True
         if reply.get("status") != "ok":
+            if (
+                correct_prose
+                and cfg.get("unified")
+                and reply.get("status") == "invalid"
+                and reply.get("format_reason") == "non_json"
+                and "retry_reason" not in info
+            ):
+                # Only post-edit comparisons can correct prose. Never interpret or echo it.
+                correction = reply
+                state.setdefault("history", []).append(
+                    {
+                        "action": "format",
+                        "result": "No edits applied. Return one complete JSON action matching response_contract, without prose or Markdown.",
+                    }
+                )
+                continue
             info["status"] = reply.get("status", "invalid")
             break
         if cfg.get("unified"):

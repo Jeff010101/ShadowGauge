@@ -12,6 +12,7 @@ from .shadow_review import (
     handoffs,
     late_distinct,
     model_selection,
+    review_usage,
     verified_by_delivery,
     worker_comparison,
 )
@@ -62,7 +63,16 @@ def _sample(r):
         if (metered := _number(r.get("B calls with usage"))) is not None:
             b["usage_calls"] = metered
     vote = r["Parent choice"]
+    usage = {}
+    for role in ("judge", "audit"):
+        label = role.title()
+        if calls := _number(r.get(label + " calls")):
+            usage[role + "_status"] = r.get(label + " status")
+            usage[role + "_calls"] = calls
+            usage[role + "_usage_calls"] = _number(r.get(label + " calls with usage"))
+            usage[role + "_known_tokens"] = _number(r.get(label + " known tokens"))
     return {
+        **usage,
         "retried": {"True": True, "False": False}.get(r.get("Native redispatched")),
         "file_matches": {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS},
         "source": "delegate",
@@ -87,6 +97,8 @@ def _sample(r):
         else "unknown",
         "identical": r["Identical proposals"] == "True",
         "lead_ms": _number(r["B lead ms"], signed=True),
+        "review_lead_ms": _number(r.get("B lead at review ms"), signed=True),
+        "native_only_reason": r.get("CLI native-only reason"),
         "verdict": r["Judge verdict"].lower(),
         "distinct": r["Model group"] == "different",
         "late_group": r.get("Late judge group") or "unknown",
@@ -122,7 +134,15 @@ def score_export(path):
             "adopted": evidence["adopted"],
         }
 
-    live = handoffs(paired)
+    def reviewer_usage(role):
+        columns = (" status", " calls", " calls with usage", " known tokens")
+        if all(role.title() + field in names for field in columns):
+            return review_usage(rows, role)
+        return None
+
+    # Handoffs filters blind comparisons internally. Untimed and failed attempts
+    # still contribute to delivery evidence and paid review usage.
+    live = handoffs(rows)
     return {
         "recorded_delegations": len(rows),
         "native_ok": sum(r["a"]["status"] == "ok" for r in rows),
@@ -131,6 +151,16 @@ def score_export(path):
         "workers": worker_comparison(paired),
         "model_selection": model_selection(r["selection"] for r in rows),
         "live": outcomes(live),
+        "native_only_reasons": live["native_only_reasons"]
+        if "CLI native-only reason" in names
+        else None,
+        "judge_usage": reviewer_usage("judge"),
+        "audit_usage": reviewer_usage("audit"),
+        "review_timing": {
+            k: live[k] for k in ("review_lead_samples", "review_lead_ms_median", "ready_between")
+        }
+        if "B lead at review ms" in names
+        else None,
         "choices_without_readback": live["choices_without_readback"]
         if "Read only" in names
         else None,

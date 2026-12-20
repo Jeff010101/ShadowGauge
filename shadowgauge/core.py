@@ -1335,6 +1335,8 @@ class Engine:
                 raise ValueError("Start sg_review with just the pair ID.")
             if r["stage"] not in ("ready", "reviewed"):
                 raise ValueError("Pair not ready or already decided.")
+            # The visible labels are frozen here. A failed snapshot rolls this back.
+            reviewed_at = time.time()
             p = r["payload"]
             current = snapshot(self.cfg, p["file"])
             if (
@@ -1361,7 +1363,7 @@ class Engine:
 
                 return stage(self, r)
             r["stage"] = "reviewed"
-            r.setdefault("review_ts", time.time())
+            r.setdefault("review_ts", reviewed_at)
             candidates = {}
             for label, arm in p["map"].items():
                 text = p["attempts"][arm]

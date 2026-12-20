@@ -52,6 +52,8 @@ Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对
 
 如果某次 CLI 评审没有计入同条件对比，请查看 `shadow.csv` 的 `Input gaps` 列。输入是否一致取决于该子任务的要求和工作上下文。两份方案写法不同，留给质量评审判断。各项含义见 [CLI 证据说明](personal-evaluation.md#cli-evidence)。
 
+离线复算时，`review_timing` 反映对照结果相对首次评审的到达时间。`native_only_reasons` 区分迟到、未提供给主模型、执行未成功和导出时尚无结果。迟到结果可在后台评审，实际采纳记录保持不变。`judge_usage` 和 `audit_usage` 统计已知评审用量，包含重试和未计入质量评分的评审。
+
 两个 CLI 都会自动分页传递较长的任务材料和评审结果。取下一页不会再次启动 API 任务。缺页的样本会保留记录，但不计入同条件对比。
 
 要核对原生子代理用量，请查看导出 CSV 的 `A usage source` 列。ShadowGauge 在本地读取对应子代理的记录，只提取用量和模型信息，不复制对话内容。缺失的用量保留为未知，报告会区分哪一路缺少完整计数。若 `Native redispatched` 为 `True`，原生侧只计入最后一次执行的用量，报告会单独列出。已安装 Claude Code 集成的用户，请等当前任务结束，在原安装命令后加 `--replace --dry-run` 预览，再用 `--replace` 注册 `SubagentStop` 钩子并新开会话。

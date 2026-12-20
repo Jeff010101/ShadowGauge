@@ -93,6 +93,29 @@ class CliPairsTest(unittest.TestCase):
         self.calls.append((service, json.loads(json.dumps(brief))))
         return dict(CANDIDATE if len(self.calls) == 1 else JUDGE)
 
+    def test_each_cli_request_has_a_client_specific_delegation_workflow(self):
+        for client, tool in (("claude", "mcp__shadowgauge__sg_prepare"), ("codex", "spawn_agent")):
+            self.cfg["client"] = client
+            event = {
+                "sessionId": "sid-1",
+                "prompt": "Fix the report and extend the independent reader",
+            }
+            for _ in range(2):
+                msg = continuous.on_event(self.folder, self.cfg, event, True, False)[
+                    "additionalContext"
+                ]
+                self.assertIn(tool, msg)
+                self.assertIn("opportunity=" + self.handle, msg)
+                self.assertIn("in parallel", msg)
+                self.assertNotIn(event["prompt"], msg)
+                read = {"sessionId": "sid-1", "toolName": "read_file"}
+                reminder = continuous.on_event(self.folder, self.cfg, read, False, True)
+                self.assertIn("kind=edit", reminder["additionalContext"])
+                self.assertIn(tool, reminder["additionalContext"])
+                self.assertEqual(continuous.on_event(self.folder, self.cfg, read, False, True), {})
+            event["prompt"] = "Keep this work local-only."
+            self.assertEqual(continuous.on_event(self.folder, self.cfg, event, True, False), {})
+
     def test_refused_snapshots_are_events_without_dispatch_or_api_failure(self):
         (self.root / "app.py").write_text(f"token = {secrets.token_hex(8)!r}")
         for _ in range(2):
@@ -678,6 +701,30 @@ class CliPairsTest(unittest.TestCase):
             shown = shadow_review.handoffs([cli_pairs.observation(row)])
             self.assertEqual((shown["decisions"], shown["ready"]), (1, int(path != "native")))
             self.assertEqual(shown["paths"], {path: 1})
+
+    def test_first_review_timing_excludes_file_checks_and_rolls_back_on_failure(self):
+        from shadowgauge import core
+
+        rid, _ = self._begin()
+        self._submit(rid)
+        with (
+            mock.patch.object(core, "snapshot", side_effect=ValueError("unavailable")),
+            self.assertRaises(ValueError),
+        ):
+            self.engine.review(rid)
+        self.assertNotIn("review_ts", self._row(rid))
+        clock = mock.Mock(return_value=time.time())
+        claim = clock.return_value
+        original = core.snapshot
+
+        def read(*args):
+            clock.return_value += 7
+            return original(*args)
+
+        with mock.patch.object(core.time, "time", clock), mock.patch.object(core, "snapshot", read):
+            self.engine.review(rid)
+            self.engine.review(rid)
+        self.assertEqual(self._row(rid)["review_ts"], claim)
 
     def test_candidate_arriving_before_first_review_uses_original_blind_order(self):
         rid, _ = self._begin()

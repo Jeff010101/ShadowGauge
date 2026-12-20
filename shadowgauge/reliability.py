@@ -414,7 +414,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "outer_http": detail.get("outer_http"),
         "ms": _number(arm.get("ms")),
         "calls": arm.get("calls"),
-        "retries": detail.get("retries", 0 if direct else None),
+        "retries": detail.get("retries", int(bool(arm.get("retry_reason"))) if direct else None),
         "retry_wait_ms": detail.get("retry_wait_ms", 0 if direct else None),
         "retry_ms": arm.get("retry_ms"),
         "retry_reason": arm.get("retry_reason"),

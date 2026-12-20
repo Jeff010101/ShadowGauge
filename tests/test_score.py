@@ -475,6 +475,86 @@ class ScoreTest(unittest.TestCase):
         path.write_text(text.replace("not_observed", "—"), encoding="utf-8-sig")
         self.assertEqual(score_export(path)["choices_without_readback"], 1)
 
+    def test_review_usage_covers_all_delegations_and_is_null_on_older_exports(self):
+        judge = {"judge_status": "ok", "judge_calls": 2, "judge_usage_calls": 2}
+        audit = {"audit_status": "ok", "audit_calls": 2, "audit_usage_calls": 1}
+        rows = [
+            pair(1, **judge, judge_known_tokens=30),
+            pair(2, **audit, audit_known_tokens=7, applied_before_choice=True),
+            pair(3, **audit, parity=False, comparable=False),
+            pair(4, judge_status="ok", judge_input=0, judge_output=0, b={"status": "invalid"}),
+            pair(5, source="replay", **judge, judge_known_tokens=99),
+        ]
+        path, _ = self.export(rows)
+        out = score_export(path)
+        self.assertEqual(out["judge_usage"], {"tokens": 30, "with_usage": 3, "calls": 3})
+        self.assertEqual(out["audit_usage"], {"tokens": 7, "with_usage": 1, "calls": 4})
+        delegates = rows[:4]
+        for role in ("judge", "audit"):
+            self.assertEqual(out[role + "_usage"], shadow_review.review_usage(delegates, role))
+        unknown, _ = self.export([pair(1, **audit)])
+        self.assertEqual(
+            score_export(unknown)["audit_usage"], {"tokens": None, "with_usage": 0, "calls": 2}
+        )
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            data = list(csv.reader(f))
+        keep = [
+            i for i, n in enumerate(data[0]) if not n.startswith(("Judge calls", "Audit calls"))
+        ]
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([r[i] for i in keep] for r in data)
+        old = score_export(path)
+        self.assertIsNone(old["judge_usage"])
+        self.assertIsNone(old["audit_usage"])
+
+    def test_first_review_timing_includes_native_only_outcomes_and_legacy_exports(self):
+        def review(i, delivered, status, finish):
+            row = pair(
+                i,
+                kind="fix",
+                stage="selected",
+                decision="a",
+                alignment="matched",
+                handoff=delivered,
+                review_ts=10,
+                cutoff=9,
+                candidate_finished=finish,
+                b={"status": status} if status else {},
+            )
+            row["a"]["context"] = "shared_only"
+            return observation(row)
+
+        rows = [
+            review(1, "review", "ok", 8),
+            review(2, "review", "ok", 9.5),
+            review(3, "native", "ok", 11),
+            review(4, "native", "http_error", 11),
+            review(5, "native", None, None),
+            review(6, "native", "ok", 8),
+            review(7, "recover", "ok", 7),
+        ]
+        path, summary = self.export(rows)
+        out = score_export(path)
+        expected = {"review_lead_samples": 3, "review_lead_ms_median": 500, "ready_between": 1}
+        self.assertEqual(out["review_timing"], expected)
+        self.assertEqual(
+            out["native_only_reasons"],
+            {"completed_late": 1, "unsuccessful": 1, "no_result_yet": 1, "not_offered": 1},
+        )
+        self.assertEqual(out["native_only_reasons"], summary["handoff"]["native_only_reasons"])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            data = list(csv.reader(f))
+        keep = [
+            i
+            for i, n in enumerate(data[0])
+            if n not in ("CLI native-only reason", "B lead at review ms")
+        ]
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([r[i] for i in keep] for r in data)
+        old = score_export(path)
+        self.assertIsNone(old["review_timing"])
+        self.assertIsNone(old["native_only_reasons"])
+
     def test_completion_timing_agrees_in_html_and_csv(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         rows = [pair(i, lead_ms=ms) for i, ms in enumerate((9, 5, 7, -10, 0, None))]

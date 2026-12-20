@@ -338,6 +338,17 @@ def observation(r):
             )
         ):
             out["review_lead_ms"] = round(1000 * (r["review_ts"] - finished))
+        if r["handoff"] == "native":
+            # A missing delivery has no measurable lead. Do not infer a loss.
+            status = (r.get("b") or {}).get("status")
+            if "review_lead_ms" in out:
+                out["native_only_reason"] = "completed_late"
+            elif status == "ok":
+                out["native_only_reason"] = "not_offered"
+            elif status:
+                out["native_only_reason"] = "unsuccessful"
+            else:
+                out["native_only_reason"] = "no_result_yet"
     else:
         out.pop("handoff", None)
         out.pop("presented_first", None)

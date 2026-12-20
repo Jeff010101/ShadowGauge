@@ -65,6 +65,7 @@ WORKER_COLUMNS = [
     "Brief parts served",
     "Review parts served",
     "B lead at review ms",
+    "CLI native-only reason",
     "CLI configured origin vs B",
 ]
 
@@ -82,6 +83,7 @@ def _worker_evidence(row):
             for key in ("worker", "review")
         ),
         row.get("review_lead_ms"),
+        row.get("native_only_reason"),
         row.get("configured_origin"),
     ]
 
@@ -548,7 +550,12 @@ def _evidence(h):
             f"<p>{audit['completed']}/{audit['attempted']} returned a verdict. "
             f"{audit['models'].get('different', 0)} reported a model distinct from both workers and the parent. "
             f"Agreement with the parent's quality rating on comparable distinct reviews was {audit['agreed']}/{audit['compared']}. "
-            f"Reported review tokens {_review_tokens(audit['usage'])}. A different model can share the same provider.</p>"
+            "A different model can share the same provider.</p>"
+        )
+    if audit["usage"]["calls"]:
+        body += (
+            f"<p>Reported review tokens {_review_tokens(audit['usage'])} across all second opinions, "
+            "including attempts excluded from quality scores.</p>"
         )
     if any(h["followup"].values()):
         body += (
@@ -886,6 +893,13 @@ def shadow_section(summary, rows, folder):
                 "These events alone cannot explain a missing comparison.</p>"
             )
     h = summary["handoff"]
+    if reasons := h.get("native_only_reasons"):
+        top += "<h3>CLI reviews with only the native result</h3>"
+        top += table(
+            ["Candidate outcome", "Reviews"],
+            [[k.replace("_", " "), n] for k, n in sorted(reasons.items())],
+        )
+        top += "<p>Only successful deliveries with observed timestamps enter the timing median. A missing result can still arrive after export.</p>"
     if issues := h.get("input_gaps"):
         top += "<h3>CLI input differences and missing evidence</h3>"
         top += table(

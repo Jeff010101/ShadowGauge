@@ -1064,6 +1064,7 @@ class RunUnitTest(unittest.TestCase):
         self.assertEqual((row["stage"], row["reason"]), ("failed", "timeout"))
         self.agent.assert_called_once()
         self.assertEqual(self.agent.call_args.args[2], BASE)
+        self.assertFalse(self.agent.call_args.kwargs["correct_prose"])
 
     def test_parent_capture_and_single_claim(self):
         rid = self.unit("r7", a={"files": {"m.py": "x=2"}, "answer": ""})
@@ -1071,6 +1072,7 @@ class RunUnitTest(unittest.TestCase):
         self.assertEqual((row["id"], row["source"]), (rid, "parent"))
         self.assertEqual(row["stage"], "failed")
         self.assertNotIn("reference_id", row)
+        self.assertTrue(self.agent.call_args.kwargs["correct_prose"])
         self.assertIn("finished", row)
         with self.assertRaisesRegex(ValueError, "already running"):
             self.run_unit(rid)

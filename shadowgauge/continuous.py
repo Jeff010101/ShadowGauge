@@ -188,6 +188,30 @@ def delegation_reason(prompt, *, frozen=False):
     )
 
 
+def _cli_prompt(client, handle, phase=0):
+    prepare, launch = (
+        ("mcp__shadowgauge__sg_prepare", "Agent with subagent_type=shadowgauge")
+        if client == "claude"
+        else ("sg_prepare", "spawn_agent in a fresh context")
+    )
+    if phase:
+        when = "Before editing" if phase == 1 else "For remaining untouched units only"
+        return (
+            f"{when}, call {prepare} with opportunity={handle}, kind=edit for code or tests, "
+            f"task and paths. Delegate each worker_message via {launch}. Never redo work or retry a denial."
+        )
+    return (
+        f"Parent workflow for this request (opportunity={handle}). Before editing, use {prepare} "
+        "for each independent deliverable. Read enough to supply task with all requirements "
+        "and paths with relevant files. Keep related files together. Use kind=edit for code or "
+        "tests, kind=answer for analysis "
+        "and kind=artifact for generated outputs. Follow each ticket's next field. "
+        f"Launch one {launch} per ticket with worker_message verbatim. Run independent units in parallel. "
+        "Use sg_review and sg_choose before applying changes, then sg_confirm. "
+        "Do not repeat completed work. Respect opt-outs and continue normally if unavailable or denied."
+    )
+
+
 def _reminder(handle, phase):
     action = (
         "Before solving the next unpaired unit, call sg_prepare"
@@ -203,7 +227,7 @@ def _reminder(handle, phase):
     )
 
 
-def _after_tool(folder, session, name, *, background=False, shadow=False):
+def _after_tool(folder, session, name, *, background=False, shadow=False, client=None):
     # Hot path: skip API imports, history cleanup and writer locks on repeated
     # reads. Concurrent tools can claim a reminder only once per request/phase.
     if not background and name not in READS + CHANGES:
@@ -238,6 +262,8 @@ def _after_tool(folder, session, name, *, background=False, shadow=False):
         return {
             "additionalContext": PARALLEL + ("" if background else f" Online opportunity={handle}.")
         }
+    if client in ("codex", "claude"):
+        return {"additionalContext": _cli_prompt(client, handle, phase)}
     return {"additionalContext": COPILOT_BACKGROUND if background else _reminder(handle, phase)}
 
 
@@ -309,7 +335,7 @@ def on_event(folder, cfg, event, followup, tool):
     if tool:
         name = event.get("toolName")
         if cfg.get("unified") and cfg["client"] != "vscode":
-            return _after_tool(folder, session, name)
+            return _after_tool(folder, session, name, client=cfg["client"])
         if cfg.get("unified") and "toolResult" not in event:
             from .handoff import sync_steering
 
@@ -493,6 +519,8 @@ def on_event(folder, cfg, event, followup, tool):
             if reason != "eligible":
                 return {}
             (folder / "session-started").touch()
+            if cfg.get("unified") and cfg["client"] in ("codex", "claude"):
+                return {"additionalContext": _cli_prompt(cfg["client"], handle)}
             return {"additionalContext": _reminder(handle, 1)}
         if followup and reason == "eligible" and cfg.get("unified"):
             from .handoff import CHOICE, EDIT_GUIDE, WORKTREE_HINT

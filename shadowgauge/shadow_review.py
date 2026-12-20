@@ -57,7 +57,7 @@ def blind(task, sources, native, candidate, ask, *, active=lambda: True):
         if not isinstance(reply, dict):
             reply = {"status": "invalid"}
         attempts.append(reply)
-        status = reply.get("status")
+        status = reply.get("status") or "invalid"
         content = reply.get("content")
         word = content.strip().casefold() if isinstance(content, str) else ""
         verdict = mapping.get(word) if status == "ok" else None
@@ -158,9 +158,10 @@ def review_usage(rows, role="judge"):
     """Include reported retries without treating missing counts as zero."""
     tokens = calls = reported = 0
     for row in rows:
-        if not row.get(role + "_status"):
+        count = _count(row.get(role + "_calls"))
+        if not (row.get(role + "_status") or count):
             continue
-        count = _count(row.get(role + "_calls")) or 1
+        count = count or 1
         calls += count
         if role + "_usage_calls" in row:
             n = _count(row.get(role + "_usage_calls"))
@@ -387,9 +388,9 @@ def audit_group(row):
     return "same" if parent == model_key(row["audit_model"]) else "different"
 
 
-def audits(reviews):
+def audits(reviews, *, usage_rows=None):
     rows = [r for r in reviews if r.get("audit_status")]
-    usage = review_usage(rows, "audit")
+    usage = review_usage(rows if usage_rows is None else usage_rows, "audit")
     valid = [r for r in rows if r.get("audit_verdict") in VERDICTS]
     matched = [
         r
@@ -539,6 +540,9 @@ def readback_label(row):
         return "not_observed"
 
 
+NATIVE_ONLY_REASONS = ("completed_late", "not_offered", "unsuccessful", "no_result_yet")
+
+
 def handoffs(rows):
     """A handoff is an opportunity to choose. Readback is the only evidence of adoption."""
     from .followup import outcomes
@@ -621,7 +625,7 @@ def handoffs(rows):
         "read_only": len(answers),
         "ratings": review_outcomes(reviews),
         "preference": preference([r for r in reviews if r.get("parity")]),
-        "audits": audits(reviews),
+        "audits": audits(reviews, usage_rows=live),
         "followup": outcomes(matched),
         "test_conflicts": dict(
             Counter(k for r in edits if r.get("parity") for k in test_conflicts(r))
@@ -655,6 +659,14 @@ def handoffs(rows):
         ),
         "review_lead_ms_median": _median([r["review_lead_ms"] for r in timed]),
         "review_lead_samples": len(timed),
+        "native_only_reasons": dict(
+            Counter(
+                r["native_only_reason"]
+                for r in live
+                if r.get("handoff") == "native"
+                and r.get("native_only_reason") in NATIVE_ONLY_REASONS
+            )
+        ),
         "ready_between": ready_between,
     }
 

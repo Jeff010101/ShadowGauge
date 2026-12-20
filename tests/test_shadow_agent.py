@@ -25,7 +25,7 @@ class ShadowAgentTests(unittest.TestCase):
         self.started = time.time() + 100
         self.requests = []
 
-    def run_agent(self, steps, cfg=None, active=lambda: True):
+    def run_agent(self, steps, cfg=None, active=lambda: True, **kwargs):
         queue = list(steps)
 
         def ask(service, payload):
@@ -35,7 +35,9 @@ class ShadowAgentTests(unittest.TestCase):
                 return item
             return {"status": "ok", "content": item}
 
-        return sa.agent(cfg or self.cfg, "task", {"a.py": "x = 1\n"}, self.started, active, ask)
+        return sa.agent(
+            cfg or self.cfg, "task", {"a.py": "x = 1\n"}, self.started, active, ask, **kwargs
+        )
 
     def test_multi_step_measurements_require_coverage_independently(self):
         start = {
@@ -65,6 +67,47 @@ class ShadowAgentTests(unittest.TestCase):
         self.assertEqual((failed["status"], failed["request_ms"]), ("timeout", 0))
         self.assertNotIn("estimated_usd", failed)
         self.assertNotIn("request_ms", self.run_agent([], active=lambda: False))
+
+    def test_background_correction_reuses_inputs_without_replaying_prose(self):
+        from shadowgauge.reliability import executions
+
+        cfg = {**self.cfg, "unified": True}
+        bad = {
+            "status": "invalid",
+            "format_reason": "non_json",
+            "input": 4,
+            "output": 6,
+            "request_id": "initial",
+            "request_time": "earlier",
+            "ms": 14,
+            "content": "discard-me",
+        }
+        good = {
+            "status": "ok",
+            "input": 7,
+            "output": 8,
+            "ms": 21,
+            "content": {"action": "finish", "files": {"a.py": "x = 2"}},
+        }
+        info = self.run_agent([bad, good], cfg, correct_prose=True)
+        self.assertEqual((info["status"], info["format_recovered"]), ("ok", "non_json"))
+        self.assertEqual((info["calls"], info["usage_calls"], info["request_ms"]), (2, 2, 35))
+        self.assertEqual((info["input"], info["output"]), (11, 14))
+        first, second = [d for _, d in self.requests]
+        self.assertEqual(first["sources"], second["sources"])
+        self.assertNotIn("discard-me", repr(second))
+        self.assertNotIn("format_reason", info)
+        (record,) = executions([], [{"ts": 1, "source": "parent", "b": info}])
+        self.assertEqual(
+            (record["retry_of_id"], record["retries"], record["retry_ms"]), ("initial", 1, 21)
+        )
+        self.assertEqual(self.run_agent([bad], cfg)["calls"], 1)
+        self.assertEqual(self.run_agent([bad, bad], cfg, correct_prose=True)["status"], "invalid")
+        cancelled = self.run_agent(
+            [bad], cfg, active=iter([True, False]).__next__, correct_prose=True
+        )
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertNotIn("retry_reason", cancelled)
 
     def test_unified_agent_sends_response_contract_last_on_every_call(self):
         cfg = {**self.cfg, "unified": True}

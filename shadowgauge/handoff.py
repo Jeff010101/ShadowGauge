@@ -1088,7 +1088,7 @@ def run_unit(folder, rid, replay=False):
     try:
         row.update(stage="running", started=time.time(), source_count=len(unit["base"]))
         _save(store, row)
-        b = agent(cfg, unit["task"], unit["base"], ts, active)
+        b = agent(cfg, unit["task"], unit["base"], ts, active, correct_prose=not replay)
         candidate = b.pop("content", None)
         row["b"] = b
         if not candidate:

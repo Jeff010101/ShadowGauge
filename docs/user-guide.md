@@ -140,6 +140,8 @@ A `prepare_sensitive_source` event means the source check stopped a comparison b
 
 To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. The `file_matches` field reproduces the live file counts. It is `null` when no eligible row has a complete breakdown, including older exports. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 
+Check `review_timing` and `native_only_reasons` for CLI delivery. A late result may receive a background verdict without changing the original adoption. `judge_usage` and `audit_usage` count known review tokens, including retries and reviews excluded from quality scoring. See [CLI evidence](personal-evaluation.md#cli-evidence) for timing and coverage details.
+
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
 
 In **Native worker model selection**, compare the default and encouraged groups. Check how often the parent suggested a model and how often the worker actually ran with a different model label. Each count includes its own denominator. See [how selection works](personal-evaluation.md#native-worker-model-selection).

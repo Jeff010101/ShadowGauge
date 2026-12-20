@@ -387,6 +387,19 @@ class ReviewerTest(unittest.TestCase):
         self.review["b"]["models"] = ["independent", "other"]
         self.assertEqual(shadow_review.audits([self.review])["compared"], 0)
 
+    def test_pre_applied_audit_counts_usage_only(self):
+        self.run_judge()
+        self.review["applied_before_choice"] = True
+        after = shadow_review.handoffs([self.review])
+        audit = after["audits"]
+        self.assertEqual(audit["usage"], {"tokens": 102, "with_usage": 1, "calls": 1})
+        self.assertEqual((audit["attempted"], audit["compared"], audit["agreed"]), (0, 0, 0))
+        self.assertEqual(after["ratings"]["all"]["reviews"], 0)
+        self.assertEqual(after["adopted"], {"a": 0, "b": 0})
+        from shadowgauge.report import _evidence
+
+        self.assertIn("Reported review tokens 102 (1/1 calls)", _evidence(after))
+
     def test_audit_failure_keeps_live_outcome(self):
         self.reviewer["url"] = "https://judge.example/v1/chat/completions"
         self.ask.side_effect = OSError("no raw details")
