@@ -130,7 +130,11 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 
 For edits to existing, nonempty files, both workers may send full files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. Omitted files retain their original contents. The reviewer sees the reconstructed proposals without the transport format. New files require full contents.
 
-In unified CLI mode, the first `sg_review` fixes which proposals the parent sees. The parent never waits for a missing candidate. `B lead ms` still measures completion relative to native submission. A negative lead can accompany a live review if B finished while the parent was retrieving the pair. Repeated reviews cannot add a candidate.
+In unified CLI mode, the first `sg_review` freezes which proposals the parent sees. The parent never waits for a missing candidate. A pair that the parent never fetched counts as a delegation and carries any measured usage. It stays out of the handoff denominator.
+
+In `shadow.csv`, `B lead ms` measures candidate completion relative to native submission. `B lead at review ms` measures successful candidate completion relative to the first parent review. A negative first value and a positive second value mean B finished in time for review even though A submitted first. Neither value measures time spent waiting.
+
+For paged Codex tasks, `Brief parts served` and `Review parts served` count distinct parts returned out of the total. A retry starts with fresh brief coverage. A missing part excludes that pair from matched comparisons. Actual decisions, file matches and usage remain visible. Full coverage shows what the tool returned. It cannot prove what the model understood.
 
 `Applied before choice` marks files already matching the entire explicitly chosen edit at `sg_choose`. ShadowGauge records the match without offering another write. The raw decision and file match remain visible. Both the MCP and unified summaries exclude this constrained selection from blind preference and adoption comparisons. A fallback can have a verified file match without a live choice. Identical files cannot identify the author.
 

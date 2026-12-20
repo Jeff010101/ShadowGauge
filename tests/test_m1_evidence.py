@@ -1,6 +1,51 @@
 import unittest
 
-from shadowgauge import shadow_review
+from shadowgauge import cli_pairs, shadow_review
+
+
+class ReviewLeadTest(unittest.TestCase):
+    def record(self, **extra):
+        r = {
+            "kind": "fix",
+            "stage": "reviewed",
+            "handoff": "review",
+            "b": {"status": "ok"},
+            "cutoff": 100.0,
+            "candidate_finished": 100.5,
+            "review_ts": 102.0,
+        }
+        r.update(extra)
+        return r
+
+    def test_gap_between_submission_and_review(self):
+        out = cli_pairs.observation(self.record())
+        self.assertEqual(out["review_lead_ms"], 1500)
+        self.assertEqual(shadow_review.handoffs([out])["ready_between"], 1)
+        self.assertEqual(out["lead_ms"], -500)
+
+    def test_late_completion(self):
+        out = cli_pairs.observation(self.record(candidate_finished=103.0, handoff="native"))
+        self.assertEqual(out["review_lead_ms"], -1000)
+        self.assertEqual(out["lead_ms"], -3000)
+
+    def test_paid_but_unavailable_is_not_a_successful_delivery(self):
+        for way in ("native", "recover"):
+            out = cli_pairs.observation(self.record(handoff=way))
+            self.assertNotIn("review_lead_ms", out)
+            self.assertEqual(out["lead_ms"], -500)
+
+    def test_missing_review(self):
+        out = cli_pairs.observation(self.record(review_ts=None))
+        self.assertNotIn("review_lead_ms", out)
+        self.assertEqual(out["lead_ms"], -500)
+
+    def test_missing_finish(self):
+        out = cli_pairs.observation(self.record(candidate_finished=None))
+        self.assertNotIn("review_lead_ms", out)
+
+    def test_failure(self):
+        out = cli_pairs.observation(self.record(b={"status": "internal_error"}))
+        self.assertNotIn("review_lead_ms", out)
 
 
 class FunnelTest(unittest.TestCase):

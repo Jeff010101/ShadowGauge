@@ -375,6 +375,19 @@ def handoffs(rows):
         and all(_count(counts.get(k)) is not None for k in FILE_MATCH_KEYS)
     ]
 
+    timed = [
+        r
+        for r in live
+        if r.get("handoff") in ("review", "native") and type(r.get("review_lead_ms")) is int
+    ]
+    ready_between = sum(
+        r["handoff"] == "review"
+        and r["review_lead_ms"] >= 0
+        and type(r.get("lead_ms")) is int
+        and r["lead_ms"] < 0
+        for r in timed
+    )
+
     def votes(group):
         return {k: sum(r.get("selected") == k for r in group) for k in "ab"}
 
@@ -426,6 +439,9 @@ def handoffs(rows):
         "delivery_ms_median": _median(
             [r["delivery_ms"] for r in live if _count(r.get("delivery_ms")) is not None]
         ),
+        "review_lead_ms_median": _median([r["review_lead_ms"] for r in timed]),
+        "review_lead_samples": len(timed),
+        "ready_between": ready_between,
     }
 
 

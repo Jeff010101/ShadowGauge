@@ -17,7 +17,7 @@ import time
 from concurrent import futures
 from pathlib import Path
 
-from .metrics import WORKER_POLICY
+from .metrics import WORKER_POLICY, incomplete_delivery
 from .provider import (
     EXACT_EDITS,
     api_key,
@@ -1012,6 +1012,9 @@ class Engine:
                 from .artifacts import check_inputs
 
                 check_inputs(self.cfg, p["plan"])
+            # A fresh worker cannot inherit the first worker's page coverage.
+            p.pop("served", None)
+            run.pop("pages", None)
             run.update(retried=True, resumed_ts=time.time())
             return shared_brief(
                 p["file"], p["task"], p["base"], run["kind"], exact=run.get("cli_pair")
@@ -1167,8 +1170,10 @@ class Engine:
             else "Return this pair ID alone to your parent. Do not review or edit.",
         }
 
-    def review(self, pair):
+    def review(self, pair, *, part=None):
         with self.store.edit(pair) as r:
+            if part is not None and r["stage"] != "reviewed":
+                raise ValueError("Start sg_review with just the pair ID.")
             if r["stage"] not in ("ready", "reviewed"):
                 raise ValueError("Pair not ready or already decided.")
             p = r["payload"]
@@ -1282,7 +1287,7 @@ class Engine:
             elif None in p["attempts"].values():
                 exclusion = "missing_candidate"
             else:
-                exclusion = ""
+                exclusion = incomplete_delivery(r)
             if "plan" in p:
                 from .artifacts import validate_selection
 

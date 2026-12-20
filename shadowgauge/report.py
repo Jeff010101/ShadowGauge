@@ -57,7 +57,15 @@ WORKER_FIELDS = {
     "A host model": "host_model",
     "A model evidence": "model_source",
 }
-WORKER_COLUMNS = [*WORKER_FIELDS, "A reported models", "Parent host model", "Parent model evidence"]
+WORKER_COLUMNS = [
+    *WORKER_FIELDS,
+    "A reported models",
+    "Parent host model",
+    "Parent model evidence",
+    "Brief parts served",
+    "Review parts served",
+    "B lead at review ms",
+]
 
 
 def _worker_evidence(row):
@@ -68,6 +76,11 @@ def _worker_evidence(row):
         ", ".join(m for m in models if isinstance(m, str)) if isinstance(models, list) else None,
         row.get("host_judge_model"),
         row.get("judge_model_source"),
+        *(
+            "/".join(map(str, row.get("pages", {}).get(key, []))) or None
+            for key in ("worker", "review")
+        ),
+        row.get("review_lead_ms"),
     ]
 
 
@@ -827,6 +840,14 @@ def shadow_section(summary, rows, folder):
                 f"When the parent differed from both workers, {h['primary_adopted']['a']} native and {h['primary_adopted']['b']} API edits matched. "
                 f"Of {h['late_judged']} late comparisons, the background judge preferred the API in {h['late_b_preferred']}. "
                 "Handoff time excludes startup and the parent’s review. A positive B lead means the API finished first.</p>"
+            )
+            + (
+                f"<p>Across {h['review_lead_samples']} timed CLI deliveries, "
+                f"median API lead at first review was {h['review_lead_ms_median']:,} ms. "
+                f"In {h['ready_between']} cases the API finished after native submission "
+                "but in time for a blind choice. A negative lead at review means it arrived later.</p>"
+                if h["review_lead_samples"]
+                else ""
             )
             + _quality_table(h)
             + _evidence(h)

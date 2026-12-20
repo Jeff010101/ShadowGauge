@@ -159,9 +159,10 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(doc["pair"], rid)
         self.assertEqual(doc["brief"]["content"], self.LONG)
         self.assertEqual(doc["brief"]["path"], "app.py")
-        # Re-reading pages is stateless and repeatable.
+        # Re-reading pages is repeatable and counts each index once.
         _, again, doc2 = self._collect(first, "sg_worker", "ref", rid)
         self.assertEqual((again, doc2), (total, doc))
+        self.assertEqual(self._row(rid)["pages"]["worker"], [total, total])
         self.assertEqual(len(self._spawned(rid)), 1)
         self.timed.assert_not_called()
         self.assertEqual(self._row(rid)["stage"], "running")
@@ -199,7 +200,76 @@ class CliPairsTest(unittest.TestCase):
         )
         self.assertEqual(delivery["decision"], choice)
         self.assertNotIn("content", delivery)
+        import csv
+
+        from shadowgauge.report import shadow_section
+
+        observation = cli_pairs.observation(self._row(rid))
+        summary = shadow_review.summary([observation])
+        page = shadow_section(summary, [observation], self.folder)
+        self.assertIn("median API lead at first review", page)
+        with (self.folder / "shadow.csv").open(encoding="utf-8-sig", newline="") as f:
+            exported = next(csv.DictReader(f))
+        self.assertEqual(exported["Review parts served"], f"{total}/{total}")
+        self.assertEqual(int(exported["B lead at review ms"]), observation["review_lead_ms"])
+        self.assertNotIn(None, exported)
+        self.assertTrue(self._row(rid)["score_eligible"])
+        self.assertEqual(self._row(rid)["pages"]["review"], [total, total])
         self.assertTrue(self._tool("sg_review", pair=rid, part="2")["isError"])
+
+    def test_missing_pages_keep_adoption_separate_from_blind_scoring(self):
+        for omitted in ("worker", "review", None):
+            with self.subTest(omitted=omitted):
+                ticket = self._paged_setup()
+                first = self._text(self._tool("sg_worker", ref=ticket))
+                rid = first.split("ref=")[1][:24]
+                if omitted != "worker":
+                    self._collect(first, "sg_worker", "ref", rid)
+                cli_pairs.run(self.folder, rid)
+                edit = {"path": "app.py", "old": "return 1", "new": "return 3"}
+                self._text(self._tool("sg_worker", ref=rid, context="shared_only", edits=[edit]))
+                self.assertTrue(self._tool("sg_review", pair=rid, part="2")["isError"])
+                self.assertEqual(self._row(rid)["stage"], "ready")
+                self._text(self._tool("sg_review", pair=rid))
+                total = self._row(rid)["pages"]["review"][1]
+                for part in [*range(total, 2 if omitted == "review" else 1, -1), total]:
+                    self._text(self._tool("sg_review", pair=rid, part=str(part)))
+                self.engine.choose(
+                    rid,
+                    self._label(rid, "b"),
+                    "candidate",
+                    alignment="matched",
+                    quality="equal",
+                    acceptable="both",
+                )
+                (self.root / "app.py").write_text(self.long_b, encoding="utf-8")
+                self.engine.confirm(rid)
+                row = self._row(rid)
+                obs = cli_pairs.observation(row)
+                self.assertTrue(obs["verified"])
+                self.assertEqual(obs["selected"], "b")
+                self.assertEqual(row["score_eligible"], omitted is None)
+                self.assertEqual(obs["parity"], omitted is None)
+                self.assertEqual(obs["comparable"], omitted is None)
+                self.assertEqual(
+                    row["exclude_reason"],
+                    {"worker": "partial_brief", "review": "partial_review", None: ""}[omitted],
+                )
+                self.assertEqual(
+                    shadow_review.handoffs([obs])["preference"]["quality_known"],
+                    int(omitted is None),
+                )
+                self.assertNotIn("served", row.get("payload", {}))
+                self.assertEqual(len(self._spawned(rid)), 1)
+
+    def test_fresh_worker_must_receive_its_own_pages(self):
+        ticket = self._paged_setup()
+        first = self._text(self._tool("sg_worker", ref=ticket))
+        rid, total, _ = self._collect(first, "sg_worker", "ref")
+        retry = self.engine.recover(ticket)["ticket"]
+        self._text(self._tool("sg_worker", ref=retry))
+        self.assertEqual(self._row(rid)["pages"]["worker"], [1, total])
+        self.assertEqual(len(self._spawned(rid)), 1)
 
     def test_codex_paging_rejects_wrong_stage_and_mixed_reads(self):
         ticket = self._paged_setup()
@@ -417,8 +487,30 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(row["payload"]["attempts"]["b"], CANDIDATE["content"])
         self.assertEqual(len(self._spawned(rid, "--review")), 1)
         obs = cli_pairs.observation(row)
-        self.assertTrue(obs["ready"])
+        self.assertNotIn("ready", obs)
+        self.assertNotIn("presented_first", obs)
         self.assertGreaterEqual(obs["lead_ms"], 0)
+        self.engine.review(rid)
+        self.assertTrue(cli_pairs.observation(self._row(rid))["ready"])
+
+    def test_never_fetched_delivery_is_not_a_decision(self):
+        for path in ("review", "native", "recover"):
+            row = {
+                "kind": "edit",
+                "stage": "ready",
+                "handoff": path,
+                "evaluation": {"handoff": path},
+                "presented_first": "a",
+            }
+            pending = cli_pairs.observation(row)
+            self.assertNotIn("handoff", pending)
+            self.assertNotIn("ready", pending)
+            stats = shadow_review.handoffs([pending])
+            self.assertEqual((stats["delegated"], stats["decisions"], stats["reviews"]), (1, 0, 0))
+            row["review_ts"] = 1
+            shown = shadow_review.handoffs([cli_pairs.observation(row)])
+            self.assertEqual((shown["decisions"], shown["ready"]), (1, int(path != "native")))
+            self.assertEqual(shown["paths"], {path: 1})
 
     def test_candidate_arriving_before_first_review_uses_original_blind_order(self):
         rid, _ = self._begin()

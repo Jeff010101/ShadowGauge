@@ -6,6 +6,13 @@ from collections import Counter
 WORKER_POLICY = "catalog_dispatch"
 
 
+def incomplete_delivery(row):
+    for view, (served, total) in row.get("pages", {}).items():
+        if served < total:
+            return "partial_brief" if view == "worker" else "partial_review"
+    return ""
+
+
 def exclusion(row):
     if not row.get("decision"):
         return "pending"

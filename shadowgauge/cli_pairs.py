@@ -9,6 +9,7 @@ from contextlib import suppress
 from . import handoff, shadow
 from .core import Store, digest, scrub, shared_brief
 from .integrations import load
+from .metrics import incomplete_delivery
 from .provider import timed_request
 
 
@@ -153,8 +154,12 @@ def run(folder, rid, review=False):
 
 def observation(r):
     """Project a content-free MCP record onto the common handoff reporting fields."""
-    late = r.get("handoff") == "native"
-    aligned = r.get("alignment") == "matched" and r.get("a", {}).get("context") == "shared_only"
+    gap = incomplete_delivery(r)
+    aligned = (
+        not gap
+        and r.get("alignment") == "matched"
+        and r.get("a", {}).get("context") == "shared_only"
+    )
     out = {k: v for k, v in r.items() if k not in ("payload", "evaluation", "judge_model")}
     out.update(
         source="delegate",
@@ -169,8 +174,6 @@ def observation(r):
         else None,
         source_count=r.get("file_count"),
     )
-    if r.get("handoff"):
-        out["ready"] = not late
     if not r.get("started") and (r.get("b") or {}).get("status") in ("stale", "launch_failed"):
         out.setdefault("reason", r["b"]["status"])
     # The shared report uses selected for file evidence. A vote alone has no readback.
@@ -184,6 +187,23 @@ def observation(r):
     if r.get("candidate_finished") and r.get("cutoff"):
         out["lead_ms"] = round(1000 * (r["cutoff"] - r["candidate_finished"]))
     out.update(r.get("evaluation", {}))
-    if not late and r.get("handoff") and not r.get("review_ts"):
-        out.pop("handoff")
+    if gap and r.get("decision"):
+        out.setdefault("reason", gap)
+    # A worker can finish without the parent ever fetching a proposal.
+    # Only the first review freezes delivery, including when B arrived in the gap.
+    if r.get("handoff") and r.get("review_ts"):
+        out["ready"] = r["handoff"] != "native"
+        finished = r.get("candidate_finished")
+        # Paused or stale jobs may still report paid usage without ever being offered.
+        if (
+            finished
+            and (r.get("b") or {}).get("status") == "ok"
+            and (
+                r["handoff"] == "review" or (r["handoff"] == "native" and finished > r["review_ts"])
+            )
+        ):
+            out["review_lead_ms"] = round(1000 * (r["review_ts"] - finished))
+    else:
+        out.pop("handoff", None)
+        out.pop("presented_first", None)
     return out

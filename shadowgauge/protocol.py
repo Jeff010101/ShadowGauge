@@ -263,7 +263,7 @@ def schema(name, all_tasks=False, paired=False, artifact_only=False, *, exact=Fa
 PAGE_BYTES = 9000
 
 
-def _codex_text(key, body, part):
+def _codex_text(store, key, body, part):
     raw = json.dumps(body, ensure_ascii=False).encode()
     if len(raw) <= PAGE_BYTES and part is None:
         return raw.decode()
@@ -288,6 +288,15 @@ def _codex_text(key, body, part):
     if not 1 <= index <= len(pieces):
         raise ValueError("Unknown part.")
     start, stop = pieces[index - 1]
+    if len(pieces) > 1:
+        # Calls may be parallel or duplicated. Keep indices only while the pair is live.
+        with store.edit(body["pair"]) as run:
+            if run["stage"] != ("running" if key == "worker" else "reviewed"):
+                raise ValueError("Pair is no longer current.")
+            seen = run["payload"].setdefault("served", {}).setdefault(key, [])
+            if index not in seen:
+                seen.append(index)
+            run.setdefault("pages", {})[key] = [len(seen), len(pieces)]
     ref = "ref" if key == "worker" else "pair"
     return (
         f"sg_{key} {ref}={body['pair']} part {index}/{len(pieces)}. "
@@ -370,14 +379,13 @@ def handle(engine, msg):
         }
     try:
         part = args.get("part")
-        if part is not None:
-            if not (part.isascii() and part.isdecimal() and int(part) > 0):
-                raise ValueError("Use a positive part number.")
-            if key == "review":
-                args = {"pair": args["pair"]}
+        if part is not None and not (part.isascii() and part.isdecimal() and int(part) > 0):
+            raise ValueError("Use a positive part number.")
         body = getattr(engine, key)(**args)
         if paged and key in ("worker", "review", "choose"):
-            return {"content": [{"type": "text", "text": _codex_text(key, body, part)}]}
+            return {
+                "content": [{"type": "text", "text": _codex_text(engine.store, key, body, part)}]
+            }
         previews = []
         if key == "inspect":
             for label, candidate in body["candidates"].items():

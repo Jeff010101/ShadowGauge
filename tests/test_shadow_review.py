@@ -187,6 +187,63 @@ class ShadowReviewTests(unittest.TestCase):
         self.assertEqual(diff["verdicts"]["a"], 1)
         self.assertEqual(diff["rates"]["tie"], 0.5)
 
+    def test_review_lead_empty_sample(self):
+        stats = sr.handoffs([])
+        self.assertIsNone(stats["review_lead_ms_median"])
+        self.assertEqual(stats["review_lead_samples"], 0)
+        self.assertEqual(stats["ready_between"], 0)
+
+    def test_review_lead_zero_is_a_valid_nonnegative_sample(self):
+        rows = [{"source": "delegate", "handoff": "review", "review_lead_ms": 0, "lead_ms": -5}]
+        stats = sr.handoffs(rows)
+        self.assertEqual(stats["review_lead_ms_median"], 0)
+        self.assertEqual(stats["review_lead_samples"], 1)
+        self.assertEqual(stats["ready_between"], 1)
+
+    def test_review_lead_ignores_booleans_and_missing_data(self):
+        base = {"source": "delegate", "handoff": "review", "lead_ms": -1}
+        rows = [
+            dict(base, review_lead_ms=True),
+            dict(base, review_lead_ms=False),
+            dict(base, review_lead_ms=None),
+            dict(base, review_lead_ms=1.5),
+            dict(base, review_lead_ms="7"),
+            dict(base),
+            dict(base, review_lead_ms=10),
+            dict(base, review_lead_ms=20),
+        ]
+        stats = sr.handoffs(rows)
+        self.assertEqual(stats["review_lead_samples"], 2)
+        self.assertEqual(stats["review_lead_ms_median"], 15)
+        self.assertEqual(stats["ready_between"], 2)
+
+    def test_review_lead_native_and_review_handoffs(self):
+        rows = [
+            {"source": "delegate", "handoff": "review", "review_lead_ms": 10, "lead_ms": 3},
+            {"source": "delegate", "handoff": "native", "review_lead_ms": 30, "lead_ms": -3},
+            {"source": "delegate", "handoff": "recover", "review_lead_ms": 99, "lead_ms": -3},
+            {"source": "parent", "handoff": "review", "review_lead_ms": 99, "lead_ms": -3},
+        ]
+        stats = sr.handoffs(rows)
+        self.assertEqual(stats["review_lead_samples"], 2)
+        self.assertEqual(stats["review_lead_ms_median"], 20)
+        self.assertEqual(stats["ready_between"], 0)
+
+    def test_ready_between_conditions(self):
+        base = {"source": "delegate", "handoff": "review"}
+        rows = [
+            dict(base, lead_ms=-1, review_lead_ms=5),
+            dict(base, lead_ms=-1, review_lead_ms=-5),
+            dict(base, lead_ms=0, review_lead_ms=5),
+            dict(base, lead_ms=4, review_lead_ms=5),
+            dict(base, lead_ms=True, review_lead_ms=5),
+            dict(base, review_lead_ms=5),
+            dict(base, lead_ms=-2, review_lead_ms=0),
+        ]
+        stats = sr.handoffs(rows)
+        self.assertEqual(stats["review_lead_samples"], 7)
+        self.assertEqual(stats["ready_between"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
