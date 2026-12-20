@@ -217,7 +217,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
     start = time.monotonic()
     service = cfg["b"]
     overlay, history, seen = {}, [], set()
-    info = {"status": "timeout", "calls": 0}
+    info = {"status": "timeout", "calls": 0, "usage_calls": 0}
     if service.get("model"):
         info["route"] = service["model"]
     sources = dict(base)
@@ -239,6 +239,8 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             },
         )
         info["calls"] += 1
+        if all(type(reply.get(k)) is int and reply[k] >= 0 for k in ("input", "output")):
+            info["usage_calls"] += 1
         for key in ("input", "output", "estimated_usd"):
             if key in reply:
                 info[key] = info.get(key, 0) + reply[key]

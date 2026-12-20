@@ -496,22 +496,25 @@ def _norm(d):
     return {k: _n(v) for k, v in (d or {}).items()}
 
 
+def _changes(base, files):
+    return {p: _n(v) for p, v in files.items() if _n(v) != _n(base.get(p))}
+
+
 def match(base, a, b, current, handed):
-    base, a, b, cur = _norm(base), _norm(a), _norm(b), _norm(current)
-    scope = set(base) | set(a) | set(b)
-    if set(cur) != scope:
+    if set(current) != set(base) | set(a) | set(b):
         return "unmatched"
-    full = {p: base.get(p) for p in scope}
-    offered = set(handed or ())
-    states = {}
-    for name, edits in (("a", a), ("b", b)):
-        if name not in offered:
-            continue
-        state = {p: edits.get(p, full[p]) for p in scope}
-        if state == full:
-            continue  # no-op candidate
-        states[name] = state
-    if cur == full:
+    # Delivery checks every input. After delivery, another parallel unit may
+    # change shared context. Match the complete union of proposed writes only.
+    states = {
+        name: _changes(base, edits)
+        for name, edits in (("a", a), ("b", b))
+        if name in (handed or ())
+    }
+    if not states:
+        return "unmatched"
+    paths = {p for changes in states.values() for p in changes}
+    cur = _changes(base, {p: current[p] for p in paths})
+    if not cur:
         return "unchanged"
     hits = [n for n, s in states.items() if s == cur]
     if len(hits) == 2:
@@ -623,7 +626,9 @@ def _outputs(unit):
     if unit.get("read_only"):
         return ()
     if unit.get("order"):
-        return {path for arm in unit["order"] for path in unit[arm]["files"]}
+        return {
+            path for arm in unit["order"] for path in _changes(unit["base"], unit[arm]["files"])
+        }
     return unit.get("outputs") or unit["base"]
 
 

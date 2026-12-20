@@ -141,6 +141,12 @@ def judge_pair(cfg, row, task, sources, native, candidate, active):
 
 
 def _tokens(arm):
+    # Earlier agent loops accumulated counters independently, even if a call
+    # omitted one. Only a complete set of calls establishes a worker total.
+    if "calls" in arm:
+        calls = _count(arm["calls"])
+        if not calls or _count(arm.get("usage_calls", 1)) != calls:
+            return None
     total = _count(arm.get("host_total_tokens"))
     if total is None:
         i, o = _count(arm.get("input")), _count(arm.get("output"))
@@ -187,6 +193,32 @@ def _arm(arms):
         "with_tokens": len(tokens),
         "total_tokens": sum(tokens) if tokens else None,
         "median_ms": _median([m for a in arms if (m := _count(a.get("ms"))) is not None]),
+    }
+
+
+def worker_comparison(paired):
+    """Compare the same successful tasks in each column, including late completions."""
+    rows = [r for r in paired if r.get("source") == "delegate" and r.get("comparable") is True]
+    usage = {}
+    for row in rows:
+        a, b = _tokens(row["a"]), _tokens(row["b"])
+        if a is None or b is None:
+            continue
+        source = row["a"].get("usage_source")
+        if source not in ("codex_turn", "claude_messages"):
+            source = "host_total" if "host_total_tokens" in row["a"] else "input_output"
+        group = usage.setdefault(source, {"pairs": 0, "a": 0, "b": 0})
+        group["pairs"] += 1
+        group["a"] += a
+        group["b"] += b
+    leads = [r["lead_ms"] for r in rows if type(r.get("lead_ms")) is int]
+    return {
+        "pairs": len(rows),
+        "tokens": usage,
+        "missing_tokens": len(rows) - sum(group["pairs"] for group in usage.values()),
+        "timed": len(leads),
+        "api_first": sum(ms > 0 for ms in leads),
+        "lead_ms_median": _median(leads),
     }
 
 
@@ -471,6 +503,15 @@ def summary(rows, dispatches=None):
     rows = [r for r in rows if r.get("source") not in offline]
     paired = [r for r in rows if all((r.get(k) or {}).get("status") == "ok" for k in ("a", "b"))]
     judged = [r for r in paired if r.get("verdict") in VERDICTS]
+    live = [
+        r
+        for r in paired
+        if r.get("source") == "delegate"
+        and r.get("handoff") == "review"
+        and not r.get("applied_before_choice")
+        and r.get("parent_vote")
+    ]
+    reviewed = len(judged) + sum(r.get("verdict") not in VERDICTS for r in live)
     verdicts = Counter(r["verdict"] for r in judged)
     overlap = Counter(_overlap(r) for r in judged)
     n = len(judged)
@@ -491,6 +532,10 @@ def summary(rows, dispatches=None):
         "judge_tokens": usage["tokens"],
         "started": sum(bool(r.get("started")) for r in rows),
         "completed": len(paired),
+        "live_decisions": len(live),
+        "reviewed": reviewed,
+        "review_coverage": reviewed / observed if observed else None,
+        "worker_comparison": worker_comparison(paired),
         "comparable_pairs": sum(r.get("comparable") is True for r in paired),
         "primary": len(primary),
         "assessed": n / observed if observed else None,

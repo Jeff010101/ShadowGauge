@@ -574,14 +574,17 @@ def shadow_section(summary, rows, folder):
         return dash if x is None or x == "" else x
 
     cov = summary.get("coverage")
+    assessed = summary.get("review_coverage")
     stats = [
         [
             v(summary.get("observed")),
             v(summary.get("started")),
             v(summary.get("completed")),
+            v(summary.get("live_decisions")),
             v(summary.get("judged")),
-            v(summary.get("primary")),
+            v(summary.get("reviewed")),
             dash if cov is None else f"{cov:.0%}",
+            dash if assessed is None else f"{assessed:.0%}",
         ]
     ]
     verdicts = {"a": "A", "b": "B", "tie": "Tie", "neither": "Neither"}
@@ -719,6 +722,7 @@ def shadow_section(summary, rows, folder):
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
     extra.extend(WORKER_COLUMNS)
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
+    extra.extend(["B calls with usage", "B request ms", "Comparable", "Read only"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -776,6 +780,10 @@ def shadow_section(summary, rows, folder):
                 v(row.get("native_turns")),
                 v(row.get("native_silent_turns")),
                 stamp(row["last_native_turn"]) if row.get("last_native_turn") else dash,
+                v(candidate.get("usage_calls")),
+                v(candidate.get("request_ms")),
+                v(row.get("comparable")),
+                v(row.get("read_only")),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -791,7 +799,19 @@ def shadow_section(summary, rows, folder):
             )
         ],
     )
-    top = table(["Observed", "Started", "Completed", "Reviewed", "Primary", "Coverage"], stats)
+    top = table(
+        [
+            "Observed",
+            "Started",
+            "Completed",
+            "Live decisions",
+            "Background verdicts",
+            "Unique tasks reviewed",
+            "Launch coverage",
+            "Review coverage",
+        ],
+        stats,
+    )
     if skips := summary.get("hook_skips"):
         top += table(
             ["Skipped hook event", "Count"],
@@ -809,6 +829,29 @@ def shadow_section(summary, rows, folder):
         if missing:
             top += f"<p>No launch observed so far: {esc(missing)}.</p>"
     h = summary["handoff"]
+    workers = summary["worker_comparison"]
+    if workers["pairs"]:
+        top += "<h3>Matched worker comparisons</h3>"
+        if workers["tokens"]:
+            top += table(
+                ["Native counter", "Pairs with both totals", "Native tokens", "API tokens"],
+                [
+                    [source, group["pairs"], f"{group['a']:,}", f"{group['b']:,}"]
+                    for source, group in workers["tokens"].items()
+                ],
+            )
+        top += (
+            f"<p>Both workers completed {workers['pairs']} comparable tasks. "
+            f"{workers['missing_tokens']} lacked complete token counts. "
+            "Worker totals can include cached inputs and exclude parent work. "
+            "They cannot establish session savings or billing.</p>"
+        )
+        if workers["timed"]:
+            top += (
+                f"<p>The API finished before native completion on {workers['api_first']} of "
+                f"{workers['timed']} timed tasks. Median API lead was "
+                f"{workers['lead_ms_median']:,} ms. Late completions are included.</p>"
+            )
     if h["candidate_pending_native"]:
         top += (
             f"<p>API result recorded, native completion still unobserved for "
@@ -922,7 +965,7 @@ def shadow_section(summary, rows, folder):
             "These are offline reviews of the project changes only.</p>"
         )
     return (
-        f"<section>{detail}<h3>Background evaluation</h3>{top}{votes}"
+        f"<section><h3>Delegation coverage</h3>{top}{detail}<h3>Background evaluation</h3>{votes}"
         f"<p>Dispatched without tracking records: {summary['unmatched']} items. Launch coverage is computed over observed Native delegations. "
         "The primary comparison requires the judge to differ from both path models, with no extra reads observed. Host total tokens and API usage are measured differently. "
         "Cross tests list Native and candidate test set results in order, and an identical test set runs only once.</p>"

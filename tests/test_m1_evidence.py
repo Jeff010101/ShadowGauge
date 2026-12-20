@@ -3,6 +3,79 @@ import unittest
 from shadowgauge import cli_pairs, shadow_review
 
 
+class WorkerComparisonTest(unittest.TestCase):
+    def test_review_coverage_deduplicates_live_and_background_reviews(self):
+        pair = {
+            "source": "delegate",
+            "opportunity": "t1",
+            "started": True,
+            "comparable": True,
+            "a": {"status": "ok"},
+            "b": {"status": "ok"},
+        }
+        live = dict(pair, handoff="review", parent_vote="tie", read_only=True)
+        late = dict(pair, handoff="native", verdict="b")
+        rows = [
+            live,
+            late,
+            dict(live, verdict="a"),
+            dict(live, parent_vote=None),
+            dict(live, applied_before_choice=True),
+            dict(live, b={"status": "invalid"}),
+            dict(late, source="parent"),
+            dict(late, source="replay"),
+        ]
+        stats = shadow_review.summary(rows, {"t1": 8})
+        self.assertEqual(stats["observed"], 8)
+        self.assertEqual(stats["live_decisions"], 2)
+        self.assertEqual(stats["judged"], 2)
+        self.assertEqual(stats["reviewed"], 3)
+        self.assertEqual(stats["review_coverage"], 3 / 8)
+        self.assertIsNone(shadow_review.summary([])["review_coverage"])
+
+    def test_only_pair_complete_counters_and_keep_timing_independent(self):
+        native = {"status": "ok", "host_total_tokens": 32}
+        api = {"status": "ok", "input": 0, "output": 3}
+        pair = {"source": "delegate", "comparable": True, "a": native, "b": api}
+        rows = [
+            dict(pair, lead_ms=-40),
+            dict(pair, lead_ms=20, a=dict(native, usage_source="codex_turn", input=30, output=2)),
+            dict(pair, lead_ms=30, b=dict(api, calls=2, usage_calls=1)),
+            dict(pair, lead_ms=True, b=dict(api, calls=3)),
+            dict(pair, b=dict(api, calls=2, usage_calls=2)),
+            dict(pair, a={"status": "ok"}),
+            dict(pair, b=dict(api, status="invalid")),
+            dict(pair, comparable=False),
+            dict(pair, source="parent"),
+            dict(pair, source="passive"),
+        ]
+        stats = shadow_review.summary(rows)["worker_comparison"]
+        self.assertEqual(stats["pairs"], 6)
+        self.assertEqual(stats["tokens"]["host_total"], {"pairs": 2, "a": 64, "b": 6})
+        self.assertEqual(stats["tokens"]["codex_turn"], {"pairs": 1, "a": 32, "b": 3})
+        self.assertEqual(stats["missing_tokens"], 3)
+        self.assertEqual((stats["api_first"], stats["timed"], stats["lead_ms_median"]), (2, 3, 20))
+
+    def test_partial_worker_calls_cannot_create_a_complete_total(self):
+        from unittest.mock import Mock
+
+        from shadowgauge.shadow_agent import agent
+
+        ask = Mock(
+            side_effect=[
+                {"status": "ok", "input": 9, "content": {"action": "read", "paths": ["a.py"]}},
+                {"status": "ok", "output": 4, "content": {"action": "finish", "answer": "done"}},
+            ]
+        )
+        info = agent(
+            {"unified": True, "b": {"timeout": 5}}, "read", {"a.py": "x"}, 0, lambda: True, ask
+        )
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual((info["calls"], info["usage_calls"]), (2, 0))
+        self.assertEqual((info["input"], info["output"]), (9, 4))
+        self.assertIsNone(shadow_review.summary([{"b": info}])["by_arm"]["b"]["total_tokens"])
+
+
 class ReviewLeadTest(unittest.TestCase):
     def record(self, **extra):
         r = {

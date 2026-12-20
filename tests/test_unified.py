@@ -155,6 +155,14 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.run_m({"f": "two\n"}), "unmatched")
         self.assertEqual(self.run_m({"f": "two\n", "g": None, "h": "x"}), "unmatched")
 
+    def test_shared_input_is_not_a_write_even_if_echoed_by_one_proposal(self):
+        current = {"f": "two\n", "g": "another task\n"}
+        self.assertEqual(self.run_m(current, b={"f": "three\n", "g": None}), "a")
+        self.assertEqual(self.run_m(current, handed=["a"]), "a")
+        # A proposed change to g from either visible arm makes g part of the edit.
+        self.assertEqual(self.run_m(current), "unmatched")
+        self.assertEqual(self.run_m({"f": "one\n", "g": "other"}, handed=["a"]), "unchanged")
+
     def test_same(self):
         self.assertEqual(
             match(self.base, {"f": "x\n"}, {"f": "x\r\n"}, {"f": "x\n", "g": None}, ["a", "b"]),

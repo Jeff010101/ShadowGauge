@@ -76,6 +76,10 @@ Use `Full ID` to join records and `Replay source ID` to link retries. Keep failu
 
 ## Coverage and evidence
 
+The **Delegation coverage** table distinguishes launches from reviews. `shadow.live_decisions` counts explicit parent decisions after dual delivery. `shadow.judged` counts background verdicts. `shadow.reviewed` counts tasks with either kind of review once. `shadow.review_coverage` divides this count by observed delegations. An audit does not add a second reviewed task. Read-only decisions count here even though they cannot produce file adoption.
+
+**Matched worker comparisons** uses successful delegated pairs with comparable inputs, including late completions. It reports usage on exactly the tasks where both counters are complete, grouped by the native counter source. Timing uses its own denominator. Positive lead means B finished first. `B calls with usage` counts responses reporting both input and output. Older multi-call records with unknown coverage keep their raw counters in the CSV but do not contribute to paired token totals. `B request ms` is the CLI provider request time, already included in the worker duration. These figures exclude parent work and cannot measure session savings.
+
 - **Requests.** `shadow.requests.coverage` divides the number of eligible requests with a started delegation comparison by all eligible requests. Multiple launches in a turn count once. Direct-only comparisons and requests with no launch are separate. A request in progress can change categories. Unmeasured reasons reflect observed activity. A terminal command alone gives no safe basis for reconstructing the original files.
 - **Delegations.** `shadow.coverage` divides started delegation comparisons by observed delegations. The denominator includes observed dispatches without tracking records. Direct edits and replays stay outside this rate. A missing denominator gives no rate.
 - **Skipped events.** `shadow.hook_skips` groups skipped edits and delegations by reason. One request can generate several skips and still start a comparison. Skips count toward neither API failures nor quality votes.

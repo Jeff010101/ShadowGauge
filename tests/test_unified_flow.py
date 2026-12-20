@@ -65,6 +65,51 @@ class HandoffFlow(unittest.TestCase):
     def deliver(self, **kw):
         return handoff.deliver(self.store.folder, self.cfg, self.event(**kw))
 
+    def test_parallel_edits_share_context_without_sharing_adoption(self):
+        from shadowgauge.shadow import _claim, records
+        from shadowgauge.shadow_review import handoffs
+
+        base = {"a.py": "x=1", "b.py": "y=1", "c.py": "z=1"}
+        for path, value in base.items():
+            (self.root / path).write_text(value)
+        for rid, native, candidate in (
+            ("left", {"a.py": "x=2", "b.py": "y=2"}, {"a.py": "x=3", "b.py": "y=3"}),
+            ("right", {"c.py": "z=2"}, {"c.py": "z=3", "b.py": "y=1"}),
+        ):
+            unit = {
+                "source": "delegate",
+                "task": "t",
+                "base": base,
+                "child": rid,
+                "backup": "install",
+            }
+            handoff.save(self.store, rid, self.s, "tag", unit)
+            handoff.publish(self.store, rid, {"status": "ok", "content": {"files": candidate}})
+            event = self.event(response=json.dumps({"action": "finish", "files": native}))
+            event["agentId"] = rid
+            handoff.deliver(self.store.folder, self.cfg, event)
+            self.assertEqual(handoff.get(self.store, rid)["handoff"], "review")
+            row = {
+                "id": rid,
+                "ts": time.time(),
+                "stage": "offered",
+                "source": "delegate",
+                "handoff": "review",
+                "parity": True,
+            }
+            _claim(self.store, row, 0)
+        (self.root / "a.py").write_text("x=2")
+        handoff.checkpoint(self.store.folder, self.cfg, self.s)
+        self.assertEqual(handoffs(records(self.store, 0))["adopted"], {"a": 0, "b": 0})
+        (self.root / "b.py").write_text("y=2")
+        (self.root / "c.py").write_text("z=3")
+        with patch("shadowgauge.shadow.spawn") as spawn:
+            for _ in range(2):
+                handoff.checkpoint(self.store.folder, self.cfg, self.s)
+            spawn.assert_not_called()
+        self.assertEqual(handoffs(records(self.store, 0))["adopted"], {"a": 1, "b": 1})
+        self.assertTrue(all(handoff.get(self.store, rid)["settled"] for rid in ("left", "right")))
+
     def test_transient_tests_do_not_forfeit_a_ready_pair(self):
         self.publish_b()
         files = {"a.py": "x=4", "test_probe_sandbox.py": "import unittest"}
