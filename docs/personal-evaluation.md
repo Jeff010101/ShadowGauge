@@ -108,6 +108,8 @@ The **Delegation coverage** table distinguishes launches from reviews. `shadow.l
 
 Use `status` for totals by role and `reliability.csv` for individual executions. A failed call cannot give the other side a quality win. A successful delivery can still receive a poor review. An API compatibility error describes what the endpoint rejected. The error alone cannot identify which component introduced the field.
 
+In VS Code, `missing_brief` means the delegated worker received the original file list instead of the shared task and returned no usable structured proposal. Check the client hook log for a timeout. This is a local delivery failure. The API result remains visible separately.
+
 | Field | Meaning |
 | --- | --- |
 | `actor` | Native worker, candidate, API baseline, background judge or audit. Host rows show additional failures or interruptions in eligible turns, including CLI worker errors. A Codex wait result and a notification for the same worker count once. Claude Code interruptions require an explicit client flag. Host successes are unavailable, so these rows have no success rate. |

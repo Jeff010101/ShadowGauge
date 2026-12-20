@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -99,6 +100,7 @@ def _linked_worktrees(root):
         raw = subprocess.check_output(
             [git, "worktree", "list", "--porcelain", "-z"],
             cwd=root,
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             timeout=2,
             stderr=subprocess.DEVNULL,
         )

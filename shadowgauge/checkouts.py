@@ -42,6 +42,33 @@ def _common(root):
     return Path(common).resolve(strict=True)
 
 
+def _registered(main, linked):
+    """Verify a Git-listed checkout via the standard reciprocal registration files."""
+    common, marker = main / ".git", linked / ".git"
+    try:
+        if (
+            not common.is_dir()
+            or common.resolve(strict=True) != common
+            or (common / "commondir").exists()
+            or not marker.is_file()
+            or marker.resolve(strict=True) != marker
+        ):
+            return False
+        pointer = marker.read_text("utf8").rstrip("\r\n")
+        if not pointer.startswith("gitdir: "):
+            return False
+        admin = linked / pointer[len("gitdir: ") :]
+        if admin.parent != common / "worktrees" or admin.resolve(strict=True) != admin:
+            return False
+        return (
+            (admin / "gitdir").read_text("utf8").rstrip("\r\n") == marker.as_posix()
+            and (admin / "commondir").read_text("utf8").strip() == "../.."
+            and (admin / "HEAD").is_file()
+        )
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 class Checkouts:
     """One short-lived resolver per hook. Never take a checkout root from an agent."""
 
@@ -63,7 +90,11 @@ class Checkouts:
     def scope(self, key):
         if key not in self.verified:
             root = self.roots.get(key)
-            if root is None or _common(root) != _common(self.root):
+            # Git already listed the root for this hook. Avoid launching two more
+            # processes on the dispatch path. Ask Git for nonstandard layouts.
+            if root is None or (
+                not _registered(self.root, root) and _common(root) != _common(self.root)
+            ):
                 raise ValueError("Checkout is no longer linked to this workspace.")
             self.verified[key] = {**self.cfg, "root": str(root)}
         return self.verified[key]

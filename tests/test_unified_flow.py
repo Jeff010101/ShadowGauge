@@ -144,6 +144,24 @@ class HandoffFlow(unittest.TestCase):
             self.assertIn("modifiedResponse", self.deliver())
         self.assertEqual(handoff.get(self.store, self.rid)["handoff"], "recover")
 
+    def test_unrewritten_prompt_counts_as_local_delivery_gap(self):
+        from shadowgauge.reliability import executions
+        from shadowgauge.shadow_trace import NativeTrace
+
+        trace = NativeTrace(self.root, {})
+        trace.feed("user.message", {"content": handoff.CONTRACT + '{"task":"mention SG_FILES []"}'})
+        self.assertFalse(trace.unwrapped)
+        trace.feed("user.message", {"content": 'Edit\nSG_FILES ["a.py"]'})
+        self.publish_b()
+        self.deliver(response="ordinary response")
+        row = {"id": self.rid, "ts": time.time(), "a": {"status": "ok"}, "b": {"status": "ok"}}
+        handoff.finish(self.store, self.cfg, row, trace, lambda: True)
+        self.assertFalse(row["parity"])
+        self.assertEqual(row["handoff"], "recover")
+        self.assertEqual(row["reason"], "missing_brief")
+        native = next(r for r in executions([], [row]) if r["actor"] == "native")
+        self.assertEqual(native["group"], "local")
+
     def test_rejected_native_is_distinct_from_no_response(self):
         self.publish_b()
         self.deliver(response=json.dumps({"action": "finish", "files": {"other.py": "x"}}))

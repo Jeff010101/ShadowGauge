@@ -457,6 +457,7 @@ def finish(store, cfg, row, trace, active):
     row.update({k: unit[k] for k in ("handoff", "ready", "delivery_ms", "cutoff") if k in unit})
     row["parity"] = bool(
         not trace.shell
+        and not trace.unwrapped
         and not trace.uncertain
         and not trace.extra_sources
         and not trace.files
@@ -470,6 +471,12 @@ def finish(store, cfg, row, trace, active):
     if "b_time" in unit:
         row["lead_ms"] = round(1000 * (unit["cutoff"] - unit["b_time"]))
     row["native_files"] = len((unit.get("a") or {}).get("files", {}))
+    if trace.unwrapped:
+        row["a"]["brief_missing"] = True
+        if not unit.get("a"):
+            row["a"]["status"] = "missing_brief"
+            row.update(stage="failed", reason="missing_brief")
+            return
     if unit.get("native_format"):
         row["a"]["format_recovered" if unit.get("a") else "format_reason"] = unit["native_format"]
     if not unit.get("a"):

@@ -27,6 +27,7 @@ class NativeTrace:
         self.answer = ""
         self.uncertain = False
         self.extra_sources = False
+        self.unwrapped = False
         self.shell = False
         self.metrics = {}
         self._error = None
@@ -37,7 +38,15 @@ class NativeTrace:
         try:
             if not isinstance(kind, str) or not isinstance(data, dict):
                 return
-            if kind == "tool.execution_start":
+            if kind == "user.message":
+                # A timed-out host hook can leave the original manifest in the
+                # child prompt. Retain only the signal, never the prompt itself.
+                content = data.get("content")
+                if isinstance(content, str) and re.search(
+                    r"(?:^|\s)SG_FILES[ \t]+\[[^\r\n]*\]\s*\Z", content
+                ):
+                    self.unwrapped = True
+            elif kind == "tool.execution_start":
                 self.tool_count += 1
                 self._start(data)
             elif kind == "tool.execution_complete":

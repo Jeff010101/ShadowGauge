@@ -272,7 +272,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "oversized",
     ):
         group = "delivery"
-    elif status in ("missing_key", "internal_error"):
+    elif status in ("missing_key", "internal_error", "missing_brief"):
         group = "local"
     else:
         group = "execution"

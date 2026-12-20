@@ -327,6 +327,29 @@ class CheckoutTests(unittest.TestCase):
         parent = handoff.get(self.store, digest("tag\0parent"))
         self.assertEqual(parent["a"]["files"], {"a.py": "native"})
 
+    def test_registered_worktree_avoids_extra_git_calls_and_rechecks_later(self):
+        admin = self.root / ".git" / "worktrees" / "linked"
+        admin.mkdir(parents=True)
+        marker = self.link / ".git"
+        marker.write_text("gitdir: " + admin.as_posix() + "\n", encoding="utf8")
+        (admin / "gitdir").write_text(marker.as_posix() + "\n", encoding="utf8")
+        (admin / "commondir").write_text("../..\n", encoding="utf8")
+        (admin / "HEAD").write_text("ref: refs/heads/demo\n", encoding="utf8")
+        self.common.side_effect = ValueError("cannot verify")
+        trees = Checkouts(self.cfg)
+        key = next(iter(trees.group([str(self.other)])))
+        self.assertEqual(trees.scope(key)["root"], str(self.link))
+        self.common.assert_not_called()
+        self.registry.return_value = ()
+        self.assertRaises(ValueError, Checkouts(self.cfg).group, [str(self.other)])
+        self.registry.return_value = (self.link,)
+        trees = Checkouts(self.cfg)
+        key = next(k for k in trees.roots if k)
+        (admin / "gitdir").write_text("unrelated", encoding="utf8")
+        with self.assertRaises(ValueError):
+            trees.scope(key)
+        self.common.assert_called_once()
+
     def test_unregistered_moved_and_other_repository_do_not_cross_scope(self):
         with self.assertRaises(ValueError):
             Checkouts({**self.cfg, "include_worktrees": False}).group([str(self.other)])
