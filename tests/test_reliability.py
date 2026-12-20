@@ -154,6 +154,29 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(shadow_review.summary([row])["judged"], 0)
         ask.assert_called_once()
 
+    def test_failed_time_coverage_keeps_zero_missing_and_interrupted_apart(self):
+        def stats(*arms):
+            rows = [{"ts": i, "b": arm} for i, arm in enumerate(arms)]
+            return summarize(executions([], rows))["candidate"]
+
+        stopped = {"status": "cancelled", "ms": 900}
+        partial = stats({"status": "http_500", "ms": 120}, {"status": "http_500"}, stopped)
+        self.assertEqual((partial["failures"], partial["interrupted"]), (2, 1))
+        self.assertEqual((partial["failed_ms"], partial["failed_ms_known"]), (120, 1))
+        for bad in (-5, True, "3", 1.5):
+            invalid = stats({"status": "http_500", "ms": bad})
+            self.assertEqual((invalid["failed_ms"], invalid["failed_ms_known"]), (None, 0))
+        unknown = stats({"status": "http_500"}, {"status": "http_500", "ms": None}, stopped)
+        self.assertIsNone(unknown["failed_ms"])
+        self.assertEqual((unknown["failures"], unknown["failed_ms_known"]), (2, 0))
+        zero = stats({"status": "http_500", "ms": 0}, {"status": "http_500"}, stopped)
+        self.assertEqual((zero["failed_ms"], zero["failed_ms_known"]), (0, 1))
+        rows = executions([], [{"ts": time.time(), "b": {"status": "http_500", "ms": 0}}])
+        with tempfile.TemporaryDirectory() as tmp:
+            page = report.reliability_section(rows, Path(tmp))
+        self.assertIn("Failures with duration", page)
+        self.assertIn("<td>1/1</td>", page)
+
     def test_native_events_and_cancelled_execution(self):
         trace = NativeTrace(".", {})
         trace.feed("session.error", {"message": ERROR, "statusCode": 502})

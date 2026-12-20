@@ -5,6 +5,7 @@ import re
 from collections import Counter
 
 from .shadow_review import (
+    FILE_MATCH_KEYS,
     SELECTION_COLUMNS,
     VERDICTS,
     handoffs,
@@ -61,6 +62,7 @@ def _sample(r):
             b["usage_calls"] = metered
     vote = r["Parent choice"]
     return {
+        "file_matches": {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS},
         "source": "delegate",
         "handoff": r["Delivery"],
         "selection": (
@@ -111,13 +113,13 @@ def score_export(path):
 
     paired = [r for r in rows if r["a"]["status"] == r["b"]["status"] == "ok"]
 
-    def outcomes(group):
-        evidence = handoffs(group)
+    def outcomes(evidence):
         return {
             **evidence["ratings"]["all"],
             "adopted": evidence["adopted"],
         }
 
+    live = handoffs(paired)
     return {
         "recorded_delegations": len(rows),
         "native_ok": sum(r["a"]["status"] == "ok" for r in rows),
@@ -125,10 +127,11 @@ def score_export(path):
         "completed_pairs": len(paired),
         "workers": worker_comparison(paired),
         "model_selection": model_selection(r["selection"] for r in rows),
-        "live": outcomes(paired),
+        "live": outcomes(live),
+        "file_matches": live["file_matches"],
         "verified_by_delivery": verified_by_delivery(rows),
         "late_distinct": late_distinct(paired),
-        "distinct_reviewer": outcomes([r for r in paired if r["distinct"]]),
+        "distinct_reviewer": outcomes(handoffs([r for r in paired if r["distinct"]])),
         "late_verdicts": dict(
             Counter(
                 r["verdict"]

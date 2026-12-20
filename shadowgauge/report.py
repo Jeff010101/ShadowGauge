@@ -1112,6 +1112,7 @@ def reliability_section(rows, folder):
             "Wait (ms)",
             "Retry calls (ms)",
             "Failed work (ms)",
+            "Failures with duration",
         ],
         [
             [
@@ -1130,6 +1131,7 @@ def reliability_section(rows, folder):
                         "failed_ms",
                     )
                 ),
+                f"{data['failed_ms_known']}/{data['failures']}",
             ]
             for actor, data in summarize(rows).items()
         ],

@@ -37,6 +37,35 @@ class ShadowAgentTests(unittest.TestCase):
 
         return sa.agent(cfg or self.cfg, "task", {"a.py": "x = 1\n"}, self.started, active, ask)
 
+    def test_multi_step_measurements_require_coverage_independently(self):
+        start = {
+            "status": "ok",
+            "content": {"action": "search", "query": "x"},
+            "ms": 0,
+            "estimated_usd": 0.25,
+        }
+        end = {
+            "status": "ok",
+            "content": {"action": "finish", "files": {}, "answer": "done"},
+            "ms": 7,
+            "estimated_usd": 0,
+        }
+        info = self.run_agent([start, end])
+        self.assertEqual((info["request_ms"], info["estimated_usd"], info["calls"]), (7, 0.25, 2))
+        self.assertIn("ms", info)
+        for missing in (0, 1):
+            with self.subTest(missing=missing):
+                steps = [dict(start), dict(end)]
+                del steps[missing]["ms"]
+                del steps[1 - missing]["estimated_usd"]
+                result = self.run_agent(steps)
+                self.assertNotIn("request_ms", result)
+                self.assertNotIn("estimated_usd", result)
+        failed = self.run_agent([start, {"status": "timeout", "ms": 0}])
+        self.assertEqual((failed["status"], failed["request_ms"]), ("timeout", 0))
+        self.assertNotIn("estimated_usd", failed)
+        self.assertNotIn("request_ms", self.run_agent([], active=lambda: False))
+
     def test_unified_agent_sends_response_contract_last_on_every_call(self):
         cfg = {**self.cfg, "unified": True}
         steps = [

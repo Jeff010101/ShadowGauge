@@ -107,12 +107,14 @@ GROUP_SYSTEM = (
 )
 EXACT_EDITS = (
     'Prefer {"edits":[{"path":"file.py","old":"unique text","new":"replacement"}]}. '
-    "Use exact source paths. Each old string must match once at its step. Apply edits in order. "
-    "Omitted files stay unchanged. Use only one format. Never nest edits under files."
+    "Use only the edits key with a nonempty list. Each edit has exactly three strings: path, old, new. "
+    "Include path even for one file. Apply edits in order. For insertion, repeat a unique nonempty "
+    "anchor in old and include it in new. Each old must match once. Omitted files stay unchanged."
 )
 MIXED_EDITS = (
     'Prefer one JSON object {"edits":[{"path":"file.py","old":"unique text","new":"replacement"},'
     '{"path":"new.py","old":"","new":"complete new file"}]}. '
+    "Use only the edits key. Each edit has exactly three strings: path, old, new. "
     'For null files, and empty files you change, send one edit with old="" and full nonempty new text. '
     "For other files, use nonempty old text that matches once at its step. Apply edits in order. "
     "Omitted existing files stay unchanged. Use only supplied paths. Never nest edits under files."
@@ -248,13 +250,13 @@ class AnchorError(ValueError):
 def expand(text, edits):
     """Expand exact replacements in memory before either proposal reaches the reviewer."""
     if not isinstance(text, str) or not edits:
-        raise ValueError("invalid proposal")
+        raise _ProposalError("edit_list", "Expected replacements on an existing file.")
     for index, edit in enumerate(edits, 1):
         if not isinstance(edit, dict) or edit.keys() != {"old", "new"}:
-            raise ValueError("invalid proposal")
+            raise _ProposalError("edit_keys", "Expected old and new for each replacement.")
         old, new = edit["old"], edit["new"]
         if not isinstance(old, str) or not old or not isinstance(new, str):
-            raise ValueError("invalid proposal")
+            raise _ProposalError("edit_text", "Use nonempty old text and a string for new.")
         old = old.replace("\r\n", "\n")
         pos = text.find(old)
         if pos < 0 or pos != text.rfind(old):
@@ -266,14 +268,14 @@ def expand(text, edits):
 def edited_files(base, edits, single=None):
     """Expand against the shared snapshot, including unchanged paths in the final proposal."""
     if not isinstance(edits, list) or not edits:
-        raise ValueError("invalid proposal")
+        raise _ProposalError("edit_list", "Expected a nonempty list of edits.")
     files = {single: base} if single else base
     if not any(files.values()):
         raise ValueError("New files require complete contents.")
     grouped = {}
     for edit in edits:
         if not isinstance(edit, dict) or edit.keys() != {"path", "old", "new"}:
-            raise ValueError("invalid proposal")
+            raise _ProposalError("edit_keys", "Expected path, old and new for each edit.")
         path = edit["path"]
         if not isinstance(path, str) or path not in files:
             raise ValueError("outside snapshot")
@@ -547,8 +549,10 @@ def _request(s, brief, trace):
         if exact and isinstance(payload, dict) and "edits" in payload:
             from .shadow_agent import action_reason
 
-            if set(payload) != {"edits"} or token in json.dumps(payload, ensure_ascii=False):
+            if token in json.dumps(payload, ensure_ascii=False):
                 return dict(result, status="invalid", format_reason="invalid_proposal")
+            if set(payload) != {"edits"}:
+                return dict(result, status="invalid", format_reason="wrong_shape")
             base = (
                 {f["path"]: f["content"] for f in brief["files"]}
                 if "files" in brief

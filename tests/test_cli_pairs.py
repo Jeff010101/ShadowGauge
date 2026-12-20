@@ -1838,6 +1838,47 @@ class CliPairsTest(unittest.TestCase):
         self.assertNotIn("private", str(hint))
         self.assertEqual(self._hook("PostToolUse", tool_name="Read"), {})
 
+    def test_codex_failure_receipts_follow_the_attempt_and_ignore_ordinary_replies(self):
+        self.cfg["client"] = "codex"
+        ticket, rid = self._open("app.py")
+
+        def spawn(ticket, child):
+            self._hook(
+                "PostToolUse",
+                tool_name="spawn_agent",
+                tool_input={"message": f"Ticket {ticket}."},
+                tool_response={"agent_id": child},
+            )
+
+        def wait(child, reply):
+            self._hook(
+                "PostToolUse",
+                tool_name="wait_agent",
+                tool_response={"status": {child: {"completed": reply}}},
+            )
+
+        spawn(ticket, "first")
+        wait("ordinary", "denied")
+        wait("first", "unavailable.")
+        self.assertFalse(reliability.collect_host(self.engine.store, None, 0))
+        wait("first", "unavailable")
+        self.assertIn("native_finished", self._row(rid))
+        retry = self.engine.recover(ticket)["ticket"]
+        wait("first", "unavailable")
+        self.assertNotIn("native_finished", self._row(rid))
+        spawn(retry, "second")
+        self.assertEqual(self.worker.worker(retry)["pair"], rid)
+        cli_pairs.run(self.folder, rid)
+        for _ in range(2):
+            wait("second", "denied")
+        obs = cli_pairs.observation(self._row(rid))
+        self.assertEqual(shadow_review.handoffs([obs])["candidate_pending_native"], 0)
+        host = reliability.collect_host(self.engine.store, None, 0)
+        self.assertCountEqual([r["status"] for r in host.values()], ["unavailable", "interrupted"])
+        self.assertNotIn("second", json.dumps(host))
+        self.assertNotIn(ticket, json.dumps(host))
+        self.assertEqual(len(self._spawned(rid)), 1)
+
     def test_late_failures_only_follow_the_original_tickets(self):
         self.cfg["client"] = "codex"
         first, rid = self._open("app.py")

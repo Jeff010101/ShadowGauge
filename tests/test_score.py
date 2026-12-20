@@ -66,6 +66,45 @@ class ScoreTest(unittest.TestCase):
             out["distinct_reviewer"], dict(h["ratings"]["different"], adopted=h["primary_adopted"])
         )
 
+    def test_file_matches_round_trip_and_old_exports_lack_them(self):
+        matches = {k: i + 1 for i, k in enumerate(shadow_review.FILE_MATCH_KEYS)}
+        path, summary = self.export([pair(1, file_matches=matches), pair(2, file_matches=matches)])
+        out = score_export(path)
+        self.assertIsNotNone(out["file_matches"])
+        self.assertEqual(out["file_matches"], summary["handoff"]["file_matches"])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        drop = {i for i, n in enumerate(rows[0]) if n.startswith("Files ")}
+        self.assertEqual(len(drop), len(shadow_review.FILE_MATCH_KEYS))
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([c for i, c in enumerate(r) if i not in drop] for r in rows)
+        old = score_export(path)
+        self.assertIsNone(old["file_matches"])
+        self.assertEqual(old["live"], out["live"])
+
+    def test_file_counts_require_a_complete_readback_in_a_live_comparison(self):
+        matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
+        matches["other"] = 1
+        path, _ = self.export(
+            [
+                pair(1, file_matches=matches),
+                pair(2, file_matches={"a": 2}),
+                pair(3, file_matches=matches, parity=False),
+                pair(4, file_matches=matches, applied_before_choice=True),
+            ]
+        )
+        self.assertEqual(score_export(path)["file_matches"], matches)
+
+    def test_file_matches_do_not_affect_adoption(self):
+        matches = {k: 5 for k in shadow_review.FILE_MATCH_KEYS}
+        base = [pair(1, selected="a", verified=True), pair(2, parent_vote="b")]
+        plain, _ = self.export(base)
+        rich, _ = self.export([dict(r, file_matches=matches) for r in base])
+        a, b = score_export(plain), score_export(rich)
+        self.assertEqual(a["live"], b["live"])
+        self.assertEqual(a["verified_by_delivery"], b["verified_by_delivery"])
+        self.assertEqual(a["distinct_reviewer"], b["distinct_reviewer"])
+
     def test_late_judge_is_independent_of_parent_and_missing_on_older_exports(self):
         def late(i, **kw):
             return pair(i, handoff="native", verdict="b", **kw)

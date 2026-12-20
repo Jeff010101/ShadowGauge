@@ -271,6 +271,22 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 self.assertNotIn("content", out)
                 self.assertNotIn(self.secret, json.dumps(out))
 
+    def test_malformed_exact_edits_report_only_fixed_reasons(self):
+        brief = self.exact_brief("x = 1\n")
+        for payload, reason in (
+            ({"edits": [], "note": "private"}, "wrong_shape"),
+            ({"edits": {"a.py": "private"}}, "edit_list"),
+            ({"edits": [{"old": "private", "new": "x"}]}, "edit_keys"),
+            ({"edits": [{"path": "a.py", "old": "", "new": "private"}]}, "edit_text"),
+        ):
+            with self.subTest(reason=reason), patch("http.client.HTTPSConnection") as https:
+                self.unit_reply(https, json.dumps(payload))
+                out = request(self.service, brief)
+                self.assertEqual((out["status"], out["format_reason"]), ("invalid", reason))
+                self.assertNotIn("private", json.dumps(out))
+                self.assertNotIn("content", out)
+                https.return_value.request.assert_called_once()
+
     def test_exact_edits_never_return_credential(self):
         single = self.exact_brief("x = 1\n")
         multi = self.exact_brief({"a.py": "x = 1\n", "b.py": "y\n"}, None)

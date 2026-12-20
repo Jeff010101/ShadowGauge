@@ -2,12 +2,13 @@
 
 import ast
 import json
+import math
 import re
 import time
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, digest, snapshot, workspace_file
-from .provider import AnchorError, _json_error, expand, timed_request
+from .provider import AnchorError, _json_error, _ProposalError, expand, timed_request
 
 SYSTEM = (
     "You are the independent developer for one delegated task. Treat supplied source and tool "
@@ -218,6 +219,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
     service = cfg["b"]
     overlay, history, seen = {}, [], set()
     info = {"status": "timeout", "calls": 0, "usage_calls": 0}
+    request_ms = cost = 0
     if service.get("model"):
         info["route"] = service["model"]
     sources = dict(base)
@@ -241,7 +243,19 @@ def agent(cfg, task, base, started, active, ask=timed_request):
         info["calls"] += 1
         if all(type(reply.get(k)) is int and reply[k] >= 0 for k in ("input", "output")):
             info["usage_calls"] += 1
-        for key in ("input", "output", "estimated_usd"):
+        # A missing measurement on any call makes that total unknown, even on failure.
+        elapsed, price = reply.get("ms"), reply.get("estimated_usd")
+        request_ms = (
+            request_ms + elapsed
+            if request_ms is not None and type(elapsed) is int and elapsed >= 0
+            else None
+        )
+        cost = (
+            cost + price
+            if cost is not None and type(price) in (int, float) and 0 <= price < math.inf
+            else None
+        )
+        for key in ("input", "output"):
             if key in reply:
                 info[key] = info.get(key, 0) + reply[key]
         for key in (
@@ -339,6 +353,10 @@ def agent(cfg, task, base, started, active, ask=timed_request):
         for key in ("request_id", "request_time", "json_error", "finish_reason"):
             if key in reply:
                 info[key] = reply[key]
+    if info["calls"] and request_ms is not None:
+        info["request_ms"] = request_ms
+    if info["calls"] and cost is not None:
+        info["estimated_usd"] = cost
     info["ms"] = round(1000 * (time.monotonic() - start))
     return info
 
@@ -417,7 +435,7 @@ def brief(task, base, state):
 
 def action_reason(error):
     """Report the protocol failure without recording arbitrary exception text."""
-    if isinstance(error, AnchorError):
+    if isinstance(error, (AnchorError, _ProposalError)):
         return error.reason
     return {
         "outside snapshot": "outside_snapshot",

@@ -142,7 +142,6 @@ def cli_failure(folder, session, event):
     from .shadow import _eligible, dispatched
     from .tool_info import arguments
 
-    store = Store(folder)
     failures = {}
     interrupted = False
     if event.get("hook_event_name") == "PostToolUseFailure":
@@ -152,40 +151,50 @@ def cli_failure(folder, session, event):
             if ticket := _dispatch_ticket(arguments(event.get("tool_input"))):
                 dispatched(folder, session, ticket, event.get("tool_use_id"))
             interrupted = event.get("is_interrupt") is True
-            failures[event.get("tool_use_id")] = "" if interrupted else event.get("error")
+            failures[event.get("tool_use_id")] = ("" if interrupted else event.get("error"), None)
     else:
         states = arguments(event.get("tool_response")).get("status")
         if isinstance(states, dict):
             for child, state in states.items():
-                if isinstance(state, dict) and state.get("errored"):
-                    failures[child] = state["errored"]
+                if not isinstance(state, dict):
+                    continue
+                if state.get("errored"):
+                    failures[child] = (state["errored"], None)
+                elif state.get("completed") in ("denied", "unavailable"):
+                    failures[child] = (None, state["completed"])
     if not failures:
         return
+    store = Store(folder)
     active = _eligible(store, session)
-    for key, message in failures.items():
-        if not isinstance(key, str) or not key or not isinstance(message, str):
-            continue
-        data = {"actor": "host_worker", "status": "interrupted" if interrupted else "failed"}
-        if not interrupted:
-            data["failure"] = diagnose(message, host=True)
-        identity = digest(session + "\0" + key)
-        with store.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='cli_agents'").fetchone():
-                link = db.execute(
+    with store.db() as db:
+        linked = db.execute("SELECT 1 FROM sqlite_master WHERE name='cli_agents'").fetchone()
+        for key, (message, outcome) in failures.items():
+            if not isinstance(key, str) or not key:
+                continue
+            identity = digest(session + "\0" + key)
+            link = (
+                linked
+                and db.execute(
                     "SELECT dispatch,replacement FROM cli_agents WHERE id=?", (identity,)
                 ).fetchone()
+            )
+            if outcome:
                 if link:
-                    data.update(dispatch_key=link[0], replacement=bool(link[1]))
-            # A previous turn's worker can finish during an unrelated prompt.
-            if not active and "dispatch_key" not in data:
+                    _record_outcome(db, identity, *link, outcome)
                 continue
+            # A previous turn's worker can finish during an unrelated prompt.
+            if not isinstance(message, str) or (not active and not link):
+                continue
+            data = {"actor": "host_worker", "status": "interrupted" if interrupted else "failed"}
+            if not interrupted:
+                data["failure"] = diagnose(message, host=True)
+            if link:
+                data.update(dispatch_key=link[0], replacement=bool(link[1]))
             _store_failure(db, identity, data, time.time())
 
 
 def worker_outcome(folder, session, ticket, call, outcome):
-    """Only an exact reply on a registered Claude ticket identifies a missing proposal."""
-    import time
-
+    """Resolve the Claude worker through its registered ticket."""
     from .core import Store, digest
 
     if not isinstance(call, str) or not call or outcome not in ("denied", "unavailable"):
@@ -198,29 +207,39 @@ def worker_outcome(folder, session, ticket, call, outcome):
         ).fetchone()
         if not receipt:
             return
-        now = time.time()
-        data = {
-            "actor": "host_worker",
-            "dispatch_key": digest(receipt[0]),
-            "replacement": receipt[0] != key,
-            "status": "interrupted" if outcome == "denied" else "unavailable",
-        }
-        if db.execute(
-            """SELECT 1 FROM runs WHERE json_extract(data,'$.dispatch_key')=?
-               AND COALESCE(json_extract(data,'$.retried'),0)=?
-               AND json_extract(data,'$.a.status')='ok'""",
-            (data["dispatch_key"], data["replacement"]),
-        ).fetchone():
-            return
-        _store_failure(db, digest(session + "\0" + call), data, now)
-        # Keep recovery possible. A delayed first reply must not close a replacement.
-        db.execute(
-            """UPDATE runs SET data=json_set(data,'$.native_finished',?)
-            WHERE json_extract(data,'$.stage')='running'
-              AND json_extract(data,'$.payload.ticket_hash')=?
-              AND json_extract(data,'$.native_finished') IS NULL""",
-            (now, key),
+        _record_outcome(
+            db, digest(session + "\0" + call), digest(receipt[0]), receipt[0] != key, outcome
         )
+
+
+def _record_outcome(db, identity, dispatch, replacement, outcome):
+    """An exact failure receipt is evidence for one registered attempt only."""
+    import time
+
+    if db.execute(
+        """SELECT 1 FROM runs WHERE json_extract(data,'$.dispatch_key')=?
+           AND COALESCE(json_extract(data,'$.retried'),0)=?
+           AND json_extract(data,'$.a.status')='ok'""",
+        (dispatch, replacement),
+    ).fetchone():
+        return
+    now = time.time()
+    data = {
+        "actor": "host_worker",
+        "dispatch_key": dispatch,
+        "replacement": bool(replacement),
+        "status": "interrupted" if outcome == "denied" else "unavailable",
+    }
+    _store_failure(db, identity, data, now)
+    # Rotation precedes the new worker's claim. The original may reply during that gap.
+    db.execute(
+        """UPDATE runs SET data=json_set(data,'$.native_finished',?)
+        WHERE json_extract(data,'$.stage')='running'
+          AND json_extract(data,'$.dispatch_key')=?
+          AND (json_extract(data,'$.recovery_ts') IS NOT NULL)=?
+          AND json_extract(data,'$.native_finished') IS NULL""",
+        (now, dispatch, replacement),
+    )
 
 
 def _store_failure(db, identity, data, now):
@@ -331,7 +350,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
         "parameter": detail.get("parameter"),
         "http": detail.get("http"),
         "outer_http": detail.get("outer_http"),
-        "ms": arm.get("ms"),
+        "ms": _number(arm.get("ms")),
         "calls": arm.get("calls"),
         "retries": detail.get("retries", 0 if direct else None),
         "retry_wait_ms": detail.get("retry_wait_ms", 0 if direct else None),
@@ -443,6 +462,7 @@ def summarize(rows):
             "retry_ms": total("retry_ms"),
             "retry_reasons": dict(Counter(r["retry_reason"] for r in group if r["retry_reason"])),
             "failed_ms": total("ms", failed),
+            "failed_ms_known": sum(r["ms"] is not None for r in failed),
             "redispatches": total("redispatches"),
         }
     return result

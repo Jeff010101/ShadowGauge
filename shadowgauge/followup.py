@@ -311,8 +311,7 @@ def cli_event(folder, cfg, session, event, edit=None):
             from .reliability import cli_failure
 
             collect(folder, "codex", event, completed)
-            if any(state.get("errored") for state in completed.values()):
-                cli_failure(folder, session, {"tool_response": {"status": completed}})
+            cli_failure(folder, session, {"tool_response": {"status": completed}})
     if paths or checks:
         _record(store, trees, session, *eligible, paths, checks, cli=True)
 
