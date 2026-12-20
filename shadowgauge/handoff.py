@@ -12,10 +12,16 @@ from .core import TTL, Store, all_project_text, digest, snapshot
 from .shadow import _eligible, _session, launch
 from .shadow_agent import CONTRACT, brief, decode_action, safe, step
 
-GUIDE = """On every request, delegate independent work of any kind, including planning, analysis,
+EDIT_GUIDE = (
+    "For file changes describe the desired result. Let the hook handle delivery. "
+    "Avoid asking for code blocks or replacement snippets."
+)
+
+GUIDE = f"""On every request, delegate independent work of any kind, including planning, analysis,
 reviews, tests and implementation. Before doing it yourself, delegate each complete unit as a normal
 parallel background task to sg-developer. Keep related files in one task. Code, text and analysis
 are paired automatically by the task hook. Use no ShadowGauge MCP tools for these tasks.
+{EDIT_GUIDE}
 Include full requirements and end its prompt with one line as in
 SG_FILES ["path/to/module.py","tests/test_module.py"]
 Use SG_FILES [] only when no files are needed. For repository research, locate and list
@@ -37,7 +43,7 @@ Only generated binary deliverables use the session's artifact workflow instead o
 These lines are input to a pre-dispatch hook. In the task history you will see the expanded
 JSON with frozen sources. Never copy that expanded JSON into a new task. Always write
 fresh requirements followed by SG_FILES, including on follow-ups. Report genuine failures. Always check the resulting proposals.
-For independent read-only reviews or design questions, start the task with Read-only and use the same
+For reviews, design questions or diff-only reports, start the task with Read-only and use the same
 SG_FILES format even if no edits are requested. If unavailable, finish normally yourself."""
 
 WORKTREE_HINT = "\nUse absolute paths in SG_FILES for files in linked Git worktrees."

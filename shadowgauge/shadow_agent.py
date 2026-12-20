@@ -373,9 +373,11 @@ def brief(task, base, state):
             'Return exactly one JSON object {"action":"finish","files":{},"answer":"..."} '
             "with escaped newlines and quotes. No text outside the JSON object."
             if _REVIEW.match(task)
-            else "For a read-only task, put the complete analysis inside the JSON answer string: "
+            else "For proposed edits, even when told not to apply them, put complete updated files "
+            'in {"action":"finish","files":{"path":"complete text"},"answer":""}. '
+            "This replaces code fences and edit blocks requested as a delivery format. "
+            "For analysis or a report only, use "
             '{"action":"finish","files":{},"answer":"..."}. '
-            'For edits use {"action":"finish","files":{"path":"complete text"},"answer":""}. '
             "Return one JSON action with escaped newlines and quotes. No text outside the object."
         ),
     }

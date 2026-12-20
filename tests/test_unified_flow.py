@@ -496,6 +496,10 @@ class HandoffFlow(unittest.TestCase):
             self.assertEqual(enroll("Fix it. " + mark + '"'), {})
             result = enroll("Return the corrected implementation. " + mark)
         self.assertIn("modifiedArgs", result)
+        prompt = result["modifiedArgs"]["prompt"]
+        packet = json.loads(prompt[len(handoff.CONTRACT) :])
+        self.assertEqual(packet, handoff.brief(packet["task"], {"a.py": "x=1"}, {}))
+        self.assertIn("complete updated files", packet["response_contract"])
         unit = handoff.get(self.store, digest(self.s + "\0inline"))
         self.assertEqual(unit["task"], "Return the corrected implementation.")
         self.assertEqual(unit["base"], {"a.py": "x=1"})

@@ -495,12 +495,13 @@ def on_event(folder, cfg, event, followup, tool):
             (folder / "session-started").touch()
             return {"additionalContext": _reminder(handle, 1)}
         if followup and reason == "eligible" and cfg.get("unified"):
-            from .handoff import WORKTREE_HINT
+            from .handoff import EDIT_GUIDE, WORKTREE_HINT
 
             return {
                 "additionalContext": (
                     "For this follow-up, delegate independent code, text and analysis tasks to sg-developer in parallel "
-                    "before starting it yourself. End each prompt with SG_FILES and a JSON path array. "
+                    f"before starting it yourself. {EDIT_GUIDE} "
+                    "End each prompt with SG_FILES and a JSON path array. "
                     "List final project paths, including tests and scripted writes. Summarize external "
                     "findings in the task and omit scratch paths. Keep integration in the parent. Respect opt-outs, "
                     "never repeat existing work or wait for extra results."
