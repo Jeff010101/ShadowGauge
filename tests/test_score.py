@@ -34,6 +34,31 @@ def pair(seq, **kwargs):
 
 
 class ScoreTest(unittest.TestCase):
+    def test_one_sided_and_invalid_workers_count_usage_without_creating_wins(self):
+        rows = [
+            pair(1, handoff="native", b={"status": "invalid", "input": 40, "output": 0}),
+            pair(2, handoff="recover", a={"status": "invalid"}),
+            pair(3, handoff="continue", a=None, b={"status": "invalid", "input": 25}),
+            pair(4, source="passive"),
+            pair(5, source="parent"),
+            pair(6, source="replay"),
+        ]
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stats = shadow_review.summary(rows)
+        page = shadow_section(stats, rows, root)
+        score = score_export(root / "shadow.csv")
+        expected = {
+            "a": {"with_tokens": 1, "total_tokens": 42},
+            "b": {"with_tokens": 2, "total_tokens": 49},
+        }
+        self.assertEqual(stats["handoff"]["worker_usage"], expected)
+        self.assertEqual(score["worker_usage"], expected)
+        self.assertEqual(score["workers"]["pairs"], 0)
+        self.assertEqual(stats["handoff"]["paths"]["recover"], 1)
+        self.assertEqual(stats["handoff"]["recovered"], 0)
+        self.assertIn("API-only delivery", page)
+        self.assertIn("2/3</td><td>49", page)
+
     def test_repeat_diagnostic_does_not_publish_inputs_or_discount_attempts(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         rows = [

@@ -151,7 +151,11 @@ When two selected changes reach disk together, `combined_files` counts each conf
 
 Check `review_timing` and `native_only_reasons` for CLI delivery. A late result may receive a background verdict without changing the original adoption. `judge_usage` and `audit_usage` count known review tokens, including retries and reviews excluded from quality scoring. See [CLI evidence](personal-evaluation.md#cli-evidence) for timing and coverage details.
 
-Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
+Start with **Delegation coverage**. A review offer means both proposals were available. Look for a live decision to confirm the parent made a choice. An API-only delivery can rescue a task without establishing a preference.
+
+**Worker usage across all delegations** (`worker_usage` in the exported score) includes workers with complete token counts even when a proposal failed or only one side delivered. **Matched worker comparisons** is the subset with two comparable results. Do not add the two totals or treat the difference as savings.
+
+During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
 
 In **Native worker model selection**, compare the default and encouraged groups. Check how often the parent suggested a model and how often the worker actually ran with a different model label. Each count includes its own denominator. See [how selection works](personal-evaluation.md#native-worker-model-selection).
 

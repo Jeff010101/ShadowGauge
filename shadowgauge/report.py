@@ -899,7 +899,7 @@ def shadow_section(summary, rows, folder):
             f"{k.replace('_', ' ')} ({n})" for k, n in sorted(requests["reasons"].items())
         )
         top += table(
-            ["Eligible requests", "Delegated A/B", "Direct only", "No launch", "Live review"],
+            ["Eligible requests", "Delegated A/B", "Direct only", "No launch", "Review offered"],
             [[requests[k] for k in ("eligible", "launched", "direct_only", "unmeasured", "live")]],
         )
         if missing:
@@ -953,6 +953,24 @@ def shadow_section(summary, rows, folder):
             "<p>A suggestion can stay unused. A named request does not establish which model ran. "
             "The last column compares the native worker with the main model at dispatch. "
             "Missing model evidence stays outside that denominator.</p>"
+        )
+    if h["delegated"]:
+        top += "<h3>Worker usage across all delegations</h3>"
+        top += table(
+            ["Worker", "Delegations with token counts", "Reported tokens"],
+            [
+                [
+                    "Native" if key == "a" else "API",
+                    f"{usage['with_tokens']}/{h['delegated']}",
+                    dash if usage["total_tokens"] is None else f"{usage['total_tokens']:,}",
+                ]
+                for key, usage in h["worker_usage"].items()
+            ],
+        )
+        top += (
+            "<p>Includes failed and one-sided deliveries with complete worker counts. "
+            "Matched pairs are a subset. Missing counts and earlier native attempts on "
+            "redispatched tasks are excluded. These totals cannot establish savings.</p>"
         )
     workers = summary["worker_comparison"]
     if workers["pairs"]:
@@ -1029,6 +1047,7 @@ def shadow_section(summary, rows, folder):
                     "Environment matched",
                     "Dual delivery",
                     "Native-only delivery",
+                    "API-only delivery",
                     "Native adopted",
                     "API adopted",
                     "Unattributed",
@@ -1041,6 +1060,7 @@ def shadow_section(summary, rows, folder):
                         f"{h['parity']}/{h['delegated']}",
                         h["reviews"],
                         h["paths"].get("native", 0),
+                        h["paths"].get("recover", 0),
                         h["adopted"]["a"],
                         h["adopted"]["b"],
                         h["unattributed"],

@@ -101,6 +101,10 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 查看失败或中断的尝试时，按 `reliability.csv` 的 `token_source` 区分用量来源。`observed_tokens` 留空表示用量未知，0 表示实际记录为零。这些用量与配对对比单独统计。
 
+`Review offered` 表示两份方案已可供评审。主模型是否表态要看 `Live decisions`。只有 API 交付时，即使它的结果被采纳，也无法据此判断主模型偏好。
+
+`Worker usage across all delegations`（导出评分中的 `worker_usage`）统计所有委派中计数完整的执行用量，包括交付失败或仅一路交付的情况。`Matched worker comparisons` 只统计两路结果可比的子集。两张表的用量不能相加，差额也不代表节省量。
+
 `shadow.hook_skips` 里的 `prepare_sensitive_source` 表示源码检查在发送给对照服务前拦下了这次尝试。重试按次记录，不计入 API 失败或质量评分。对照没有启动时，可在 `status` 里查看 `shadow.requests.unmeasured_with_skips`，了解其中有多少个请求出现过跳过记录。`skips_by_request` 按原因分别统计请求数，同一个请求可能涉及多个原因。
 
 运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。`file_matches` 复算报告中的逐文件匹配数。如果没有符合条件且统计完整的记录，或旧版导出缺少这些列，结果为 `null`。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。要查触发覆盖率请在原工作区查看 `status`。

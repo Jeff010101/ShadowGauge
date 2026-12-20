@@ -180,6 +180,7 @@ def score_export(path):
         "native_ok": sum(r["a"]["status"] == "ok" for r in rows),
         "api_ok": sum(r["b"]["status"] == "ok" for r in rows),
         "completed_pairs": len(paired),
+        "worker_usage": live["worker_usage"],
         "workers": worker_comparison(paired),
         "model_selection": model_selection(r["selection"] for r in rows),
         "live": outcomes(live),

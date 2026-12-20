@@ -185,14 +185,17 @@ def _median(values):
     return values[n // 2] if n % 2 else (values[n // 2 - 1] + values[n // 2]) / 2
 
 
+def _token_totals(arms):
+    tokens = [t for a in arms if isinstance(a, dict) and (t := _tokens(a)) is not None]
+    return {"with_tokens": len(tokens), "total_tokens": sum(tokens) if tokens else None}
+
+
 def _arm(arms):
     arms = [a for a in arms if isinstance(a, dict)]
-    tokens = [t for t in map(_tokens, arms) if t is not None]
     return {
         "attempts": len(arms),
         "ok": sum(a.get("status") == "ok" for a in arms),
-        "with_tokens": len(tokens),
-        "total_tokens": sum(tokens) if tokens else None,
+        **_token_totals(arms),
         "median_ms": _median([m for a in arms if (m := _count(a.get("ms"))) is not None]),
     }
 
@@ -607,6 +610,7 @@ def handoffs(rows):
 
     return {
         "delegated": len(live),
+        "worker_usage": {k: _token_totals(r.get(k) for r in live) for k in "ab"},
         "candidate_pending_native": sum(
             r.get("stage") == "running"
             and not r.get("native_finished")
