@@ -174,6 +174,24 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(out["distinct_reviewer"]["choice"], dict(expected, b=0))
         self.assertEqual(out["live"]["adopted"], {"a": 1, "b": 0})
 
+    def test_equal_quality_keeps_parent_b_choice_when_readback_verifies_a(self):
+        path, _ = self.export(
+            [
+                pair(
+                    1,
+                    quality="equal",
+                    acceptable="both",
+                    parent_vote="b",
+                    selected="a",
+                    verified=True,
+                )
+            ]
+        )
+        live = score_export(path)["live"]
+        self.assertEqual(live["choice"]["b"], 1)
+        self.assertEqual(live["choices_when_both_equal"], {"b": 1})
+        self.assertEqual(live["adopted"], {"a": 1, "b": 0})
+
     def test_model_selection_tracks_unused_suggestions_and_failed_deliveries(self):
         path, summary = self.export(
             [
@@ -324,6 +342,26 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(old["tokens"], {})
         self.assertEqual(old["unknown_scope_tokens"]["host_total"], {"pairs": 3, "a": 84, "b": 27})
         self.assertEqual(old["timed"], workers["timed"])
+
+    def test_redispatched_and_normal_codex_turn_usage_stay_separate(self):
+        native = {"status": "ok", "usage_source": "codex_turn", "host_total_tokens": 42}
+        rows = [
+            pair(1, a=native),
+            pair(
+                2,
+                a=dict(native, host_total_tokens=17),
+                b={"status": "ok", "input": 8, "output": 2},
+                retried=True,
+            ),
+        ]
+        path, summary = self.export(rows)
+        workers = score_export(path)["workers"]
+        self.assertEqual(workers, summary["worker_comparison"])
+        self.assertEqual(workers["timed"], 2)
+        self.assertEqual(workers["tokens"]["codex_turn"], {"pairs": 1, "a": 42, "b": 9})
+        self.assertEqual(
+            workers["redispatched_tokens"]["codex_turn"], {"pairs": 1, "a": 17, "b": 10}
+        )
 
     def test_missing_counter_breakdown_hidden_when_complete(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

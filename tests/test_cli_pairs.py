@@ -941,29 +941,45 @@ class CliPairsTest(unittest.TestCase):
         lines[n - 1] = f"v{n} = {tag!r}\n"
         return "".join(lines)
 
-    def _siblings(self, second=19, confirm=True):
+    def _siblings(self, second=19, confirm=True, multi=False):
         (self.root / "app.py").write_text(self.SRC24)
+        if multi:
+            for name in ("lib.py", "extra.py"):
+                (self.root / name).write_text(BASE)
+
+        def arm(tag, extra):
+            app = self._line(self.SRC24, second, tag)
+            return {"app.py": app, "extra.py": extra, "lib.py": BASE} if multi else app
+
+        second_arm = {"a": arm("a", NATIVE), "b": arm("b", CANDIDATE["content"])}
         self.timed.side_effect = [
             dict(CANDIDATE, content=self._line(self.SRC24, 3, "b")),
-            dict(CANDIDATE, content=self._line(self.SRC24, second, "b")),
+            dict(CANDIDATE, content=second_arm["b"]),
         ]
 
-        def begin(n, task):
-            ticket = self.engine.prepare(
-                "app.py", f"Update v{n} for task {task}.", "fix", self.handle
-            )
-            return self.worker.worker(ticket["ticket"])["pair"]
-
-        r1, r2 = begin(3, 1), begin(second, 2)
-        for rid, n in ((r1, 3), (r2, second)):
+        def begin(task, native):
+            target = {"paths": list(native)} if isinstance(native, dict) else {"path": "app.py"}
+            prepared = self.engine.prepare(task=task, kind="fix", opportunity=self.handle, **target)
+            rid = self.worker.worker(prepared["ticket"])["pair"]
             cli_pairs.run(self.folder, rid)
-            self.worker.worker(rid, content=self._line(self.SRC24, n, "a"), context="shared_only")
+            if isinstance(native, dict):
+                files = [{"path": k, "content": v} for k, v in native.items()]
+                self.worker.worker(rid, files=files, context="shared_only")
+            else:
+                self.worker.worker(rid, content=native, context="shared_only")
+            return rid
+
+        r1 = begin("Update v3 for task 1.", self._line(self.SRC24, 3, "a"))
+        r2 = begin(f"Update v{second} for task 2.", second_arm["a"])
         if confirm:
-            self.engine.review(r1)
-            self.engine.choose(r1, self._label(r1, "b"), "first", alignment="matched")
-            (self.root / "app.py").write_text(self._line(self.SRC24, 3, "b"))
+            self._choose_first(r1)
             self.assertTrue(self.engine.confirm(r1)["verified"])
         return r1, r2
+
+    def _choose_first(self, r1):
+        self.engine.review(r1)
+        self.engine.choose(r1, self._label(r1, "b"), "first", alignment="matched")
+        (self.root / "app.py").write_text(self._line(self.SRC24, 3, "b"))
 
     def test_second_review_rebases_onto_confirmed_sibling(self):
         r1, r2 = self._siblings()
@@ -1005,6 +1021,20 @@ class CliPairsTest(unittest.TestCase):
         (self.root / "app.py").write_text(drift)
         self._assert_rejected(r2, drift)
 
+    def test_second_review_waits_for_the_first_sibling_to_be_confirmed(self):
+        r1, r2 = self._siblings(confirm=False)
+        first = self._line(self.SRC24, 3, "b")
+        self._choose_first(r1)
+        self._assert_rejected(r2, first)
+        self.assertTrue(self.engine.confirm(r1)["verified"])
+        review = self.engine.review(r2)
+        self.assertEqual(review["parallel_changes"], ["app.py"])
+        self.assertEqual(
+            {c["content"] for c in review["candidates"].values()},
+            {self._line(first, 19, "a"), self._line(first, 19, "b")},
+        )
+        self.assertEqual((self.root / "app.py").read_text(), first)
+
     def test_second_review_rejects_overlapping_sibling(self):
         _, r2 = self._siblings(second=3)
         self._assert_rejected(r2, self._line(self.SRC24, 3, "b"))
@@ -1014,6 +1044,25 @@ class CliPairsTest(unittest.TestCase):
         user = self._line(self._line(self.SRC24, 3, "b"), 10, "user")
         (self.root / "app.py").write_text(user)
         self._assert_rejected(r2, user)
+
+    def test_multi_file_review_preserves_sibling_and_omits_changed_reference(self):
+        _, rid = self._siblings(multi=True)
+        (self.root / "lib.py").write_text("parallel = 1")
+        review = self.engine.review(rid)
+        self.assertEqual(review["parallel_changes"], ["app.py"])
+        self.assertEqual(review["changed_references"], ["lib.py"])
+        first = self._line(self.SRC24, 3, "b")
+        for arm, extra in (("a", NATIVE), ("b", CANDIDATE["content"])):
+            proposal = review["candidates"][self._label(rid, arm)]
+            self.assertEqual(
+                {f["path"]: f["content"] for f in proposal["files"]},
+                {"app.py": self._line(first, 19, arm), "extra.py": extra},
+            )
+        out = self.engine.choose(rid, self._label(rid, "a"), "second", alignment="matched")
+        for file in out["files"]:
+            (self.root / file["path"]).write_text(file["content"])
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+        self.assertEqual((self.root / "lib.py").read_text(), "parallel = 1")
 
     def _two_file_pair(self):
         (self.root / "lib.py").write_text(BASE)
