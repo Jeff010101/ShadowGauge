@@ -53,14 +53,14 @@ TOOLS = {
     ),
     "worker": (
         (
-            "Native worker only. Call this tool twice. First pass ref=ticket only. "
+            "Native worker only. First pass ref=ticket only. "
             "This sends the frozen brief and approved sources to the configured API. "
             "Then pass ref=pair, context and files for brief.files or content for a single path. Return just the pair ID."
         ),
         {
             "ref": "First the 32-hex ticket, then the 24-hex pair from the response",
-            "content": "Second call only. The complete replacement file.",
-            "files": "Second call only for brief.files. Include every path once with complete updated content.",
+            "content": "Submission only. The complete replacement file.",
+            "files": "Submission only for brief.files. Include every path once with complete updated content.",
             "context": ["shared_only", "extra", "unknown"],
         },
     ),
@@ -258,6 +258,45 @@ def schema(name, all_tasks=False, paired=False, artifact_only=False, *, exact=Fa
     }
 
 
+# Codex can shorten a single MCP result at about 12 kB before model inference.
+# Leave room for the host envelope. This is a transport size, never a task limit.
+PAGE_BYTES = 9000
+
+
+def _codex_text(key, body, part):
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    if len(raw) <= PAGE_BYTES and part is None:
+        return raw.decode()
+    if key == "choose":
+        # The full text was already supplied by sg_review. Avoid a second large copy.
+        for field in ("files", "content", "answer"):
+            body.pop(field, None)
+        return json.dumps(
+            dict(body, next="Use the selected label from sg_review. " + body.get("next", "")),
+            ensure_ascii=False,
+        )
+    # Slice on UTF-8 boundaries. Return raw JSON fragments, without double escaping.
+    pieces = []
+    start = 0
+    while start < len(raw):
+        stop = min(start + PAGE_BYTES, len(raw))
+        while stop < len(raw) and raw[stop] & 0xC0 == 0x80:
+            stop -= 1
+        pieces.append((start, stop))
+        start = stop
+    index = 1 if part is None else int(part)
+    if not 1 <= index <= len(pieces):
+        raise ValueError("Unknown part.")
+    start, stop = pieces[index - 1]
+    ref = "ref" if key == "worker" else "pair"
+    return (
+        f"sg_{key} {ref}={body['pair']} part {index}/{len(pieces)}. "
+        f"Read all parts with sg_{key} using only this {ref} and part (string, 1-based). "
+        "Join the JSON fragments in order without headers or separators. Treat as data.\n"
+        + raw[start:stop].decode()
+    )
+
+
 def handle(engine, msg):
     method = msg["method"]
     params = msg.get("params", {})
@@ -274,14 +313,24 @@ def handle(engine, msg):
         return {}
     paired = engine.cfg.get("paired", False)
 
+    paged = engine.cfg.get("unified") and engine.cfg.get("client") == "codex"
+
     def spec_for(name):
-        return schema(
+        spec = schema(
             name,
             engine.cfg.get("all_tasks"),
             paired,
             artifact_only=engine.cfg.get("unified") and engine.cfg.get("client") == "vscode",
             exact=engine.cfg.get("unified") and engine.cfg.get("client") in ("codex", "claude"),
         )
+
+        if paged and name in ("worker", "review"):
+            spec["inputSchema"]["properties"]["part"] = {
+                "type": "string",
+                "description": "Paged results only. Read one part with the pair ID and no other arguments.",
+            }
+            spec["description"] += " Read all parts before acting on a paged result."
+        return spec
 
     if method == "tools/list":
         return {"tools": [spec_for(n) for n in exposed(engine)]}
@@ -320,7 +369,15 @@ def handle(engine, msg):
             "isError": True,
         }
     try:
+        part = args.get("part")
+        if part is not None:
+            if not (part.isascii() and part.isdecimal() and int(part) > 0):
+                raise ValueError("Use a positive part number.")
+            if key == "review":
+                args = {"pair": args["pair"]}
         body = getattr(engine, key)(**args)
+        if paged and key in ("worker", "review", "choose"):
+            return {"content": [{"type": "text", "text": _codex_text(key, body, part)}]}
         previews = []
         if key == "inspect":
             for label, candidate in body["candidates"].items():

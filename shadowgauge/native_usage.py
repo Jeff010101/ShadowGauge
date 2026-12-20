@@ -112,9 +112,11 @@ def _codex(path, sid, agent, pair):
                 and data.get("namespace") == "mcp__shadowgauge"
                 and data.get("name") == "sg_worker"
             ):
-                ref = json.loads(data["arguments"]).get("ref")
+                args = json.loads(data["arguments"])
+                ref = args.get("ref")
                 if ref == pair:
-                    submitted = True
+                    if "part" not in args:
+                        submitted = True
                 elif not re.fullmatch("[a-f0-9]{32}", ref or ""):
                     return
             elif kind == "token_usage_record" and turn and data.get("turn_id") == turn:

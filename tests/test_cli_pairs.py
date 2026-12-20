@@ -111,6 +111,120 @@ class CliPairsTest(unittest.TestCase):
     def _spawned(self, rid, *extra):
         return [c for c in self.spawn.call_args_list if c.args[2:] == ("pair-run", rid, *extra)]
 
+    LONG = BASE + "".join(f"# línea {i} ✓ 🙂 naïve café\n" for i in range(780))
+
+    def _paged_setup(self):
+        self.cfg["client"] = "codex"
+        (self.root / "app.py").write_text(self.LONG, encoding="utf-8")
+        self.long_b = self.LONG.replace("return 1", "return 2")
+        self.timed.side_effect = lambda *a: dict(CANDIDATE, content=self.long_b)
+        return self.engine.prepare("app.py", "Return 2 from f.", "fix", self.handle)["ticket"]
+
+    def _tool(self, name, **arguments):
+        from shadowgauge.protocol import handle
+
+        return handle(
+            self.worker,
+            {"method": "tools/call", "params": {"name": name, "arguments": arguments}},
+        )
+
+    def _text(self, reply):
+        self.assertFalse(reply.get("isError"), reply)
+        [block] = reply["content"]
+        return block["text"]
+
+    def _collect(self, first, name, key, rid=None):
+        import re
+
+        header, body = first.split("\n", 1)
+        found = re.search(r"\b([0-9a-f]{24})\b.*\bpart 1/(\d+)\b", header)
+        self.assertIsNotNone(found, header)
+        rid = rid or found.group(1)
+        self.assertEqual(found.group(1), rid)
+        total = int(found.group(2))
+        self.assertGreater(total, 1)
+        bodies = [body]
+        for i in range(2, total + 1):
+            head, chunk = self._text(self._tool(name, **{key: rid, "part": str(i)})).split("\n", 1)
+            self.assertIn(rid, head)
+            self.assertIn(f"part {i}/{total}", head)
+            self.assertLess(len((head + chunk).encode()), 10000)
+            bodies.append(chunk)
+        return rid, total, json.loads("".join(bodies))
+
+    def test_codex_worker_brief_pages_reconstruct_long_utf8_source(self):
+        ticket = self._paged_setup()
+        first = self._text(self._tool("sg_worker", ref=ticket))
+        rid, total, doc = self._collect(first, "sg_worker", "ref")
+        self.assertEqual(doc["pair"], rid)
+        self.assertEqual(doc["brief"]["content"], self.LONG)
+        self.assertEqual(doc["brief"]["path"], "app.py")
+        # Re-reading pages is stateless and repeatable.
+        _, again, doc2 = self._collect(first, "sg_worker", "ref", rid)
+        self.assertEqual((again, doc2), (total, doc))
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.timed.assert_not_called()
+        self.assertEqual(self._row(rid)["stage"], "running")
+        self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
+
+    def test_codex_review_pages_reconstruct_both_long_proposals(self):
+        ticket = self._paged_setup()
+        rid, _, _ = self._collect(
+            self._text(self._tool("sg_worker", ref=ticket)), "sg_worker", "ref"
+        )
+        cli_pairs.run(self.folder, rid)
+        edit = {"path": "app.py", "old": "return 1", "new": "return 3"}
+        self._text(self._tool("sg_worker", ref=rid, context="shared_only", edits=[edit]))
+        first = self._text(self._tool("sg_review", pair=rid))
+        _, total, doc = self._collect(first, "sg_review", "pair", rid)
+        self.assertEqual(doc["pair"], rid)
+        self.assertEqual(
+            {c["content"] for c in doc["candidates"].values()},
+            {self.LONG.replace("return 1", "return 3"), self.long_b},
+        )
+        self.assertEqual(self._row(rid)["stage"], "reviewed")
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.assertEqual(len(self._spawned(rid, "--review")), 1)
+        self.timed.assert_called_once()
+        self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
+        for bad in ("0", str(total + 1), "x", "1.5"):
+            self.assertTrue(self._tool("sg_review", pair=rid, part=bad)["isError"])
+        choice = self._label(rid, "b")
+        delivery = json.loads(
+            self._text(
+                self._tool(
+                    "sg_choose", pair=rid, decision=choice, reason="candidate", alignment="matched"
+                )
+            )
+        )
+        self.assertEqual(delivery["decision"], choice)
+        self.assertNotIn("content", delivery)
+        self.assertTrue(self._tool("sg_review", pair=rid, part="2")["isError"])
+
+    def test_codex_paging_rejects_wrong_stage_and_mixed_reads(self):
+        ticket = self._paged_setup()
+        self.assertTrue(self._tool("sg_worker", ref=ticket, part="2")["isError"])
+        rid, _, _ = self._collect(
+            self._text(self._tool("sg_worker", ref=ticket)), "sg_worker", "ref"
+        )
+        self.assertTrue(self._tool("sg_review", pair=rid, part="2")["isError"])
+        edit = {"path": "app.py", "old": "return 1", "new": "return 3"}
+        for mixed in (
+            {"part": "2", "context": "shared_only", "content": NATIVE},
+            {"part": "2", "context": "shared_only", "edits": [edit]},
+            {"part": "2", "content": NATIVE},
+        ):
+            self.assertTrue(self._tool("sg_worker", ref=rid, **mixed)["isError"])
+        row = self._row(rid)
+        self.assertEqual(row["stage"], "running")
+        self.assertIsNone(row["payload"].get("attempts"))
+        self._text(self._tool("sg_worker", ref=rid, context="shared_only", edits=[edit]))
+        self.assertEqual(self._row(rid)["stage"], "ready")
+        self.assertTrue(self._tool("sg_worker", ref=rid, part="2")["isError"])
+        self.assertEqual(len(self._spawned(rid)), 1)
+        self.timed.assert_not_called()
+        self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
+
     def test_launch_spawns_detached_run_without_request(self):
         rid, _ = self._begin()
         self.assertEqual(len(self._spawned(rid)), 1)

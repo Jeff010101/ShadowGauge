@@ -10,6 +10,8 @@ In unified mode **A** is the native subagent and **B** is the candidate API. Eac
 
 For small edits, both workers can send exact replacements instead of repeating an entire file. Each piece of original text must occur exactly once at its step. ShadowGauge expands the edits in memory and presents complete files for review. A missing or ambiguous match invalidates the proposal without applying a partial change.
 
+In Codex unified mode a long brief or review may span several MCP results. The worker or parent reads all parts from the same frozen pair. Additional reads do not launch another candidate request. After a large review the parent uses the selected text from that review. The on-disk check still compares the full files.
+
 | Delivery | What happened | How to count it |
 | --- | --- | --- |
 | `review` | Both proposals were ready when presented to the parent as X and Y in randomized order. | A live opportunity to choose. |

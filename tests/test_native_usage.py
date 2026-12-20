@@ -151,6 +151,17 @@ class Codex(UsageCase):
         self.assertIsNone(self.run_(START, CALL, tok(1, 1), tok(10, 5), END))
         self.assertIsNone(self.run_(START, CALL, tok(10, 5), tok(10, 5), END))
 
+    def test_paged_read_is_not_a_submission(self):
+        page = ev(
+            "response_item",
+            type="function_call",
+            namespace="mcp__shadowgauge",
+            name="sg_worker",
+            arguments=json.dumps({"ref": PAIR, "part": "2"}),
+        )
+        self.assertIsNone(self.run_(START, page, tok(10, 5), END))
+        self.assertEqual(self.run_(START, page, CALL, tok(10, 5), END)["input"], 10)
+
     def test_new_turn_resets(self):
         self.assertIsNone(self.run_(START, CALL, tok(10, 5), START, END))
 
