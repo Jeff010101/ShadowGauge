@@ -31,10 +31,8 @@ REQUIRED = {
     "Parent choice",
     "Readback",
     "Verified",
-    "Identical proposals",
     "Judge verdict",
     "B lead ms",
-    "A usage source",
     "B calls",
     *(f"{arm} {key}" for arm in "AB" for key in ("Status", "Host total tokens", "Input", "Output")),
 }
@@ -58,7 +56,7 @@ def _sample(r):
         }
 
     a, b = arm("A"), arm("B")
-    a["usage_source"] = r["A usage source"]
+    a["usage_source"] = r.get("A usage source")
     if (calls := _number(r["B calls"])) is not None:
         b["calls"] = calls
         if (metered := _number(r.get("B calls with usage"))) is not None:
@@ -83,10 +81,23 @@ def _sample(r):
             "partial_inputs": r.get("Partial inputs") == "True",
             "verdict": r["Judge verdict"].lower(),
         }
+    matches = {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS}
+    identical = {"True": True, "False": False}.get(r.get("Identical proposals"))
+    verified = r["Verified"] == "True" and not identical
+    # Legacy readback already distinguished a unique whole edit from "same".
+    # A worker-specific file match can also establish that the proposals differed.
+    if (
+        "Identical proposals" not in r
+        and vote in ("a", "b")
+        and r["Readback"] != "same"
+        and not (verified and r["Readback"] in ("a", "b"))
+        and not (matches["a"] or matches["b"])
+    ):
+        vote = None
     return {
         **usage,
         "retried": {"True": True, "False": False}.get(r.get("Native redispatched")),
-        "file_matches": {k: _number(r.get(f"Files {k}")) for k in FILE_MATCH_KEYS},
+        "file_matches": matches,
         "combined_files": _number(r.get("Files combined")),
         "source": "delegate",
         "input_gaps": set(r.get("Input gaps", "").split()).intersection(INPUT_GAPS),
@@ -101,14 +112,14 @@ def _sample(r):
         "comparable": r["No known extra input"] == "True",
         "read_only": r.get("Read only") == "True",
         "applied_before_choice": r["Applied before choice"] == "True",
-        "verified": r["Verified"] == "True" and r["Identical proposals"] != "True",
+        "verified": verified,
         "selected": None if r["Readback"] in ("", "—") else r["Readback"],
         "parent_vote": vote if vote in ("a", "b", "combined", "mix", "tie", "reject") else None,
         "quality": r["Quality"] if r["Quality"] in ("a", "b", "equal") else "unknown",
         "acceptable": r["Acceptable"]
         if r["Acceptable"] in ("a", "b", "both", "neither")
         else "unknown",
-        "identical": r["Identical proposals"] == "True",
+        "identical": identical,
         "lead_ms": _number(r["B lead ms"], signed=True),
         "review_lead_ms": _number(r.get("B lead at review ms"), signed=True),
         "native_only_reason": r.get("CLI native-only reason"),

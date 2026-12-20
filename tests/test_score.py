@@ -69,6 +69,49 @@ class ScoreTest(unittest.TestCase):
             out["distinct_reviewer"], dict(h["ratings"]["different"], adopted=h["primary_adopted"])
         )
 
+    def test_legacy_headers_preserve_counters_and_only_attributable_choices(self):
+        native = dict(pair(1)["a"], usage_source="codex_turn", host_total_tokens=17)
+        matches = dict.fromkeys(shadow_review.FILE_MATCH_KEYS, 0)
+        path, _ = self.export(
+            [
+                pair(1, a=native, selected="a", verified=True),
+                pair(2, selected="same", identical=True, verified=False),
+                pair(3, parent_vote="b", selected="unmatched", file_matches=dict(matches, a=1)),
+                pair(4, parent_vote="b", quality="b"),
+                pair(5, parent_vote="tie"),
+                pair(6, handoff="native", selected="a", verified=True),
+            ]
+        )
+        current = score_export(path)
+        for field in ("A usage source", "Identical proposals"):
+            with path.open(encoding="utf-8-sig", newline="") as f:
+                data = list(csv.reader(f))
+            index = data[0].index(field)
+            with path.open("w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(row[:index] + row[index + 1 :] for row in data)
+            old = score_export(path)
+            workers = old["workers"]
+            self.assertNotIn("codex_turn", workers["tokens"])
+            self.assertEqual(workers["tokens"]["host_total"], {"pairs": 6, "a": 227, "b": 54})
+            self.assertEqual(old["verified_by_delivery"], current["verified_by_delivery"])
+            self.assertEqual(old["live"]["quality"], current["live"]["quality"])
+            if field == "A usage source":
+                self.assertEqual(old["live"], current["live"])
+        self.assertEqual(old["live"]["adopted"], {"a": 1, "b": 0})
+        self.assertEqual(
+            old["live"]["choice"],
+            {
+                "a": 1,
+                "b": 1,
+                "same": 1,
+                "tie": 1,
+                "mix": 0,
+                "reject": 0,
+                "unknown": 1,
+            },
+        )
+        self.assertEqual(old["distinct_reviewer"], old["live"])
+
     def test_file_matches_round_trip_and_old_exports_lack_them(self):
         matches = {k: i + 1 for i, k in enumerate(shadow_review.FILE_MATCH_KEYS)}
         path, summary = self.export([pair(1, file_matches=matches), pair(2, file_matches=matches)])
