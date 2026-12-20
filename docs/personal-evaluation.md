@@ -4,6 +4,19 @@
 
 Run `python -I ShadowGauge.pyz report vscode ../my-project --days 30`. Open the printed HTML file. Use `shadow.csv` beside it for unified comparisons, and `pairs.csv` for the explicit MCP workflow. Regenerating reports reads the local database. Use column names when importing CSV files. Older exports used different headers.
 
+## Recompute a saved comparison
+
+```sh
+python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv
+```
+
+Use one export from the same revision. The command reads the file locally without a client, profile or API key. It prints aggregate JSON without task identifiers, model names or source paths. Keep the original CSV private.
+
+- `recorded_delegations` counts exported delegate rows. Use the original installation's status for dispatch coverage. Missing dispatches cannot be reconstructed from this file.
+- `native_ok`, `api_ok` and `completed_pairs` track delivery. For comparable pairs, `workers` groups token totals by meter and reports missing measurements separately.
+- `live` counts comparable reviews offered before an edit was applied. `choice` counts parent decisions, including unknown choices. Identical proposals cannot earn a unique pick. `adopted` requires a verified, unique match on disk. A choice alone cannot establish adoption.
+- `distinct_reviewer` repeats the live breakdown where the reported reviewer differs from both workers. `late_verdicts` records background judgments separately.
+
 ## Follow a task
 
 In unified mode **A** is the native subagent and **B** is the candidate API. Each receives the same task, initial files and virtual tools. Neither worker writes to the project. The parent integrates the result. Equal visible inputs cannot rule out hidden client context or differences in how services route requests.

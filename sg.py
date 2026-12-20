@@ -27,6 +27,10 @@ def parser():
     actions = p.add_subparsers(dest="action", required=True)
     verify = actions.add_parser("verify-report", help="Recompute saved pilot.json metrics offline")
     verify.add_argument("report", type=Path)
+    score = actions.add_parser(
+        "score-pairs", help="Recompute aggregate evidence from a local shadow.csv"
+    )
+    score.add_argument("report", type=Path)
     compare = actions.add_parser(
         "context-report", help="Compare two isolated Copilot event logs locally"
     )
@@ -270,6 +274,11 @@ def main():
         args = argparse.Namespace(action="pair-tool", folder=Path(sys.argv[2]))
     else:
         args = parser().parse_args()
+    if args.action == "score-pairs":
+        from shadowgauge.score import score_export
+
+        print(json.dumps(score_export(args.report), indent=2, sort_keys=True))
+        return
     if args.action == "verify-report":
         from shadowgauge.pilot_report import verify_report
 

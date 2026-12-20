@@ -722,7 +722,7 @@ def shadow_section(summary, rows, folder):
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
     extra.extend(WORKER_COLUMNS)
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
-    extra.extend(["B calls with usage", "B request ms", "Comparable", "Read only"])
+    extra.extend(["B calls with usage", "B request ms", "Read only"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -782,7 +782,6 @@ def shadow_section(summary, rows, folder):
                 stamp(row["last_native_turn"]) if row.get("last_native_turn") else dash,
                 v(candidate.get("usage_calls")),
                 v(candidate.get("request_ms")),
-                v(row.get("comparable")),
                 v(row.get("read_only")),
             ]
         )

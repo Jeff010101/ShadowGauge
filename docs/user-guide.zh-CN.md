@@ -85,6 +85,8 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。统一模式下，`shadow.csv` 里的 `Files` 列按文件统计哪些改动原样落盘。只匹配部分文件时，整项任务不计入已验证采纳。配对客户端另有 `pairs.csv`。
 
+运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 分开统计两路交付、主模型选择和已验证的落盘结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
+
 在 VS Code 统一模式下，若只更新托管的 Copilot 指令或代理说明，`--replace` 会保留进行中的评测和已保存的回放输入。更换服务、权限或钩子可能会中断评测，建议等当前任务结束再操作。
 
 请分开看评审结论（`Parent decision`）、实际选择（`Parent choice`）和落盘核对（`Readback`）。两路结果完全相同时，仍保留选择和质量评分，任何一路都不单独记为采纳。模型分组依据客户端和服务上报的型号，不同名称可能指向同一个后端。

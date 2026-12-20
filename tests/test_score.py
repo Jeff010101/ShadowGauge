@@ -1,0 +1,125 @@
+"""A saved M1 export can be scored without its original installation."""
+
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from shadowgauge import shadow_review
+from shadowgauge.report import shadow_section
+from shadowgauge.score import score_export
+
+
+def pair(seq, **kwargs):
+    return {
+        "ts": 1_700_000_000 + seq,
+        "id": f"private-id-{seq}",
+        "source": "delegate",
+        "handoff": "review",
+        "comparable": True,
+        "parity": True,
+        "parent_model": "private-judge",
+        "a": {"status": "ok", "model": "private-native", "host_total_tokens": 42},
+        "b": {"status": "ok", "model": "private-candidate", "input": 4, "output": 5, "calls": 1},
+        "quality": "equal",
+        "acceptable": "both",
+        "parent_vote": "a",
+        "lead_ms": -10,
+        **kwargs,
+    }
+
+
+class ScoreTest(unittest.TestCase):
+    def export(self, rows):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        summary = shadow_review.summary(rows)
+        shadow_section(summary, rows, root)
+        return root / "shadow.csv", summary
+
+    def test_round_trip_matches_ledgers_and_discloses_no_identifiers(self):
+        rows = [
+            pair(1, selected="a", verified=True),
+            pair(2, selected="same", identical=True, verified=False),
+            pair(3, parent_vote="combined", read_only=True, parent_model="private-native"),
+            pair(4, selected="b", verified=True, parent_vote="b", applied_before_choice=True),
+            pair(5, handoff="native", verdict="b"),
+            pair(6, parity=False, comparable=False),
+            pair(7, handoff="native", b={"status": "invalid"}),
+            pair(8, source="parent"),
+            pair(9, source="replay"),
+            pair(10, source="passive"),
+        ]
+        path, summary = self.export(rows)
+        before = path.read_bytes()
+        out = score_export(path)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn("private", json.dumps(out))
+        self.assertEqual(out["recorded_delegations"], 7)
+        self.assertEqual((out["native_ok"], out["api_ok"], out["completed_pairs"]), (7, 6, 6))
+        self.assertEqual(out["workers"], summary["worker_comparison"])
+        self.assertEqual(out["late_verdicts"], {"b": 1})
+        h = summary["handoff"]
+        self.assertEqual(out["live"], dict(h["ratings"]["all"], adopted=h["adopted"]))
+        self.assertEqual(out["live"]["choices_when_both_equal"], {"a": 1, "same": 1, "mix": 1})
+        self.assertEqual(
+            out["distinct_reviewer"], dict(h["ratings"]["different"], adopted=h["primary_adopted"])
+        )
+
+    def test_parent_choice_is_separate_from_adoption(self):
+        path, original = self.export(
+            [
+                pair(1, quality="b", acceptable="b"),
+                pair(2, parent_vote="b", parent_model="private-native"),
+                pair(3, identical=True),
+                pair(4, parent_vote="combined"),
+                pair(5, parent_vote="tie", read_only=True),
+                pair(6, parent_vote="reject"),
+                pair(7, parent_vote=None, verified=True, selected="a"),
+                pair(8, applied_before_choice=True),
+                pair(9, handoff="native", verdict="a"),
+                pair(10, parity=False, comparable=False),
+                pair(11, b={"status": "invalid"}),
+            ]
+        )
+        out = score_export(path)
+        expected = dict.fromkeys(("a", "b", "same", "mix", "tie", "reject", "unknown"), 1)
+        self.assertEqual(out["live"]["choice"], expected)
+        self.assertEqual(original["handoff"]["ratings"]["all"]["choice"], expected)
+        self.assertEqual(original["handoff"]["applied_before_choice"], 1)
+        self.assertEqual(out["distinct_reviewer"]["choice"], dict(expected, b=0))
+        self.assertEqual(out["live"]["adopted"], {"a": 1, "b": 0})
+
+    def test_incomplete_multi_call_usage_and_legacy_header(self):
+        b = {"status": "ok", "calls": 2, "input": 4, "output": 5}
+        path, summary = self.export(
+            [pair(1), pair(2, b=dict(b, usage_calls=2)), pair(3, b=dict(b, usage_calls=1))]
+        )
+        self.assertEqual(score_export(path)["workers"], summary["worker_comparison"])
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        start = rows[0].index("B calls with usage")
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:start] for r in rows)
+        out = score_export(path)
+        self.assertEqual(out["workers"]["missing_tokens"], 2)
+        self.assertEqual(out["workers"]["tokens"]["host_total"]["a"], 42)
+
+    def test_changed_readback_does_not_erase_a_valid_preference(self):
+        path, _ = self.export([pair(1, selected="unmatched", parent_vote="b")])
+        live = score_export(path)["live"]
+        self.assertEqual(live["choice"]["b"], 1)
+        self.assertEqual(live["adopted"], {"a": 0, "b": 0})
+
+    def test_reject_incomplete_or_duplicated_rows(self):
+        path, _ = self.export([pair(1), pair(1)])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            score_export(path)
+        path, _ = self.export([pair(2)])
+        with path.open("a", encoding="utf-8") as f:
+            f.write("truncated,row\n")
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            score_export(path)
+        path.write_text("private,columns\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "shadow.csv"):
+            score_export(path)

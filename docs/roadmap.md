@@ -30,7 +30,7 @@ Report changes in parent and total usage separately. Check repeated runs before 
 
 ## M3 · Reusable evaluation
 
-Build a common protocol, portable metrics and reproducible workloads.
+Build a common protocol, portable metrics and reproducible workloads. Start with [offline scoring for paired exports](personal-evaluation.md#recompute-a-saved-comparison) and [verification of session reports](context-offload.md#verify-a-saved-report).
 
 Public examples need explicit permission to share, independent checks and a clear account of client and tool differences.
 

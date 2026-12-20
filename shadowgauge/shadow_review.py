@@ -206,7 +206,11 @@ def worker_comparison(paired):
             continue
         source = row["a"].get("usage_source")
         if source not in ("codex_turn", "claude_messages"):
-            source = "host_total" if "host_total_tokens" in row["a"] else "input_output"
+            source = (
+                "host_total"
+                if _count(row["a"].get("host_total_tokens")) is not None
+                else "input_output"
+            )
         group = usage.setdefault(source, {"pairs": 0, "a": 0, "b": 0})
         group["pairs"] += 1
         group["a"] += a
@@ -294,7 +298,8 @@ def parent_group(row):
 
 
 def _choice(row):
-    return attributed(row, row.get("parent_vote") or "unknown")
+    vote = attributed(row, row.get("parent_vote") or "unknown")
+    return "mix" if vote == "combined" else vote
 
 
 def preference(reviews):
@@ -375,8 +380,12 @@ def review_outcomes(reviews):
     for group in ("all", "same", "different", "unknown"):
         rows = [r for r in eligible if group == "all" or parent_overlap(r) == group]
         equal = [r for r in rows if r.get("quality") == "equal" and r.get("acceptable") == "both"]
+        choices = Counter(map(_choice, rows))
         result[group] = {
             "reviews": len(rows),
+            "choice": {
+                k: choices[k] for k in ("a", "b", "same", "mix", "tie", "reject", "unknown")
+            },
             "acceptable": dict(Counter(r.get("acceptable") or "unknown" for r in rows)),
             "quality": dict(Counter(r.get("quality") or "unknown" for r in rows)),
             "choices_when_both_equal": dict(Counter(map(_choice, equal))),
@@ -392,7 +401,12 @@ def handoffs(rows):
     offered = [r for r in live if r.get("handoff") == "review"]
     # An edit already on disk can only be confirmed or rejected at selection.
     # It proves a file match but cannot establish a free choice between labels.
-    reviews = [r for r in offered if not r.get("applied_before_choice")]
+    reviews = [
+        r
+        for r in offered
+        if not r.get("applied_before_choice")
+        and all((r.get(k) or {}).get("status", "ok") == "ok" for k in "ab")
+    ]
     answers = [r for r in reviews if r.get("read_only")]
     edits = [r for r in reviews if not r.get("read_only")]
     matched = [r for r in edits if r.get("verified") and r.get("parity")]
@@ -437,7 +451,7 @@ def handoffs(rows):
         "paths": dict(Counter(r["handoff"] for r in live if r.get("handoff"))),
         "parity": sum(r.get("parity") is True for r in live),
         "reviews": len(offered),
-        "applied_before_choice": len(offered) - len(reviews),
+        "applied_before_choice": sum(bool(r.get("applied_before_choice")) for r in offered),
         "adopted": votes(matched),
         "file_matches": {k: sum(item[k] for item in files) for k in FILE_MATCH_KEYS}
         if files
