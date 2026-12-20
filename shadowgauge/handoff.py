@@ -363,8 +363,11 @@ def deliver(folder, cfg, event):
         }
     state = unit.get("state", {})
     format_reason = None
+    details = {}
     try:
-        action, format_reason = decode_action(event.get("response"), unit["task"])
+        action, format_reason = decode_action(
+            event.get("response"), unit["task"], diagnostics=details
+        )
         native = step(base, state, action, task=unit["task"], feedback=True)
         if not native:
             put(store, rid, state=state)
@@ -383,6 +386,8 @@ def deliver(folder, cfg, event):
     result = offer(unit, native, cutoff)
     if format_reason or state.get("anchor_error"):
         result["native_format"] = format_reason or state["anchor_error"]
+    if "json_error" in details:
+        result["native_json_error"] = details["json_error"]
     order = result["order"]
     if not order:
         put(store, rid, **result)
@@ -481,6 +486,8 @@ def finish(store, cfg, row, trace, active):
         row["a"]["format_recovered" if unit.get("a") else "format_reason"] = unit["native_format"]
     if not unit.get("a"):
         row["a"]["status"] = "invalid"
+        if "native_json_error" in unit:
+            row["a"]["json_error"] = unit["native_json_error"]
     # Make both deliveries observable immediately, even during a slow second opinion.
     if row["handoff"] == "review" and cfg.get("judge"):
         from .shadow import _save

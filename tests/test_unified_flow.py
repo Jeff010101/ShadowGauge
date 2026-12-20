@@ -162,6 +162,17 @@ class HandoffFlow(unittest.TestCase):
         native = next(r for r in executions([], [row]) if r["actor"] == "native")
         self.assertEqual(native["group"], "local")
 
+    def test_invalid_native_json_keeps_only_the_parser_category(self):
+        from shadowgauge.shadow_trace import NativeTrace
+
+        self.publish_b()
+        self.deliver(response='{"answer":"private fragment')
+        row = {"id": self.rid, "ts": time.time(), "a": {"status": "ok"}, "b": {"status": "ok"}}
+        handoff.finish(self.store, self.cfg, row, NativeTrace(self.root, {}), lambda: True)
+        self.assertEqual(row["a"]["json_error"], "unexpected_end")
+        self.assertNotIn("finish_reason", row["a"])
+        self.assertNotIn("private fragment", json.dumps(row))
+
     def test_rejected_native_is_distinct_from_no_response(self):
         self.publish_b()
         self.deliver(response=json.dumps({"action": "finish", "files": {"other.py": "x"}}))

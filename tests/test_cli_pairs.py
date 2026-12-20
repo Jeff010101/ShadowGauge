@@ -1757,6 +1757,71 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual((stats["interrupted"], stats["failures"]), (2, 2))
         self.assertNotIn("by user", json.dumps(host))
 
+    def _agent_reply(self, text, prompt, call="call-1"):
+        self._hook(
+            "PostToolUse",
+            tool_name="Agent",
+            tool_use_id=call,
+            tool_input={"prompt": prompt},
+            tool_response={"content": [{"type": "text", "text": text}]},
+        )
+
+    def test_claude_exact_unavailable_or_denied_reply_is_one_worker_outcome(self):
+        ticket, rid = self._open("app.py")
+        for _ in range(2):
+            self._agent_reply("unavailable", f"Ticket {ticket}.")
+        host = reliability.collect_host(self.engine.store, None, 0)
+        self.assertEqual(len(host), 1)
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 1})
+        stats = reliability.summarize(reliability.executions([], [], host))["host_worker"]
+        self.assertEqual((stats["failures"], stats["interrupted"]), (1, 0))
+        self.assertIn("native_finished", self._row(rid))
+        self.assertNotIn("call-1", json.dumps(host))
+        self.assertNotIn(ticket, json.dumps(host))
+        second, _ = self._open("app.py")
+        self._agent_reply("denied", f"Ticket {second}.", "call-2")
+        host = reliability.collect_host(self.engine.store, None, 0)
+        stats = reliability.summarize(reliability.executions([], [], host))["host_worker"]
+        self.assertEqual((stats["failures"], stats["interrupted"]), (1, 1))
+
+    def test_claude_refusal_ignores_near_matches_and_ordinary_agents(self):
+        ticket, _ = self._open("app.py")
+        for text in ("Unavailable", "unavailable.", "denied ", "not denied"):
+            self._agent_reply(text, f"Ticket {ticket}.")
+        self._agent_reply("unavailable", "An ordinary job.", "call-3")
+        self._agent_reply("denied", "Ordinary", "call-4")
+        self.assertEqual(reliability.collect_host(self.engine.store, None, 0), {})
+
+        self._agent_reply("unavailable", f"Ticket {'0' * 32}.", "call-5")
+        reliability.worker_outcome(self.folder, digest("another"), ticket, "call-6", "unavailable")
+        self.assertEqual(reliability.collect_host(self.engine.store, None, 0), {})
+
+    def test_unavailable_reply_does_not_count_a_delivered_proposal_as_missing(self):
+        ticket, rid = self._open("app.py")
+        self._submit(rid)
+        self._agent_reply("unavailable", f"Ticket {ticket}.")
+        self.assertFalse(reliability.collect_host(self.engine.store, None, 0))
+
+    def test_worker_receipt_respects_ticket_rotation_and_recovery(self):
+        first, rid = self._open("app.py")
+        self._agent_reply("unavailable", f"Ticket {first}.")
+        self.assertIn("native_finished", self._row(rid))
+        retry = self.engine.recover(first)["ticket"]
+        self.assertNotIn("native_finished", self._row(rid))
+        self.assertEqual(self.worker.worker(retry)["pair"], rid)
+        self._agent_reply("unavailable", f"Ticket {first}.")
+        self.assertNotIn("native_finished", self._row(rid))
+        cli_pairs.run(self.folder, rid)
+        self._agent_reply("denied", f"Ticket {retry}.", "call-2")
+        obs = cli_pairs.observation(self._row(rid))
+        self.assertEqual(shadow_review.handoffs([obs])["candidate_pending_native"], 0)
+        events = reliability.executions(
+            [], [obs], reliability.collect_host(self.engine.store, None, 0)
+        )
+        self.assertCountEqual([e["group"] for e in events], ["delivery", "interrupted", "success"])
+        self.assertTrue(all(e["pair_id"] == rid[:12] for e in events))
+        self.assertEqual(len(self._spawned(rid)), 1)
+
     def test_claude_interrupted_bash_is_not_a_failed_check(self):
         rid = self._adopt_for_followup()
         self._hook("UserPromptSubmit", prompt="Change f in app.py and verify tests")
@@ -1873,9 +1938,9 @@ class CliPairsTest(unittest.TestCase):
             "tool_input": {"prompt": result["worker_message"]},
             "tool_response": {"content": [{"type": "text", "text": rid}], "totalTokens": 1234},
         }
-        hosts._agent_usage(self.folder, digest("another"), event)
+        hosts._agent_result(self.folder, digest("another"), event)
         self.assertNotIn("host_reported_tokens", self._row(rid)["a"])
-        hosts._agent_usage(self.folder, digest("sid-1"), event)
+        hosts._agent_result(self.folder, digest("sid-1"), event)
         self.assertEqual(self._row(rid)["a"]["host_reported_tokens"], 1234)
         self.assertNotIn("host_total_tokens", self._row(rid)["a"])
 

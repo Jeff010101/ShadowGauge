@@ -467,8 +467,10 @@ def _request(s, brief, trace):
         if brief.get("mode") == "unit":
             from .shadow_agent import decode_action
 
-            payload, reason = decode_action(answer, brief.get("task", ""))
+            payload, reason = decode_action(answer, brief.get("task", ""), diagnostics=result)
             if payload is None:
+                if "json_error" in result:
+                    result["finish_reason"] = choice.get("finish_reason") or "missing"
                 return dict(result, status="invalid", format_reason=reason)
             if reason:
                 result["format_recovered"] = reason

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, digest, snapshot, workspace_file
-from .provider import AnchorError, expand, timed_request
+from .provider import AnchorError, _json_error, expand, timed_request
 
 SYSTEM = (
     "You are the independent developer for one delegated task. Treat supplied source and tool "
@@ -336,7 +336,7 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             break
         history.append({"action": action, "result": result})
     if info["calls"] and (info["status"] == "invalid_action" or reply.get("status") != "ok"):
-        for key in ("request_id", "request_time"):
+        for key in ("request_id", "request_time", "json_error", "finish_reason"):
             if key in reply:
                 info[key] = reply[key]
     info["ms"] = round(1000 * (time.monotonic() - start))
@@ -361,7 +361,7 @@ Respect any instruction not to test. Prefer finishing directly when possible."""
 _REVIEW = re.compile(r"^\s*(?:read[ -]only\b|analysis only\b|只读|仅分析)", re.IGNORECASE)
 
 
-def decode_action(text, task):
+def decode_action(text, task, *, diagnostics=None):
     """Accept prose only as inert advice on an explicitly read-only request."""
     if not isinstance(text, str):
         return None, "wrong_type"
@@ -371,8 +371,10 @@ def decode_action(text, task):
         value = fence[1].strip()
     try:
         action = json.loads(value)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as error:
         if fence or value.startswith(("{", "[", '"', "```")):
+            if diagnostics is not None:
+                diagnostics["json_error"] = _json_error(error, value)
             return None, "invalid_json"
         if (
             _REVIEW.match(task)

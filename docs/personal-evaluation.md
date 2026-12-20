@@ -159,7 +159,9 @@ The CSV field `CLI configured origin vs B` compares the scheme, hostname and eff
 
 For edits to existing files, both workers may send complete files or exact replacements. Replacements run in order against the original snapshot in memory. Each search string must match exactly once at its step. When the same task adds a file, an edit with an empty search string supplies the entire new file. Use the same form to populate an empty file. Omitted existing files stay unchanged, including empty files. The reviewer sees complete reconstructed proposals.
 
-For malformed JSON proposals, `reliability.csv` records the parser category in `json_error` and whether the endpoint reported a normal stop in `finish_reason`. An unexpected end alone cannot establish a service cutoff. Explicit length stops are classified as `output_limit` separately.
+A Claude Code agent can finish its call without returning a proposal. For registered tickets, a single `unavailable` reply counts as a delivery failure and `denied` counts as an interruption. A replacement preserves the original delegation count. Neither outcome is a quality verdict.
+
+For malformed JSON proposals, `reliability.csv` records the parser category in `json_error` and whether the endpoint reported a normal stop in `finish_reason`. In Copilot the native worker can expose a parse error without an endpoint stop reason. An unexpected end alone cannot establish a service cutoff. Explicit length stops are classified as `output_limit` separately.
 
 In unified CLI mode, the first `sg_review` freezes which proposals the parent sees. The parent never waits for a missing candidate. A pair that the parent never fetched counts as a delegation and carries any measured usage. It stays out of the handoff denominator.
 

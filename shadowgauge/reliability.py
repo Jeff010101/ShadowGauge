@@ -179,16 +179,59 @@ def cli_failure(folder, session, event):
             # A previous turn's worker can finish during an unrelated prompt.
             if not active and "dispatch_key" not in data:
                 continue
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)"
-            )
-            db.execute(
-                """INSERT INTO host_failures VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
-                SET data=json_patch(host_failures.data,excluded.data)
-                WHERE json_extract(host_failures.data,'$.dispatch_key') IS NULL
-                AND json_extract(excluded.data,'$.dispatch_key') IS NOT NULL""",
-                (identity, time.time(), json.dumps(data)),
-            )
+            _store_failure(db, identity, data, time.time())
+
+
+def worker_outcome(folder, session, ticket, call, outcome):
+    """Only an exact reply on a registered Claude ticket identifies a missing proposal."""
+    import time
+
+    from .core import Store, digest
+
+    if not isinstance(call, str) or not call or outcome not in ("denied", "unavailable"):
+        return
+    key = digest(ticket)
+    with Store(folder).db() as db:
+        receipt = db.execute(
+            """SELECT original FROM ticket_dispatches WHERE session=? AND (original=? OR replacement=?)""",
+            (session, key, key),
+        ).fetchone()
+        if not receipt:
+            return
+        now = time.time()
+        data = {
+            "actor": "host_worker",
+            "dispatch_key": digest(receipt[0]),
+            "replacement": receipt[0] != key,
+            "status": "interrupted" if outcome == "denied" else "unavailable",
+        }
+        if db.execute(
+            """SELECT 1 FROM runs WHERE json_extract(data,'$.dispatch_key')=?
+               AND COALESCE(json_extract(data,'$.retried'),0)=?
+               AND json_extract(data,'$.a.status')='ok'""",
+            (data["dispatch_key"], data["replacement"]),
+        ).fetchone():
+            return
+        _store_failure(db, digest(session + "\0" + call), data, now)
+        # Keep recovery possible. A delayed first reply must not close a replacement.
+        db.execute(
+            """UPDATE runs SET data=json_set(data,'$.native_finished',?)
+            WHERE json_extract(data,'$.stage')='running'
+              AND json_extract(data,'$.payload.ticket_hash')=?
+              AND json_extract(data,'$.native_finished') IS NULL""",
+            (now, key),
+        )
+
+
+def _store_failure(db, identity, data, now):
+    db.execute("CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)")
+    db.execute(
+        """INSERT INTO host_failures VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
+        SET data=json_patch(host_failures.data,excluded.data)
+        WHERE json_extract(host_failures.data,'$.dispatch_key') IS NULL
+        AND json_extract(excluded.data,'$.dispatch_key') IS NOT NULL""",
+        (identity, now, json.dumps(data)),
+    )
 
 
 def collect_host(store, root, cutoff):
@@ -265,6 +308,7 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
     elif status in (
         "invalid",
         "unparsed",
+        "unavailable",
         "invalid_schema",
         "output_limit",
         "invalid_action",

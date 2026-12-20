@@ -184,8 +184,8 @@ def _dispatch_ticket(args):
     return None
 
 
-def _agent_usage(folder, session, event):
-    """Keep the host's reported counter separate from verified worker totals."""
+def _agent_result(folder, session, event):
+    """An Agent call can succeed without a proposal. A receipt is distinct from usage."""
     from .core import Store, digest
 
     args, reply = event.get("tool_input"), event.get("tool_response")
@@ -197,7 +197,15 @@ def _agent_usage(folder, session, event):
         return
     if not isinstance(parts[0], dict) or parts[0].get("type") != "text":
         return
-    pair = str(parts[0].get("text", "")).strip()
+    text = parts[0].get("text")
+    if not isinstance(text, str):
+        return
+    if text in ("unavailable", "denied"):
+        from .reliability import worker_outcome
+
+        worker_outcome(folder, session, ticket, event.get("tool_use_id"), text)
+        return
+    pair = text.strip()
     tokens = reply.get("totalTokens")
     if not re.fullmatch("[a-f0-9]{24}", pair) or type(tokens) is not int or tokens < 0:
         return
@@ -360,7 +368,7 @@ def host_event(folder, cfg, event, followup, tool):
             child = response.get("agent_id") if cfg["client"] == "codex" else None
             dispatched(folder, session, _dispatch_ticket(arguments(event.get("tool_input"))), child)
             if name == "Agent":
-                _agent_usage(folder, session, event)
+                _agent_result(folder, session, event)
             return {}
     data = {"sessionId": sid, "source": event.get("source")}
     if followup:

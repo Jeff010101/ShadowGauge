@@ -549,6 +549,7 @@ class Store:
                 run["recovery_ts"] = time.time()
                 run["payload"]["ticket_hash"] = digest(new)
                 run["payload"].pop("worker_session", None)
+                run.pop("native_finished", None)
                 db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
                 db.execute(
                     "INSERT INTO tickets VALUES(?,?,?)",

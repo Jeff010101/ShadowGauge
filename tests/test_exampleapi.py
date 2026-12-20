@@ -429,10 +429,43 @@ class ExampleAPICredentialTests(unittest.TestCase):
             with self.subTest(reason=reason), patch("http.client.HTTPSConnection") as https:
                 self.unit_reply(https, text)
                 result = request(self.service, sent)
-                self.assertEqual(result, {"status": "invalid", "format_reason": reason})
+                expected = {"status": "invalid", "format_reason": reason}
+                if reason == "invalid_json":
+                    expected.update(json_error="syntax", finish_reason="missing")
+                self.assertEqual(result, expected)
                 self.assertNotIn(self.secret, json.dumps(result))
                 self.assertNotIn("content", result)
                 https.return_value.close.assert_called_once()
+
+    def test_unified_invalid_json_keeps_fixed_diagnostics_through_export(self):
+        import csv
+        import time
+
+        from shadowgauge.reliability import executions
+        from shadowgauge.report import reliability_section
+        from shadowgauge.shadow_agent import agent
+
+        with patch("http.client.HTTPSConnection") as https:
+            reply = https.return_value.getresponse.return_value
+            reply.status = 200
+            text = '```json\n{"answer":"' + self.secret + "\n```"
+            reply.read.return_value = json.dumps(
+                {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+            ).encode()
+            result = agent(
+                {"b": self.service, "unified": True}, "task", {}, time.time(), lambda: True
+            )
+            https.return_value.request.assert_called_once()
+        self.assertEqual(result["format_reason"], "invalid_json")
+        self.assertNotIn(self.secret, json.dumps(result))
+        rows = executions([], [{"ts": time.time(), "b": result}])
+        reliability_section(rows, self.root)
+        with (self.root / "reliability.csv").open(encoding="utf-8-sig", newline="") as f:
+            [record] = csv.DictReader(f)
+        self.assertEqual(
+            (record["json_error"], record["finish_reason"]), ("unexpected_end", "stop")
+        )
+        self.assertNotIn(self.secret, str(record))
 
     def test_fence_recovery_for_single_multifile_and_answer(self):
         files = {"files": [{"path": "a.py", "content": "x"}]}
