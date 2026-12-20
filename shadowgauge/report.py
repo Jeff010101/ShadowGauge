@@ -1147,6 +1147,7 @@ def reliability_section(rows, folder):
             "Failed",
             "Compatibility",
             "Interrupted",
+            "Recoverable events",
             "Worker relaunches",
             "Known retries",
             "Wait (ms)",
@@ -1164,6 +1165,7 @@ def reliability_section(rows, folder):
                         "failures",
                         "compatibility",
                         "interrupted",
+                        "recoverable",
                         "redispatches",
                         "retries",
                         "retry_wait_ms",
@@ -1203,6 +1205,7 @@ def reliability_section(rows, folder):
             r["actor"],
             r["route"] or "—",
             r["model"] or "—",
+            r["group"],
             r["reason"] or r["retry_reason"],
             show(r["parameter"]),
             show(r["outer_http"]),
@@ -1220,6 +1223,7 @@ def reliability_section(rows, folder):
                 "Role",
                 "Requested route",
                 "Reported model",
+                "Group",
                 "Reason",
                 "Parameter",
                 "Outer HTTP",
@@ -1233,7 +1237,8 @@ def reliability_section(rows, folder):
         else ""
     )
     return f"""<section><h2>API compatibility and execution reliability</h2>
-    {totals}<p>Each role counts terminal executions. Compatibility failures are included in failures.
+    {totals}<p>Compatibility failures are included in failures.
+    Recoverable model events are separate. They establish neither a final failure nor a retry count.
     Host rows cover observed errors only. No host success rate can be inferred.
     Retry waits, repeated calls and failed work can overlap. Their sums do not measure time added to your session.
     Missing measurements appear as a dash. See reliability.csv for individual records.</p>

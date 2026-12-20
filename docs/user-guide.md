@@ -132,6 +132,8 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 
 The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Read **Failed work (ms)** alongside **Failures with duration**. A total based on 2 of 3 failures covers just those two. Failed direct calls can include a provider request ID and send time for private troubleshooting. For CLI retries, use the pair ID to find a failed first attempt alongside the final delivery when the client supplies enough evidence. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
 
+**Recoverable events** counts Copilot model errors that the client marked as recoverable. Check `reason` in `reliability.csv` for details. A single notification cannot tell you whether the client retried or the task failed.
+
 For a failed or interrupted attempt, check `observed_tokens` and `token_source` in `reliability.csv`. A blank means usage is unknown. A reported zero is a measurement. Keep these counts separate from matched comparisons.
 
 If no comparison started, check `shadow.requests.unmeasured_with_skips` in `status`. Its companion `skips_by_request` counts each affected request once per reason. Reasons can overlap.

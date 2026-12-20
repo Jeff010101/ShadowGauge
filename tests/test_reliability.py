@@ -308,6 +308,49 @@ class HostEvidence(unittest.TestCase):
         self.assertIsNone(row["parameter"])
         self.assertNotIn("PRIVATE", json.dumps(host))
 
+    def test_recoverable_model_events_are_neither_failures_nor_retry_counts(self):
+        base = collect_host(self.store, self.root, 0)
+
+        def hook(offset, key, context="model_call", recoverable=True, child=None):
+            self.add(
+                offset,
+                "hook.start",
+                child,
+                hookType="errorOccurred",
+                hookInvocationId=key,
+                input={
+                    "errorContext": context,
+                    "recoverable": recoverable,
+                    "error": {
+                        "message": "PRIVATE connection forcibly closed (os error 10054)",
+                        "stack": "PRIVATE",
+                    },
+                },
+            )
+
+        hook(-1, "early")
+        hook(4, "same")
+        hook(5, "same")
+        hook(6, "tool", context="tool_execution")
+        hook(7, "fatal", recoverable=False)
+        hook(8, "nested", child="worker")
+        host = collect_host(self.store, self.root, 0)
+        self.assertEqual(len(host) - len(base), 2)
+        self.assertEqual(collect_host(self.store, self.root, 0), host)
+        rows = executions([], [], host)
+        notices = [r for r in rows if r["group"] == "recoverable"]
+        self.assertEqual({r["actor"] for r in notices}, {"host_parent", "host_worker"})
+        self.assertTrue(all(r["retries"] is None for r in notices))
+        after, before = summarize(rows), summarize(executions([], [], base))
+        for actor in ("host_parent", "host_worker"):
+            for key in ("failures", "retries", "reasons", "failed_ms"):
+                self.assertEqual(after[actor][key], before[actor][key])
+            self.assertEqual(after[actor]["recoverable_reasons"], {"connection_reset": 1})
+        html = report.reliability_section(rows, self.home)
+        self.assertIn("Recoverable events", html)
+        self.assertNotIn("PRIVATE", json.dumps([host, rows, html]))
+        self.assertNotIn("os error", (self.home / "reliability.csv").read_text("utf-8-sig"))
+
     def test_import_once_even_when_paired_and_logs_rotate(self):
         self.assertEqual(collect_host(self.store, self.home, 0), {})
         host = collect_host(self.store, self.root, 0)

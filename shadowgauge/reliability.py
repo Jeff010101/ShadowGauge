@@ -65,7 +65,9 @@ def diagnose(message, http=None, *, host=False):
             reason = "upstream"
         elif http and http >= 400:
             reason = "invalid_request"
-        elif "connection" in text or "econnreset" in text:
+        elif "os error 10054" in text or "econnreset" in text:
+            reason = "connection_reset"
+        elif "connection" in text:
             reason = "connection_error"
         elif "session" in text and "locked" in text:
             reason = "session_locked"
@@ -97,7 +99,7 @@ def _host_events(path, session, windows):
 
     model = None
     starts, ends = zip(*sorted(windows))
-    kinds = ('"session.model_change"', '"session.error"', '"subagent.failed"')
+    kinds = ('"session.model_change"', '"session.error"', '"subagent.failed"', '"errorOccurred"')
     for kind, stamp, data, child in _events(path, contains=kinds):
         ts = stamp.timestamp()
         if kind == "session.model_change" and not child:
@@ -105,6 +107,33 @@ def _host_events(path, session, windows):
             continue
         index = bisect_right(starts, ts) - 1
         if index < 0 or ts >= ends[index]:
+            continue
+        if kind == "hook.start" and data.get("hookType") == "errorOccurred":
+            # A recoverable model event can precede either success or a terminal error.
+            args = data.get("input")
+            key = data.get("hookInvocationId")
+            if (
+                not isinstance(args, dict)
+                or args.get("errorContext") != "model_call"
+                or args.get("recoverable") is not True
+                or not isinstance(key, str)
+                or not key
+                or not isinstance(args.get("error"), dict)
+            ):
+                continue
+            rid = digest(session + "\0hook\0" + key)
+            yield (
+                rid,
+                ts,
+                json.dumps(
+                    {
+                        "actor": "host_worker" if child else "host_parent",
+                        "status": "recoverable",
+                        "route": None if child else model,
+                        "failure": diagnose(args["error"].get("message")),
+                    }
+                ),
+            )
             continue
         if kind == "subagent.failed":
             # Child session.error mirrors this terminal event. The dispatch ID
@@ -341,6 +370,8 @@ def _execution(ts, actor, arm, route=None, *, direct=False):
     if status == "ok":
         group = "success"
         reason = None
+    elif status == "recoverable":
+        group = "recoverable"
     elif status in ("cancelled", "skipped", "expired", "stale", "interrupted"):
         group = "interrupted"
     elif reason in (
@@ -472,7 +503,7 @@ def summarize(rows):
     result = {}
     for actor in sorted({r["actor"] for r in rows}):
         group = [r for r in rows if r["actor"] == actor]
-        failed = [r for r in group if r["group"] not in ("success", "interrupted")]
+        failed = [r for r in group if r["group"] not in ("success", "interrupted", "recoverable")]
 
         def total(key, source=group):
             values = [r[key] for r in source if r[key] is not None]
@@ -490,6 +521,10 @@ def summarize(rows):
             if actor.startswith("host_")
             else sum(r["group"] == "success" for r in group),
             "failures": len(failed),
+            "recoverable": sum(r["group"] == "recoverable" for r in group),
+            "recoverable_reasons": dict(
+                Counter(r["reason"] for r in group if r["group"] == "recoverable")
+            ),
             "interrupted": sum(r["group"] == "interrupted" for r in group),
             "compatibility": sum(r["group"] == "compatibility" for r in group),
             "reasons": dict(Counter(r["reason"] for r in failed)),

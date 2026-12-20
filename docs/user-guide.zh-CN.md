@@ -91,6 +91,8 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。对照 **Failed work (ms)** 和 **Failures with duration** 查看失败耗时。若后者为 2/3，总耗时只包含有计时的两次失败。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。CLI 重试时，如果客户端提供了关联信息，可以按配对 ID 同时查到首次失败和最终交付。统一模式下，`shadow.csv` 里的 `Files` 列按文件统计哪些改动原样落盘。只匹配部分文件时，整项任务不计入已验证采纳。配对客户端另有 `pairs.csv`。
 
+**Recoverable events** 统计 Copilot 标记为可恢复的模型调用异常。可在 `reliability.csv` 的 `reason` 列查看原因。仅凭这类通知无法判断客户端是否重试或任务最终是否失败。
+
 查看失败或中断的尝试时，按 `reliability.csv` 的 `token_source` 区分用量来源。`observed_tokens` 留空表示用量未知，0 表示实际记录为零。这些用量与配对对比单独统计。
 
 对照没有启动时，可在 `status` 里查看 `shadow.requests.unmeasured_with_skips`，了解其中有多少个请求出现过跳过记录。`skips_by_request` 按原因分别统计请求数，同一个请求可能涉及多个原因。
