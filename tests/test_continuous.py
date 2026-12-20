@@ -315,6 +315,27 @@ class ContinuousPairingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.prepare(kind="answer", task=TASK, opportunity=key)
 
+    def test_status_shows_repeated_inputs_without_printing_local_fingerprints(self):
+        cfg = {**self.engine.cfg, "unified": True, "shadow": True}
+        row = {
+            "source": "delegate",
+            "opportunity": "turn",
+            "started": True,
+            "stage": "running",
+            "brief_sha256": "private-hash",
+        }
+        rows = [dict(row, id=str(i), ts=i) for i in (1, 2)]
+        with (
+            patch("shadowgauge.shadow.records", return_value=rows),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            manage_paired(self.folder, cfg, "status")
+        stats = json.loads(output.getvalue())
+        self.assertEqual(stats["shadow"]["input_repeats"], {"checked": 2, "repeated": 1})
+        self.assertEqual(len(stats["latest"]), 2)
+        self.assertNotIn("private-hash", output.getvalue())
+        self.assertIn("brief_sha256", rows[0])
+
     def test_pause_invalidates_prepared_work_and_status_keeps_usage_unknown(self):
         key = self.start("pause")
         ticket = self.engine.prepare(kind="answer", task=TASK, opportunity=key)["ticket"]

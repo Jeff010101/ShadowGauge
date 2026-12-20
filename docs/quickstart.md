@@ -8,6 +8,8 @@ Use your usual coding assistant. ShadowGauge compares delegated work with a seco
 
 Use Python 3.11 or newer and a signed-in client with subagents. Unpack the zip outside the project on the client machine. Keep ShadowGauge.pyz there and run the commands from that directory.
 
+**Upgrading?** Finish active work and close clients using this archive before unpacking. Back up the old `.pyz`, keep the same path and settings, and add `--replace` to both the install preview and the install command.
+
 The candidate service can receive task text, selected files and proposals. Both workers can incur charges. Use a project approved for that service. The examples use `--all-tasks`, which includes selected hidden and Git-ignored files. To narrow file access, replace it with `'--allow', 'src/*.py'` in PowerShell or `--allow 'src/*.py'` in Bash.
 
 Set `SHADOWGAUGE_B_KEY` through your secret manager in the environment that launches the client. Keep keys out of commands and project files. If VS Code was already open, restart it from that environment. Setting the key in an integrated terminal only affects that shell and its children.

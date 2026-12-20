@@ -623,7 +623,12 @@ def manage_paired(folder, cfg, action):
 
         background = records(store, since, runs)
         dispatched = counts(store, since)
-        stats["shadow"] = {**summary(background, dispatched), "latest": background[:5]}
+        stats["shadow"] = {
+            **summary(background, dispatched),
+            "latest": [
+                {k: v for k, v in row.items() if k != "brief_sha256"} for row in background[:5]
+            ],
+        }
         if cfg.get("unified"):
             from .followup import coverage
 

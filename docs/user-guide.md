@@ -119,6 +119,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `key_available` | This CLI process can read a credential. Endpoint access still needs a real request. |
 | `hook_seen` | The client has started a session with this installation. It can be false before the first request. |
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
+| `shadow.input_repeats` | Launches checked for matching tasks and frozen files, and how many repeated earlier inputs in the same request. Every attempt still counts toward usage and coverage. |
 | `shadow.launch_gaps` | Delegations without a comparison so far, including missed siblings in partially covered requests. An untracked dispatch has no known cause. |
 | `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
 | `shadow.hook_skips` | Skipped preparations, edits and delegations by reason. Retries count as separate events. |
@@ -217,7 +218,13 @@ Use the same PowerShell variables as above. Run only the command you need.
 
 Requests already in flight can complete. Pause before starting confidential work. Reload the window and start a new session after changing the setup. A changed installation keeps a rollback copy. Keep the previous executable available. If you edited a managed file, reconcile your changes first. ShadowGauge refuses to overwrite it.
 
-In VS Code unified mode, `--replace` preserves active comparisons and retained replay inputs when only the managed Copilot instructions or agent descriptions change. Changes to the service, permissions or hooks can invalidate in-flight comparisons. Finish active work before making those changes.
+### Upgrade an existing installation
+
+1. Finish active comparisons and close clients using the archive. A running Python process can keep the old file offsets and fail to load modules if you overwrite the `.pyz`.
+2. Keep a copy of the old archive. Put the new one at the same path and keep the same profile directory. Preview the original install command with `--replace --dry-run`, then apply it with `--replace`.
+3. Reopen the client, start a new session and check `status`. To roll back, close the client again. Use `restore` for the previous managed setup if it changed, and put the saved archive back separately.
+
+In VS Code unified mode, a guidance-only refresh with the same executable and settings preserves active comparisons and replay inputs. Changing the executable path, service, permissions or hooks can clear replay inputs and interrupt comparisons.
 
 ### Linked Git worktrees
 
