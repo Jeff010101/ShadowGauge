@@ -31,6 +31,8 @@ def parser():
         "score-pairs", help="Recompute aggregate evidence from a local shadow.csv"
     )
     score.add_argument("report", type=Path)
+    pool = actions.add_parser("pool", help="Combine cumulative contributions offline")
+    pool.add_argument("files", type=Path, nargs="+")
     compare = actions.add_parser(
         "context-report", help="Compare two isolated Copilot event logs locally"
     )
@@ -85,6 +87,7 @@ def parser():
         "install",
         "uninstall",
         "report",
+        "contribute",
         "status",
         "pause",
         "resume",
@@ -280,6 +283,11 @@ def main():
 
         print(json.dumps(score_export(args.report), indent=2, sort_keys=True))
         return
+    if args.action == "pool":
+        from shadowgauge.contribution import pool
+
+        print(json.dumps(pool(args.files), indent=2, sort_keys=True))
+        return
     if args.action == "verify-report":
         from shadowgauge.pilot_report import verify_report
 
@@ -375,6 +383,11 @@ def main():
         return run(args.data.resolve(), entry, args.codex)
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
+    if args.action == "contribute":
+        from shadowgauge.contribution import contribute
+
+        print(contribute(folder, load(folder)))
+        return
     if args.action == "replay":
         from shadowgauge.handoff import run_unit
 

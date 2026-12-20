@@ -21,6 +21,28 @@ Use one export at a time. Repeated exports can cover the same work, so do not ad
 - `verified_by_delivery` counts whole edits that matched exactly one proposal on disk. It separates live review, native fallback, API recovery and edits applied before selection. A single delivery can prove which edit reached disk, but gives no evidence of preference. Live ratings require an explicit successful delivery from both workers. Identical edits cannot establish which worker supplied the result.
 - `combined_files` counts confirmed contributions within `file_matches.other`. When two reviewed tasks share a file, ShadowGauge checks whether the selected changes together reproduce the entire observed text from the same starting point. Each eligible review contributes one count for that path. One shared file can therefore contribute two counts. This evidence leaves the original file matches, votes and whole-task adoption unchanged. A missing measurement yields `null`, including on older exports.
 
+## Combine voluntary contributions
+
+Unified installations record work locally. Participants can continue coding without reading or grading reports. To contribute, run the following command on the machine running the client. Substitute `claude` or `vscode` as appropriate.
+
+```sh
+python3 -I ShadowGauge.pyz contribute codex /path/to/project
+```
+
+Only the printed JSON file is intended for handoff. Nothing is uploaded. The export contains fixed counts, client type, a fingerprint of the configured endpoint and model, a random series ID and a revision. The fingerprint can reveal a match to a known route. Revisions of a series are linkable. Keep logs, local reports, configuration and CSVs private.
+
+The analyst can place the submitted files in one directory and run
+
+```sh
+python3 -I ShadowGauge.pyz pool submissions/contribution-*.json
+```
+
+Each series covers one client and workspace from the start of a configuration period. Compatible upgrades retain that period. The latest revision replaces earlier counts, including corrections. The result groups counts by client and configured route. Series count installations over time, not unique developers. Results are task-weighted and self-reported. Treat them as observations from the participating workloads.
+
+- Check `observed`, `started`, `completed` and `reviews` separately. Only comparable live reviews contribute to quality, acceptability and choice. `verified_a` and `verified_b` count unique whole edits. The `distinct_` subset requires a reported reviewer model different from both workers.
+- For candidate acceptance use `(acceptable_b + acceptable_both) / (reviews - acceptable_unknown)`. Leave the rate undefined for a zero denominator. Report delivery and measurement gaps alongside the rate.
+- Each meter has a pair count and token sums for A and B. A zero pair count means no measured total. These sums cover complete, comparable pairs without a native redispatch. They cannot estimate session savings. Individual failures, retry details and timing distributions remain in local reports.
+
 ## Follow a task
 
 In unified mode **A** is the native subagent and **B** is the candidate API. Each receives the same task, initial files and virtual tools. Neither worker writes to the project. The parent integrates the result. Equal visible inputs cannot rule out hidden client context or differences in how services route requests.

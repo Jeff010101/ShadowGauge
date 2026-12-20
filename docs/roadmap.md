@@ -13,9 +13,22 @@ The current priority is personal evaluation in VS Code Copilot, Codex CLI and Cl
 
 Run live trials in an ongoing, authorized development session whenever possible. Each trial should advance a real deliverable with independent acceptance checks. Use isolated examples for controlled failures or when testing would interrupt active work.
 
-Confirm that ordinary requests yield several independent comparisons in parallel and on follow-ups.
+### When to invite colleagues
 
-Move on when each client can demonstrate recovery, timely delivery, accurate readback and separate quality and reliability metrics. Document gaps where the host cannot provide evidence.
+Review these checks for each of the three clients before sharing a build.
+
+| Check | Evidence |
+| --- | --- |
+| Ordinary work | A normal request can produce parallel comparisons. A follow-up can produce another without a new setup or a prompt about evaluation. |
+| Fair comparison | Workers receive the same brief and files. Known input differences and uncertain reviewer identity remain visible. |
+| Continuity | The parent can proceed with a late or missing candidate. Test interruption and recovery without sending the same candidate request twice. |
+| Outcomes | Independent checks verify the work. The report distinguishes acceptability, preference, exact readback, partial edits, identical results and fallback. |
+| Measurement | Coverage includes missed dispatches. Failures, retry costs, timing and available usage stay separate from quality. Missing counters stay unknown. |
+| Participation | A clean installation records work automatically. A participant can export counts without interpreting them, pause and uninstall. Repeated submissions cannot inflate totals. |
+
+Fix any failure that blocks normal work, exposes private content in contributions or misstates an outcome. Document evidence the client cannot supply. A limitation cannot substitute for a failed check.
+
+When the checks pass, freeze the tested build and stop the iteration. A private trial can then gather independent experience. Sample size, a preferred winner, measured savings and publication are separate questions. Reopen M1 for concrete regressions or new evidence.
 
 ## M2 · [Session experiments](context-offload.md)
 
