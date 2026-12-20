@@ -320,6 +320,27 @@ class JudgeComparisonTests(unittest.TestCase):
                 self.assertEqual(judge_group(row), expected)
                 self.assertEqual(primary_comparison(row), expected == "neither")
 
+    def test_mixed_worker_models_must_all_differ_from_the_reviewer(self):
+        from shadowgauge.shadow_review import parent_group, parent_overlap
+
+        for arm, models, expected in [
+            ("b", ["other", "Claude Opus 5.5"], "candidate_only"),
+            ("a", ["claude-opus-5-5", "worker"], "native_only"),
+            ("b", ["other", "auto"], "unknown"),
+            ("a", None, "unknown"),
+            ("b", "unexpected", "unknown"),
+        ]:
+            row = self.row()
+            row["parent_model"] = row["judge_model"]
+            row[arm]["models"] = models
+            self.assertEqual(judge_group(row), expected)
+            self.assertEqual(parent_group(row), expected)
+            self.assertNotEqual(parent_overlap(row), "different")
+            self.assertFalse(primary_comparison(row))
+        row = self.row()
+        row["b"]["model_incomplete"] = True
+        self.assertEqual(judge_group(row), "unknown")
+
     def test_only_valid_live_native_reviews_enter_cohorts(self):
         rows = [
             self.row(),

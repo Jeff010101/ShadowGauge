@@ -165,7 +165,7 @@ def observation(r):
         parent_model=r.get("judge_model"),
         verified=r["stage"] == "verified" and not r.get("identical"),
         parent_vote=(r.get("selected") or r.get("decision"))
-        if r.get("handoff") == "review"
+        if r.get("handoff") == "review" and not r.get("applied_before_choice")
         else None,
         source_count=r.get("file_count"),
     )

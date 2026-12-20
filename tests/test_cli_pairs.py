@@ -647,6 +647,30 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(record["Identical proposals"], "True")
         self.assertEqual(record["Readback"], "same")
 
+    def test_preapplied_edit_is_a_verified_match_but_not_a_free_choice(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.engine.review(rid)
+        (self.root / "app.py").write_text(CANDIDATE["content"])
+        label = self._label(rid, "b")
+        self.engine.choose(
+            rid, label, "already applied", alignment="matched", quality=label, acceptable="both"
+        )
+        row = self._row(rid)
+        row["judge_model"] = "parent"
+        row["a"]["model"], row["b"]["model"] = "worker", "other"
+        obs = cli_pairs.observation(row)
+        self.assertTrue(obs["verified"] and obs["ready"])
+        self.assertEqual(obs["selected"], "b")
+        self.assertIsNone(obs["parent_vote"])
+        h = shadow_review.handoffs([obs])
+        self.assertEqual((h["reviews"], h["applied_before_choice"]), (1, 1))
+        self.assertEqual(h["adopted"]["b"], 0)
+        self.assertEqual(h["primary_adopted"]["b"], 0)
+        self.assertEqual(h["ratings"]["all"]["reviews"], 0)
+        self.assertEqual(h["preference"]["quality_known"], 0)
+
     def test_already_applied_cli_files_require_exact_match_to_explicit_label(self):
         (self.root / "extra.py").write_text(BASE)
         files = {"app.py": NATIVE, "extra.py": "x=2"}

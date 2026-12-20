@@ -257,6 +257,8 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             routes = info.setdefault("models", [])
             if reply["model"] not in routes:
                 routes.append(reply["model"])
+        else:
+            info["model_incomplete"] = True
         if reply.get("status") != "ok":
             info["status"] = reply.get("status", "invalid")
             break

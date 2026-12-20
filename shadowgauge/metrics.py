@@ -107,15 +107,19 @@ def model_key(value):
     return token
 
 
-def judge_match(row, arm):
-    judge = model_key(row.get("judge_model"))
-    worker = model_key(row.get(arm, {}).get("model"))
-    return judge == worker if judge and worker else None
+def judge_match(row, arm, field="judge_model"):
+    judge = model_key(row.get(field))
+    worker = row.get(arm) or {}
+    models = worker.get("models", [])
+    if not judge or not isinstance(models, list) or worker.get("model_incomplete"):
+        return None
+    keys = {model_key(m) for m in [worker.get("model"), *models]}
+    return None if None in keys else judge in keys
 
 
-def judge_group(row):
+def judge_group(row, field="judge_model"):
     """Model relationship only. Eligibility and real execution are checked separately."""
-    a, b = judge_match(row, "a"), judge_match(row, "b")
+    a, b = judge_match(row, "a", field), judge_match(row, "b", field)
     if a is None or b is None:
         return "unknown"
     if a and b:

@@ -4,7 +4,7 @@ import json
 import secrets
 from collections import Counter
 
-from .metrics import attributed, model_key
+from .metrics import attributed, judge_group, model_key
 
 VERDICTS = ("a", "b", "tie", "neither")
 FILE_MATCH_KEYS = ("a", "b", "same", "unchanged", "other")
@@ -191,12 +191,7 @@ def _arm(arms):
 
 
 def _overlap(row, field="judge_model"):
-    judge = model_key(row.get(field))
-    arms = [model_key((row.get(k) or {}).get("model")) for k in ("a", "b")]
-    arms.extend(model_key(m) for m in (row.get("b") or {}).get("models", []))
-    if judge is None or None in arms:
-        return "unknown"
-    return "same" if judge in arms else "different"
+    return {"unknown": "unknown", "neither": "different"}.get(judge_group(row, field), "same")
 
 
 def parent_overlap(row):
@@ -263,16 +258,7 @@ def funnel(rows, dispatches, nudges, activity=None):
 
 
 def parent_group(row):
-    """Compare the reviewer's reported identity with each worker, including all B routes."""
-    parent = model_key(row.get("review_model") or row.get("parent_model"))
-    a = model_key((row.get("a") or {}).get("model"))
-    b = row.get("b") or {}
-    routes = {model_key(m) for m in [b.get("model"), *b.get("models", [])]}
-    if parent is None or a is None or None in routes:
-        return "unknown"
-    if parent == a:
-        return "both" if parent in routes else "native_only"
-    return "candidate_only" if parent in routes else "neither"
+    return judge_group(row, "review_model" if row.get("review_model") else "parent_model")
 
 
 def _choice(row):
@@ -371,7 +357,10 @@ def handoffs(rows):
     from .followup import outcomes
 
     live = [r for r in rows if r.get("source") == "delegate"]
-    reviews = [r for r in live if r.get("handoff") == "review"]
+    offered = [r for r in live if r.get("handoff") == "review"]
+    # An edit already on disk can only be confirmed or rejected at selection.
+    # It proves a file match but cannot establish a free choice between labels.
+    reviews = [r for r in offered if not r.get("applied_before_choice")]
     answers = [r for r in reviews if r.get("read_only")]
     edits = [r for r in reviews if not r.get("read_only")]
     matched = [r for r in edits if r.get("verified") and r.get("parity")]
@@ -395,7 +384,8 @@ def handoffs(rows):
         "decisions": sum(isinstance(r.get("ready"), bool) for r in live),
         "paths": dict(Counter(r["handoff"] for r in live if r.get("handoff"))),
         "parity": sum(r.get("parity") is True for r in live),
-        "reviews": len(reviews),
+        "reviews": len(offered),
+        "applied_before_choice": len(offered) - len(reviews),
         "adopted": votes(matched),
         "file_matches": {k: sum(item[k] for item in files) for k in FILE_MATCH_KEYS}
         if files

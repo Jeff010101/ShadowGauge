@@ -690,7 +690,11 @@ def shadow_section(summary, rows, folder):
                 v(row.get("review_model")),
                 parent_overlap(row) if row.get("handoff") == "review" else dash,
                 v(row.get("verified")),
-                v(", ".join(candidate.get("models") or [])),
+                v(
+                    ", ".join(m for m in candidate["models"] if isinstance(m, str))
+                    if isinstance(candidate.get("models"), list)
+                    else None
+                ),
                 v(candidate.get("calls")),
                 v(candidate.get("estimated_usd")),
                 parent_group(row) if row.get("handoff") == "review" else dash,
@@ -794,6 +798,7 @@ def shadow_section(summary, rows, folder):
             )
             + (
                 f"<p>Adoption requires comparable inputs, both proposals and a unique match across the entire edit. "
+                f"{h['applied_before_choice']} edits already on disk at selection are shown separately from blind choices. "
                 f"When the parent differed from both workers, {h['primary_adopted']['a']} native and {h['primary_adopted']['b']} API edits matched. "
                 f"Of {h['late_judged']} late comparisons, the background judge preferred the API in {h['late_b_preferred']}. "
                 "Handoff time excludes startup and the parent’s review. A positive B lead means the API finished first.</p>"
