@@ -143,6 +143,18 @@ class ShadowReviewTests(unittest.TestCase):
         self.assertIsNone(z["coverage"])
         self.assertTrue(all(v is None for v in z["rates"].values()))
 
+    def test_recovery_without_file_evidence_is_counted_only_as_a_delivery(self):
+        recovery = {"source": "delegate", "handoff": "recover"}
+        rows = [
+            dict(recovery, read_only=True),
+            dict(recovery, verified=None),
+            dict(recovery, verified=True, selected="b"),
+        ]
+        stats = sr.summary(rows)["handoff"]
+        self.assertEqual(stats["paths"], {"recover": 3})
+        self.assertEqual(stats["recovered"], 1)
+        self.assertEqual(stats["adopted"], {"a": 0, "b": 0})
+
     def test_test_coverage_does_not_turn_missing_runtime_into_failure(self):
         results = [
             ("pass", "pass"),

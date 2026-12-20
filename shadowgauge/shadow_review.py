@@ -403,7 +403,7 @@ def handoffs(rows):
             Counter(r["worker_strategy"] for r in live if r.get("worker_strategy"))
         ),
         "recovered": sum(
-            r.get("handoff") == "recover" and r.get("verified") and r.get("selected") == "b"
+            r.get("handoff") == "recover" and r.get("verified") is True and r.get("selected") == "b"
             for r in live
         ),
         "late_judged": len(late),
