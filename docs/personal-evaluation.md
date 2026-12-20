@@ -177,9 +177,17 @@ Model and token fields depend on the host. A model name reported by a client may
 
 Read each count with its own denominator. **Suggested** records whether a nomination was supplied where that information was collected. **Requested** counts named choices retained for dispatch, excluding withdrawn choices. **Different** compares the reported native worker with the original parent when both can be identified. A different label does not prove a different backend. Missing evidence, including fields absent from earlier CSV exports, stays unknown. The reviewer overlap groups use the model that rated the proposals when available.
 
+### Delivery and timing
+
+For large CLI edits, the parent can review exact replacements instead of full files. ShadowGauge replays each proposal against the frozen inputs and uses replacements only if they reproduce the full result and reduce the response size. Ambiguous matches fall back to full files. The final check still compares the complete files on disk.
+
+In the shared VS Code sandbox, a missing or ambiguous replacement rejects the entire proposed batch. The worker receives one chance to correct it with a unique match or complete file text. Both workers get the same feedback. It contains the path and edit number without repeating file contents. Extra API calls and usage count toward delivery. Native completion never waits for an API correction.
+
+A resumed CLI worker is timed from its own claim. Recovery delay stays in the end-to-end timeline. Matched worker comparisons require confirmed environment parity and no known extra inputs. Positive API lead means the API finished first, negative means the native worker finished first, and zero means a tie at millisecond resolution. Tasks with missing timestamps stay out of this breakdown.
+
 ### Native worker usage
 
-For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. A summary can accompany the ID. Multiple distinct IDs leave the usage unattributed. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
+For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. A summary can accompany the ID. Multiple distinct IDs leave the usage unattributed. When the linked worker transcript shows a successful external tool result before submission, ShadowGauge keeps the original declaration and marks the inputs as different. Tool discovery and denied calls alone do not establish extra input. The choice, usage and file verification remain visible. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
 
 | Source | How to interpret the counts |
 | --- | --- |

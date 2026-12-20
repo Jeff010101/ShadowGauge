@@ -4,7 +4,7 @@ from typing import ClassVar
 from unittest import mock
 
 from shadowgauge.handoff import match
-from shadowgauge.shadow_agent import step
+from shadowgauge.shadow_agent import agent, step
 
 
 class StepTests(unittest.TestCase):
@@ -105,6 +105,47 @@ class StepTests(unittest.TestCase):
         self.run_step(action)
         with self.assertRaises(ValueError):
             self.run_step(dict(action))
+
+    def test_anchor_feedback_is_atomic_and_handles_overlapping_matches(self):
+        base = {"x": "one", "y": "aaa"}
+        action = {
+            "action": "finish",
+            "files": {"x": "updated", "y": [{"old": "aa", "new": "private"}]},
+        }
+        self.assertIsNone(step(base, self.state, action, feedback=True))
+        self.assertEqual(self.state["overlay"], {})
+        feedback = self.state["history"][-1]["result"]
+        self.assertEqual(
+            (feedback["reason"], feedback["path"], feedback["edit_number"]),
+            ("ambiguous_anchor", "y", 1),
+        )
+        self.assertNotIn("private", str(self.state))
+        with self.assertRaisesRegex(ValueError, "repeated action"):
+            step(base, self.state, action, feedback=True)
+        action["files"]["y"][0]["old"] = "missing"
+        with self.assertRaisesRegex(ValueError, "nonunique"):
+            step(base, self.state, action, feedback=True)
+
+    def test_corrected_anchor_counts_both_calls_and_only_the_final_edits(self):
+        bad = {
+            "action": "finish",
+            "files": {"a.py": [{"old": "x", "new": "z"}, {"old": "x", "new": "w"}]},
+        }
+        good = {"action": "finish", "files": {"a.py": "fixed"}}
+        ask = mock.Mock(
+            side_effect=[
+                {"status": "ok", "input": 10, "output": 2, "content": x} for x in (bad, good)
+            ]
+        )
+        result = agent(
+            {"b": {"timeout": 30}, "unified": True}, "Fix", self.base, 0, lambda: True, ask
+        )
+        feedback = ask.call_args.args[1]["history"][-1]["result"]
+        self.assertEqual((feedback["reason"], feedback["edit_number"]), ("missing_anchor", 2))
+        self.assertEqual(result["format_recovered"], "missing_anchor")
+        self.assertEqual(result["content"]["files"], {"a.py": "fixed"})
+        self.assertEqual((result["calls"], result["input"], result["output"]), (2, 20, 4))
+        self.assertEqual(self.base, self.frozen)
 
     def test_invalid_actions_rejected(self):
         bad = [

@@ -113,7 +113,10 @@ def section(rows, mode):
             f"The median per-pair time difference (B − A) is {median:+,} ms. A negative value means B is faster."
         )
     a = "Native subagent" if mode == "native" else "Baseline API"
-    extra = [max(0, r["elapsed_ms"] - r["a"]["ms"]) for r in rows if "a" in r]
+    # Unified CLI pairs deliver immediately. Redispatch time precedes submission.
+    extra = [
+        0 if r.get("cli_pair") else max(0, r["elapsed_ms"] - r["a"]["ms"]) for r in rows if "a" in r
+    ]
     good = sum(r.get("b", {}).get("status") == "ok" for r in rows)
     completed = sum("b" in r for r in rows)
     tiles = (
@@ -915,9 +918,11 @@ def shadow_section(summary, rows, folder):
         )
         if workers["timed"]:
             top += (
-                f"<p>The API finished before native completion on {workers['api_first']} of "
-                f"{workers['timed']} timed tasks. Median API lead was "
-                f"{workers['lead_ms_median']:,} ms. Late completions are included.</p>"
+                f"<p>Of {workers['timed']} timed tasks, the API finished first on "
+                f"{workers['api_first']}, native finished first on {workers['native_first']}, "
+                f"and they tied at millisecond resolution on {workers['tied']}. "
+                f"Median API lead was {workers['lead_ms_median']:,} ms "
+                "(positive means the API finished first). Late completions are included.</p>"
             )
     if h["candidate_pending_native"]:
         top += (

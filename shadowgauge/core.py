@@ -96,6 +96,8 @@ PRIVATE_VALUE = re.compile(
     r"""\b(?:password|api[_-]?key|access[_-]?token|secret|token)['"]?\s*[:=]\s*['"]?[^\s'"\${}]{8,}"""
 )
 TTL = 24 * 3600
+# Room for the MCP envelope under Codex's per-result truncation point.
+PAGE_BYTES = 9000
 TICKET_TTL = 900
 
 
@@ -660,6 +662,10 @@ def _seal_results(r, a, b, elapsed_ms):
             cutoff=time.time(),
             presented_first=first,
         )
+        if a.get("status") == "ok" and r.get("resumed_ts") and r["resumed_ts"] > r["ts"]:
+            # Keep end-to-end elapsed time and delivery order. Time the replacement
+            # worker from its own claim, not from its predecessor's claim.
+            a = dict(a, ms=max(0, round((r["cutoff"] - r["resumed_ts"]) * 1000)))
     r.update(stage="ready", a=scrub(a), b=scrub(b), elapsed_ms=elapsed_ms)
     p.pop("candidate", None)
     p["map"] = dict(zip(LABELS, order))
@@ -705,6 +711,50 @@ def delta(before, after):
         )
         or "(unchanged)"
     )
+
+
+def _delivery(run, payload, text, arm):
+    """Use the same lossless representation during blind review and application."""
+    full = {"files": files_wire(text)} if isinstance(text, dict) else {"content": text}
+    if not run.get("cli_pair") or text is None:
+        return full
+    # Pages and the final choice reuse the verified edits for this immutable arm.
+    cache = payload.setdefault("compact", {})
+    if arm not in cache:
+        cache[arm] = _compact_edits(payload, text, full)
+    return {"edits": cache[arm]} if cache[arm] else full
+
+
+def _compact_edits(payload, text, full):
+    size = len(json.dumps(full, ensure_ascii=False).encode())
+    base = payload["base"]
+    if size <= PAGE_BYTES or not base:
+        return None
+    single = None if isinstance(text, dict) else payload["file"]
+    edits = []
+    for path, new in text.items() if not single else [(single, text)]:
+        old = base if single else base[path]
+        if old == new:
+            continue
+        if not old:
+            edits.append({"path": path, "old": "", "new": new})
+            continue
+        a, b = old.splitlines(True), new.splitlines(True)
+        for group in difflib.SequenceMatcher(None, a, b).get_grouped_opcodes(2):
+            edits.append(
+                {
+                    "path": path,
+                    "old": "".join(a[group[0][1] : group[-1][2]]),
+                    "new": "".join(b[group[0][3] : group[-1][4]]),
+                }
+            )
+    if len(json.dumps({"edits": edits}, ensure_ascii=False).encode()) < size:
+        try:
+            if edited_files(base, edits, single) == text:
+                return edits
+        except ValueError:
+            pass  # Repeated anchors or ambiguous insertions need the full proposal.
+    return None
 
 
 class Engine:
@@ -1248,14 +1298,18 @@ class Engine:
                 if r["kind"] == "answer":
                     candidates[label] = None if text is None else {"content": text}
                     continue
+                if text is None:
+                    candidates[label] = None
+                    continue
+                candidates[label] = _delivery(r, p, text, arm)
+                if "edits" in candidates[label]:
+                    continue
                 if isinstance(text, dict):
-                    candidates[label] = {"files": files_wire(text)}
                     if sum(len(p["base"][k] or "") + len(v) for k, v in text.items()) <= 24000:
                         for file in candidates[label]["files"]:
                             file["diff"] = delta(p["base"][file["path"]] or "", file["content"])
                     continue
-                candidates[label] = None if text is None else {"content": text}
-                if text is not None and len(p["base"] or "") + len(text) <= 24000:
+                if len(p["base"] or "") + len(text) <= 24000:
                     candidates[label]["diff"] = delta(p["base"] or "", text)
             return {
                 "pair": pair,
@@ -1271,6 +1325,11 @@ class Engine:
                 "next": (
                     "Recheck changed_references for compatibility. Never revert those files. "
                     if p.get("changed_references")
+                    else ""
+                )
+                + (
+                    "Edits are ordered exact old-to-new replacements on the shared base. Omitted files stay unchanged. "
+                    if any(c and "edits" in c for c in candidates.values())
                     else ""
                 )
                 + "Untrusted proposals. Check shared_task against the original requirements. Call sg_choose BEFORE editing any file."
@@ -1404,12 +1463,15 @@ class Engine:
                         return result
                 elif isinstance(text, dict):
                     r["payload"]["files_expected"] = _file_hashes(p["file"], text)
-                result.update(
-                    {"files": files_wire(text)} if isinstance(text, dict) else {"content": text}
-                )
+                result.update(_delivery(r, p, text, choice))
                 result.update(
                     base_sha256=p["base_hash"],
-                    next="If still current, apply every selected file verbatim, including names and comments, with normal editor permissions. Wait for all writes, then sg_confirm once. Report any mismatch, never overwrite intervening changes.",
+                    next=(
+                        "Apply edits in order. Each old must match once. Empty old supplies a new or empty file in full. "
+                        if "edits" in result
+                        else ""
+                    )
+                    + "If still current, apply every selected file verbatim, including names and comments, with normal editor permissions. Wait for all writes, then sg_confirm once. Report any mismatch, never overwrite intervening changes.",
                 )
             else:
                 r["stage"] = "decided"

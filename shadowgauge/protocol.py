@@ -6,7 +6,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from .core import ALL_KINDS, KINDS
+from .core import ALL_KINDS, KINDS, PAGE_BYTES
 
 TOOLS = {
     "prepare": (
@@ -258,18 +258,13 @@ def schema(name, all_tasks=False, paired=False, artifact_only=False, *, exact=Fa
     }
 
 
-# Codex can shorten a single MCP result at about 12 kB before model inference.
-# Leave room for the host envelope. This is a transport size, never a task limit.
-PAGE_BYTES = 9000
-
-
 def _codex_text(store, key, body, part):
     raw = json.dumps(body, ensure_ascii=False).encode()
     if len(raw) <= PAGE_BYTES and part is None:
         return raw.decode()
     if key == "choose":
-        # The full text was already supplied by sg_review. Avoid a second large copy.
-        for field in ("files", "content", "answer"):
+        # The full proposal was already supplied by sg_review. Avoid a second large copy.
+        for field in ("files", "content", "answer", "edits"):
             body.pop(field, None)
         return json.dumps(
             dict(body, next="Use the selected label from sg_review. " + body.get("next", "")),

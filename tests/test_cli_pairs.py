@@ -168,7 +168,57 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(self._row(rid)["stage"], "running")
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
 
+    def test_compact_review_and_choice_replay_the_exact_proposal(self):
+        from shadowgauge.provider import edited_files
+
+        ticket = self._paged_setup()
+        rid, _, _ = self._collect(
+            self._text(self._tool("sg_worker", ref=ticket)), "sg_worker", "ref"
+        )
+        cli_pairs.run(self.folder, rid)
+        self._submit_long(rid)
+        doc = json.loads(self._text(self._tool("sg_review", pair=rid)))
+        self.assertEqual(
+            {edited_files(self.LONG, c["edits"], "app.py") for c in doc["candidates"].values()},
+            {self.LONG.replace("return 1", "return 3"), self.long_b},
+        )
+        choice = self._label(rid, "b")
+        result = json.loads(
+            self._text(
+                self._tool(
+                    "sg_choose", pair=rid, decision=choice, reason="candidate", alignment="matched"
+                )
+            )
+        )
+        self.assertEqual(result["edits"], doc["candidates"][choice]["edits"])
+        self.assertNotIn("compact", self._row(rid)["payload"])
+        self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), self.LONG)
+        (self.root / "app.py").write_text(
+            edited_files(self.LONG, result["edits"], "app.py"), encoding="utf-8"
+        )
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+
+    def _submit_long(self, rid):
+        edit = {"path": "app.py", "old": "return 1", "new": "return 3"}
+        self._text(self._tool("sg_worker", ref=rid, context="shared_only", edits=[edit]))
+
+    def test_compact_multi_file_delivery_round_trips_or_falls_back(self):
+        from shadowgauge.core import _delivery
+        from shadowgauge.provider import edited_files
+
+        run = {"cli_pair": True}
+        base = {"x": self.LONG, "y": None, "ref": "unchanged"}
+        changed = dict(base, x=self.LONG.replace("return 1", "return 3").rstrip(), y="new")
+        doc = _delivery(run, {"base": base}, changed, "a")
+        self.assertEqual(edited_files(base, doc["edits"]), changed)
+        self.assertNotIn("ref", {e["path"] for e in doc["edits"]})
+        repeated = ("same\n" * 9 + "block\n") * 400
+        target = repeated.replace("block", "changed", 1)
+        data = _delivery(run, {"base": repeated, "file": "x"}, target, "a")
+        self.assertEqual(data, {"content": target})
+
     def test_codex_review_pages_reconstruct_both_long_proposals(self):
+        self.LONG = self.LONG.replace("\n", " ")
         ticket = self._paged_setup()
         rid, _, _ = self._collect(
             self._text(self._tool("sg_worker", ref=ticket)), "sg_worker", "ref"
@@ -218,6 +268,7 @@ class CliPairsTest(unittest.TestCase):
         self.assertTrue(self._tool("sg_review", pair=rid, part="2")["isError"])
 
     def test_missing_pages_keep_adoption_separate_from_blind_scoring(self):
+        self.LONG = self.LONG.replace("\n", " ")
         for omitted in ("worker", "review", None):
             with self.subTest(omitted=omitted):
                 ticket = self._paged_setup()
@@ -772,6 +823,19 @@ class CliPairsTest(unittest.TestCase):
         )
         self.assertEqual(native["redispatches"], 1)
         self.assertGreaterEqual(native["resume_ms"], 0)
+
+    def test_resume_excludes_recovery_delay_from_worker_time_only(self):
+        ticket, rid = self._open("app.py")
+        self.worker.worker(self.engine.recover(ticket)["ticket"])
+        with self.engine.store.edit(rid) as row:
+            then = row["ts"]
+            row["resumed_ts"] = then + 7
+        with mock.patch("time.time", return_value=then + 10):
+            self._submit(rid)
+        row = self._row(rid)
+        self.assertEqual(row["a"]["ms"], 3000)
+        self.assertGreaterEqual(row["elapsed_ms"], 10000)
+        self.assertEqual(row["cutoff"], then + 10)
 
     def test_unclaimed_resume_is_not_a_second_worker(self):
         ticket, rid = self._open("app.py")

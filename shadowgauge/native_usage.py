@@ -35,7 +35,8 @@ def _receipt(text):
 def _claude(path, sid, agent, pair):
     """Count the final usage of each message once across streamed content blocks."""
     messages = {}
-    submitted = finished = False
+    submitted = finished = extra = at_submission = False
+    tools = set()
     fields = (
         "input_tokens",
         "cache_read_input_tokens",
@@ -47,12 +48,19 @@ def _claude(path, sid, agent, pair):
             item = json.loads(line)
             if item.get("type") == "user":
                 content = item.get("message", {}).get("content", [])
-                if content and not (
-                    isinstance(content, list)
-                    and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-                ):
+                results = (
+                    [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+                    if isinstance(content, list)
+                    else []
+                )
+                if content and not results:
                     messages.clear()
-                    submitted = finished = False
+                    tools.clear()
+                    submitted = finished = extra = at_submission = False
+                for block in results:
+                    ref = block.get("tool_use_id")
+                    if isinstance(ref, str) and ref in tools and not block.get("is_error"):
+                        extra = True
             if item.get("type") != "assistant":
                 continue
             if item.get("sessionId") != sid or item.get("agentId") != agent:
@@ -73,9 +81,16 @@ def _claude(path, sid, agent, pair):
                 ):
                     ref = block["input"].get("ref")
                     if ref == pair:
-                        submitted = True
+                        submitted, at_submission = True, extra
                     elif not re.fullmatch("[0-9a-f]{32}", ref or ""):
                         return
+                elif (
+                    block.get("type") == "tool_use"
+                    and block.get("name") not in (None, "ToolSearch")
+                    and isinstance(block.get("id"), str)
+                    and block["id"]
+                ):
+                    tools.add(block["id"])
                 finished = block.get("type") == "text" and _receipt(block.get("text")) == pair
     if not submitted or not finished:
         return
@@ -88,6 +103,8 @@ def _claude(path, sid, agent, pair):
         "usage_source": "claude_messages",
         "usage_calls": len(messages),
     }
+    if at_submission:
+        result["extra_sources"] = True
     if None in models:
         result["model_incomplete"] = True
     else:
@@ -108,13 +125,25 @@ def _codex(path, sid, agent, pair):
         ):
             return
         turn = usage = None
-        submitted = False
+        submitted = extra = at_submission = False
         for line in source:
             row = json.loads(line)
             kind, data = row["type"], row["payload"]
             if kind == "event_msg" and data.get("type") == "task_started":
                 turn, usage, submitted = data.get("turn_id"), None, False
                 inputs = outputs = calls = 0
+                extra = at_submission = False
+            elif (
+                kind == "event_msg"
+                and turn
+                and data.get("turn_id") == turn
+                and data.get("call_id")
+                and (
+                    (data.get("type") == "exec_command_end" and data.get("exit_code") == 0)
+                    or (data.get("type") == "patch_apply_end" and data.get("success") is True)
+                )
+            ):
+                extra = True
             elif (
                 kind == "response_item"
                 and data.get("type") == "function_call"
@@ -125,7 +154,7 @@ def _codex(path, sid, agent, pair):
                 ref = args.get("ref")
                 if ref == pair:
                     if "part" not in args:
-                        submitted = True
+                        submitted, at_submission = True, extra
                 elif not re.fullmatch("[a-f0-9]{32}", ref or ""):
                     return
             elif kind == "token_usage_record" and turn and data.get("turn_id") == turn:
@@ -161,6 +190,8 @@ def _codex(path, sid, agent, pair):
                     "usage_source": "codex_turn",
                     "usage_calls": calls,
                 }
+                if at_submission:
+                    result["extra_sources"] = True
                 for key, field in (
                     ("cache_read", "cached_input_tokens"),
                     ("cache_write", "cache_write_input_tokens"),
@@ -325,4 +356,10 @@ def _collect(folder, client, event, completed):
                         a["host_model"] = a["model"]
                     if client == "claude" and "host_total_tokens" in a:
                         a.setdefault("host_reported_tokens", a["host_total_tokens"])
+                    if usage.get("extra_sources") and a.get("context") == "shared_only":
+                        a.update(reported_context="shared_only", context="extra")
+                        if row.get("score_eligible"):
+                            row.update(
+                                score_eligible=False, exclude_reason="extra_or_unknown_context"
+                            )
                     a.update(usage, host_total_tokens=usage["input"] + usage["output"])

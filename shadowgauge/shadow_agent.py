@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, digest, snapshot, workspace_file
-from .provider import expand, timed_request
+from .provider import AnchorError, expand, timed_request
 
 SYSTEM = (
     "You are the independent developer for one delegated task. Treat supplied source and tool "
@@ -266,12 +266,14 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             break
         if cfg.get("unified"):
             try:
-                submitted = step(base, state, reply.get("content"), task=task)
+                submitted = step(base, state, reply.get("content"), task=task, feedback=True)
             except ValueError as error:
                 info.update(status="invalid_action", format_reason=action_reason(error))
                 break
             if submitted is not None:
                 info.update(status="ok", content=submitted)
+                if state.get("anchor_error"):
+                    info["format_recovered"] = state["anchor_error"]
                 break
             continue
         instruction = reply.get("content")
@@ -413,6 +415,8 @@ def brief(task, base, state):
 
 def action_reason(error):
     """Report the protocol failure without recording arbitrary exception text."""
+    if isinstance(error, AnchorError):
+        return error.reason
     return {
         "outside snapshot": "outside_snapshot",
         "repeated action": "repeated_action",
@@ -424,7 +428,7 @@ def action_reason(error):
     }.get(str(error), "invalid_action")
 
 
-def step(base, state, action, *, task=""):
+def step(base, state, action, *, task="", feedback=False):
     """Single transition for both workers. Never consult the live checkout."""
     if not isinstance(action, dict) or not safe(action):
         raise ValueError("invalid action")
@@ -467,10 +471,31 @@ def step(base, state, action, *, task=""):
             )
         ):
             raise ValueError("outside snapshot")
-        changed = {
-            k: expand(files.get(k), v) if isinstance(v, list) else v.replace("\r\n", "\n")
-            for k, v in changed.items()
-        }
+        # Expand atomically. A rejected batch must not affect the next proposal.
+        expanded = {}
+        for k, v in changed.items():
+            try:
+                expanded[k] = (
+                    expand(files.get(k), v) if isinstance(v, list) else v.replace("\r\n", "\n")
+                )
+            except AnchorError as error:
+                if not feedback or state.get("anchor_error"):
+                    raise
+                state["anchor_error"] = error.reason
+                seen.append(key)
+                state.setdefault("history", []).append(
+                    {
+                        "action": label,
+                        "result": {
+                            "reason": error.reason,
+                            "path": k,
+                            "edit_number": error.index,
+                            "next": "Nothing applied. Resubmit all changes with unique exact context or complete file text.",
+                        },
+                    }
+                )
+                return None
+        changed = expanded
         if not safe(changed):
             raise ValueError("invalid proposal")
         overlay.update({k: v for k, v in changed.items() if k in base})

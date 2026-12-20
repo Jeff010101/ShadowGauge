@@ -226,6 +226,8 @@ def worker_comparison(paired):
         "missing_tokens": len(rows) - sum(group["pairs"] for group in usage.values()),
         "timed": len(leads),
         "api_first": sum(ms > 0 for ms in leads),
+        "native_first": sum(ms < 0 for ms in leads),
+        "tied": sum(ms == 0 for ms in leads),
         "lead_ms_median": _median(leads),
     }
 

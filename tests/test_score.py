@@ -243,6 +243,23 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(h["adopted"], {"a": 0, "b": 1})
         self.assertEqual(h["unattributed"], 1)
 
+    def test_completion_timing_agrees_in_html_and_csv(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = [pair(i, lead_ms=ms) for i, ms in enumerate((9, 5, 7, -10, 0, None))]
+        summary = shadow_review.summary(rows)
+        page = shadow_section(summary, rows, root)
+        workers = summary["worker_comparison"]
+        self.assertEqual(
+            (workers["timed"], workers["api_first"], workers["native_first"], workers["tied"]),
+            (5, 3, 1, 1),
+        )
+        self.assertEqual(workers["lead_ms_median"], 5)
+        self.assertIn(
+            "Of 5 timed tasks, the API finished first on 3, native finished first on 1", page
+        )
+        self.assertIn("tied at millisecond resolution on 1", page)
+        self.assertEqual(score_export(root / "shadow.csv")["workers"], workers)
+
     def test_acceptance_counts_both_and_excludes_unknown_regardless_of_choice(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         rows = [

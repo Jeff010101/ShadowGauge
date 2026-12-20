@@ -54,6 +54,24 @@ class Claude(UsageCase):
         )
         self.assertEqual((r["usage_calls"], r["input"], r["output"]), (1, 6, 5))
 
+    def test_only_successful_extra_tools_before_submission_count(self):
+        def read(name, ref, error=False):
+            call = msg("call", [{"type": "tool_use", "name": name, "id": "read"}])
+            reply = {"type": "tool_result", "tool_use_id": ref, "is_error": error}
+            return call, {"type": "user", "message": {"content": [reply]}}
+
+        submit = msg("submit", [TOOL])
+        done = msg("done", [DONE])
+        self.assertTrue(self.run_(*read("Read", "read"), submit, done)["extra_sources"])
+        for rows in (
+            (*read("Read", "read", True), submit, done),
+            (*read("ToolSearch", "read"), submit, done),
+            (*read("Read", "other"), submit, done),
+            (submit, *read("Read", "read"), done),
+            (*read("Read", "read"), {"type": "user", "message": {"content": "new"}}, submit, done),
+        ):
+            self.assertNotIn("extra_sources", self.run_(*rows))
+
     def test_mismatched_duplicate(self):
         self.assertIsNone(
             self.run_(msg("x", [TOOL]), msg("x", [DONE], usage={**U, "output_tokens": 3}))
@@ -161,6 +179,16 @@ class Codex(UsageCase):
         )
         self.assertIsNone(self.run_(START, page, tok(10, 5), END))
         self.assertEqual(self.run_(START, page, CALL, tok(10, 5), END)["input"], 10)
+
+    def test_successful_execution_before_submission_is_extra_context(self):
+        def shell(code):
+            return ev(
+                "event_msg", type="exec_command_end", turn_id="t1", call_id="shell", exit_code=code
+            )
+
+        self.assertTrue(self.run_(START, shell(0), CALL, tok(10, 5), END)["extra_sources"])
+        for rows in ((shell(1), CALL), (shell(0), START, CALL), (CALL, shell(0))):
+            self.assertNotIn("extra_sources", self.run_(START, *rows, tok(10, 5), END))
 
     def test_new_turn_resets(self):
         self.assertIsNone(self.run_(START, CALL, tok(10, 5), START, END))

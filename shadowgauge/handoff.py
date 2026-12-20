@@ -365,7 +365,7 @@ def deliver(folder, cfg, event):
     format_reason = None
     try:
         action, format_reason = decode_action(event.get("response"), unit["task"])
-        native = step(base, state, action, task=unit["task"])
+        native = step(base, state, action, task=unit["task"], feedback=True)
         if not native:
             put(store, rid, state=state)
             return {
@@ -381,8 +381,8 @@ def deliver(folder, cfg, event):
     ts = event.get("timestamp")
     cutoff = min(started, ts / 1000) if isinstance(ts, (float, int)) and ts > 1e12 else started
     result = offer(unit, native, cutoff)
-    if format_reason:
-        result["native_format"] = format_reason
+    if format_reason or state.get("anchor_error"):
+        result["native_format"] = format_reason or state["anchor_error"]
     order = result["order"]
     if not order:
         put(store, rid, **result)

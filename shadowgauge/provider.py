@@ -236,11 +236,20 @@ def proposed_files(files, base):
     return {path: result[path] for path in base}
 
 
+class AnchorError(ValueError):
+    """Identify an unusable replacement without retaining the source text."""
+
+    def __init__(self, index, missing):
+        super().__init__("nonunique replacement")
+        self.index = index
+        self.reason = "missing_anchor" if missing else "ambiguous_anchor"
+
+
 def expand(text, edits):
     """Expand exact replacements in memory before either proposal reaches the reviewer."""
     if not isinstance(text, str) or not edits:
         raise ValueError("invalid proposal")
-    for edit in edits:
+    for index, edit in enumerate(edits, 1):
         if not isinstance(edit, dict) or edit.keys() != {"old", "new"}:
             raise ValueError("invalid proposal")
         old, new = edit["old"], edit["new"]
@@ -249,7 +258,7 @@ def expand(text, edits):
         old = old.replace("\r\n", "\n")
         pos = text.find(old)
         if pos < 0 or pos != text.rfind(old):
-            raise ValueError("nonunique replacement")
+            raise AnchorError(index, pos < 0)
         text = text.replace(old, new.replace("\r\n", "\n"), 1)
     return text
 
