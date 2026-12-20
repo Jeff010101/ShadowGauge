@@ -259,6 +259,33 @@ def check_summary(rows):
     return out
 
 
+def _launch_reason(row):
+    return row.get("reason") or row.get("stage") or "unknown"
+
+
+def _launches(rows, dispatches):
+    """Partition observed delegations once, including siblings of successful launches."""
+    tracked = Counter(r.get("opportunity") for r in rows)
+    observed = tracked | Counter(dispatches or {})
+    started = Counter(r.get("opportunity") for r in rows if r.get("started"))
+    missing = observed - started
+    partial = [t for t in missing if t is not None and t in started]
+    reasons = Counter(_launch_reason(r) for r in rows if not r.get("started"))
+    unmatched = (observed - tracked).total()
+    if unmatched:
+        reasons["untracked_dispatch"] += unmatched
+    return {
+        "observed": observed.total(),
+        "started": started.total(),
+        "unmatched": unmatched,
+        "launch_gaps": {
+            "partial_requests": len(partial),
+            "missed_in_partial_requests": sum(missing[t] for t in partial),
+            "reasons": dict(reasons),
+        },
+    }
+
+
 def funnel(rows, dispatches, nudges, activity=None):
     """One opportunity per screened request, even with parallel work and retries."""
     activity = activity or {}
@@ -270,8 +297,8 @@ def funnel(rows, dispatches, nudges, activity=None):
             continue
         if r.get("started"):
             (direct if r.get("source") == "parent" else started).add(turn)
-        elif r.get("reason"):
-            skipped.setdefault(turn, r["reason"])
+        elif r.get("source") != "parent" or r.get("reason"):
+            skipped.setdefault(turn, _launch_reason(r))
         if r.get("handoff") == "review":
             live.add(turn)
     missing = eligible - started - direct
@@ -393,6 +420,41 @@ def review_outcomes(reviews):
     return result
 
 
+def verified_by_delivery(rows):
+    """Count unique whole-edit matches, including deliveries without a free choice."""
+    allowed = {"review": ("a", "b"), "native": ("a",), "recover": ("b",), "pre_applied": ("a", "b")}
+    out = {mode: {"a": 0, "b": 0} for mode in allowed}
+    for row in rows:
+        if (
+            row.get("source") != "delegate"
+            or row.get("verified") is not True
+            or row.get("read_only")
+            or row.get("identical")
+        ):
+            continue
+        mode, arm = row.get("handoff"), row.get("selected")
+        if mode == "review" and row.get("applied_before_choice"):
+            mode = "pre_applied"
+        if arm in allowed.get(mode, ()):
+            out[mode][arm] += 1
+    return out
+
+
+def late_group(row):
+    if row.get("handoff") == "native" and row.get("verdict") in VERDICTS:
+        return row["late_group"] if "late_group" in row else _overlap(row)
+
+
+def late_distinct(rows):
+    return dict(
+        Counter(
+            r["verdict"]
+            for r in rows
+            if r.get("parity") and r.get("comparable") and late_group(r) == "different"
+        )
+    )
+
+
 def handoffs(rows):
     """A handoff is an opportunity to choose. Readback is the only evidence of adoption."""
     from .followup import outcomes
@@ -411,7 +473,11 @@ def handoffs(rows):
     edits = [r for r in reviews if not r.get("read_only")]
     matched = [r for r in edits if r.get("verified") and r.get("parity")]
     votes_by_parent = Counter(map(_choice, answers))
-    late = [r for r in live if r.get("handoff") == "native" and r.get("verdict") in VERDICTS]
+    late = [
+        r
+        for r in live
+        if late_group(r) and all((r.get(k) or {}).get("status") == "ok" for k in "ab")
+    ]
     primary = [r for r in matched if parent_overlap(r) == "different"]
     files = [
         counts
@@ -453,6 +519,7 @@ def handoffs(rows):
         "reviews": len(offered),
         "applied_before_choice": sum(bool(r.get("applied_before_choice")) for r in offered),
         "adopted": votes(matched),
+        "verified_by_delivery": verified_by_delivery(live),
         "file_matches": {k: sum(item[k] for item in files) for k in FILE_MATCH_KEYS}
         if files
         else None,
@@ -484,10 +551,8 @@ def handoffs(rows):
             for r in live
         ),
         "late_judged": len(late),
-        "late_model_overlap": dict(Counter(_overlap(r) for r in late)),
-        "late_distinct": dict(
-            Counter(r["verdict"] for r in late if r.get("parity") and _overlap(r) == "different")
-        ),
+        "late_model_overlap": dict(Counter(late_group(r) for r in late)),
+        "late_distinct": late_distinct(late),
         "late_b_preferred": sum(r["verdict"] == "b" for r in late),
         "delivery_ms_median": _median(
             [r["delivery_ms"] for r in live if _count(r.get("delivery_ms")) is not None]
@@ -529,22 +594,19 @@ def summary(rows, dispatches=None):
     verdicts = Counter(r["verdict"] for r in judged)
     overlap = Counter(_overlap(r) for r in judged)
     n = len(judged)
-    observed = sum(
-        (Counter(r.get("opportunity") for r in rows) | Counter(dispatches or {})).values()
-    )
+    launches = _launches(rows, dispatches)
+    observed = launches["observed"]
     primary = [r for r in judged if _overlap(r) == "different" and r.get("comparable") is True]
     usage = review_usage(rows)
     return {
-        "observed": observed,
+        **launches,
         **offline,
         "handoff": handoffs(rows),
         "passive": _offline([r for r in rows if r.get("source") == "passive"]),
         "cross_tests": check_summary(r for r in paired if r.get("tests")),
-        "unmatched": observed - len(rows),
         "primary_verdicts": dict(Counter(r["verdict"] for r in primary)),
         "judge_usage": usage,
         "judge_tokens": usage["tokens"],
-        "started": sum(bool(r.get("started")) for r in rows),
         "completed": len(paired),
         "live_decisions": len(live),
         "reviewed": reviewed,
@@ -554,7 +616,7 @@ def summary(rows, dispatches=None):
         "primary": len(primary),
         "assessed": n / observed if observed else None,
         "judged": n,
-        "coverage": sum(bool(r.get("started")) for r in rows) / observed if observed else None,
+        "coverage": launches["started"] / observed if observed else None,
         "judged_of_paired": n / len(paired) if paired else None,
         "verdicts": {k: verdicts[k] for k in VERDICTS},
         "rates": {k: verdicts[k] / n if n else None for k in VERDICTS},

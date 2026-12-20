@@ -117,6 +117,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `key_available` | This CLI process can read a credential. Endpoint access still needs a real request. |
 | `hook_seen` | The client has started a session with this installation. It can be false before the first request. |
 | `shadow.observed` and `shadow.started` | The monitor saw delegations and started comparisons. |
+| `shadow.launch_gaps` | Delegations without a comparison so far, including missed siblings in partially covered requests. An untracked dispatch has no known cause. |
 | `shadow.requests` | Unique eligible requests with a delegation comparison, only a direct comparison, or no launch observed. |
 | `shadow.hook_skips` | Skipped edits or delegations by reason. Repeated edits are separate events. |
 | `last_request.active_named_sg_workers` | Active native workers named `sg-developer` or `shadowgauge`. |
@@ -131,7 +132,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 
 The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Failed direct calls can include a provider request ID and send time for private troubleshooting. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
 
-To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates delivery, parent choices and verified edits. Use status on the original installation for dispatch coverage.
+To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 
 Start with **Delegation coverage** to see how often a review actually happened. **Matched worker comparisons** shows tokens and timing on comparable tasks. During parallel Copilot work, ShadowGauge checks all inputs before delivery. After delivery it verifies the full set of proposed changes, so an edit to shared reference material alone cannot invalidate another task's adoption.
 

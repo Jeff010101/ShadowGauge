@@ -499,6 +499,21 @@ def _evidence(h):
             f"{files['unchanged']} unchanged, {files['other']} other edits. "
             "Partial matches never count as an adopted task.</p>"
         )
+    matches = [
+        [label, counts["a"], counts["b"]]
+        for mode, label in (
+            ("review", "Live review"),
+            ("native", "Native only"),
+            ("recover", "API only"),
+            ("pre_applied", "Applied before choice"),
+        )
+        if (counts := h.get("verified_by_delivery", {}).get(mode)) and any(counts.values())
+    ]
+    if matches:
+        body += "<h3>Verified edits by delivery</h3>" + table(
+            ["Delivery", "Native", "API"], matches
+        )
+        body += "<p>Each match covers a whole edit. Single deliveries give no evidence of preference.</p>"
     if conflicts := h.get("test_conflicts"):
         body += (
             f"<p>Rated acceptable despite a failed check: Native {conflicts.get('a', 0)}, "
@@ -562,6 +577,7 @@ def shadow_section(summary, rows, folder):
     from .shadow_review import (
         FILE_MATCH_KEYS,
         audit_group,
+        late_group,
         parent_group,
         parent_overlap,
         review_usage,
@@ -722,7 +738,7 @@ def shadow_section(summary, rows, folder):
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
     extra.extend(WORKER_COLUMNS)
     extra.extend(["Native turns", "Native turns without visible output", "Last native turn end"])
-    extra.extend(["B calls with usage", "B request ms", "Read only"])
+    extra.extend(["B calls with usage", "B request ms", "Read only", "Late judge group"])
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -783,6 +799,7 @@ def shadow_section(summary, rows, folder):
                 v(candidate.get("usage_calls")),
                 v(candidate.get("request_ms")),
                 v(row.get("read_only")),
+                v(late_group(row)),
             ]
         )
     _csv(folder / "shadow.csv", head + extra, exported)
@@ -811,6 +828,17 @@ def shadow_section(summary, rows, folder):
         ],
         stats,
     )
+    gaps = summary["launch_gaps"]
+    if gaps["reasons"]:
+        top += table(
+            ["Delegations without a recorded launch", "Count"],
+            [[k.replace("_", " "), v] for k, v in sorted(gaps["reasons"].items())],
+        )
+        top += (
+            f"<p>{gaps['missed_in_partial_requests']} of these occurred in "
+            f"{gaps['partial_requests']} requests where another comparison started. "
+            "An untracked dispatch has no matching observer record. Its cause is unknown.</p>"
+        )
     if skips := summary.get("hook_skips"):
         top += table(
             ["Skipped hook event", "Count"],

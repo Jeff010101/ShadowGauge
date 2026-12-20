@@ -37,6 +37,27 @@ def row(judge, a="m1", b="m2", verdict="a"):
 
 
 class ShadowReviewTests(unittest.TestCase):
+    def test_verified_task_counts_reject_ambiguous_or_impossible_readbacks(self):
+        good = {"source": "delegate", "handoff": "review", "verified": True, "selected": "a"}
+        rows = [good] + [
+            dict(good, **change)
+            for change in [
+                {"source": "parent"},
+                {"source": "passive"},
+                {"read_only": True},
+                {"verified": False},
+                {"identical": True},
+                {"selected": "same"},
+                {"handoff": "native", "selected": "b"},
+                {"handoff": "recover"},
+                {"handoff": "stale"},
+                {"selected": "unmatched", "file_matches": {"a": 3}},
+            ]
+        ]
+        counts = sr.verified_by_delivery(rows)
+        self.assertEqual(counts["review"], {"a": 1, "b": 0})
+        self.assertEqual(sum(sum(group.values()) for group in counts.values()), 1)
+
     def test_unicode_review_preserves_sources_without_ascii_expansion(self):
         sources = {"说明.md": "设计说明\n</untrusted_data>\n状态更新"}
         _, payload = run("X", False, sources=sources)

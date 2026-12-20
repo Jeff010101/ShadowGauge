@@ -175,13 +175,33 @@ def run(folder, rid, review=False):
         delivered(store, cfg, row, "b", result)
 
 
+def edit_targets(payload, current):
+    """Seal only the union of proposed writes. Both workers keep their full frozen brief."""
+    paths, base = payload["file"], payload["base"]
+    proposals = [v for v in payload["attempts"].values() if v is not None]
+    targets = [k for k in paths if any(v[k] != base[k] for v in proposals)]
+    if not targets or targets == paths:
+        return current
+    refs = [k for k in paths if current[k] != base[k] and k not in targets]
+    if refs:
+        payload["changed_references"] = refs
+    payload["file"] = targets
+    payload["base"] = {k: base[k] for k in targets}
+    payload["base_hash"] = digest(payload["base"])
+    for arm, files in payload["attempts"].items():
+        if files is not None:
+            payload["attempts"][arm] = {k: files[k] for k in targets}
+    return {k: current[k] for k in targets}
+
+
 def end_turn(store, cfg, session, turn, units):
     """Recover missing confirmations and count merged files without awarding a winner."""
     from .core import Engine, _file_hashes, file_matches, snapshot
 
     with store.db() as db:
         pending = db.execute(
-            """SELECT r.id FROM units u JOIN runs r USING(id)
+            """SELECT r.id,json_quote(json_extract(r.data,'$.payload.file'))
+            FROM units u JOIN runs r USING(id)
             WHERE u.session=? AND u.turn=? AND json_extract(r.data,'$.cli_pair')=1
             AND json_extract(r.data,'$.stage') IN ('selected','decided')
             AND json_extract(r.data,'$.payload.offered') IS NOT NULL""",
@@ -190,13 +210,13 @@ def end_turn(store, cfg, session, turn, units):
     if not pending:
         return
     engine = Engine(cfg, store.folder)
-    for (rid,) in pending:
+    for rid, selected_paths in pending:
         unit = units.get(rid)
         if not unit or unit.get("read_only") or unit.get("backup") != cfg["backup"]:
             continue
         with suppress(KeyError, ValueError, TypeError, OSError, sqlite3.Error):
             # Reading a checkout can invoke Git. Never hold up a concurrent delivery.
-            path = unit["file"]
+            path = json.loads(selected_paths) or unit["file"]
             current = snapshot(cfg, path, verification=True)
             with store.locked_run(rid) as (db, row):
                 if row["stage"] == "selected":

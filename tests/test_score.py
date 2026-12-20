@@ -66,6 +66,51 @@ class ScoreTest(unittest.TestCase):
             out["distinct_reviewer"], dict(h["ratings"]["different"], adopted=h["primary_adopted"])
         )
 
+    def test_late_judge_is_independent_of_parent_and_missing_on_older_exports(self):
+        def late(i, **kw):
+            return pair(i, handoff="native", verdict="b", **kw)
+
+        path, summary = self.export(
+            [
+                late(1, judge_model="distinct", parent_model="private-native"),
+                late(2, judge_model="private-native"),
+                late(3, judge_model="private-candidate"),
+                late(4, judge_model="distinct", comparable=False),
+                late(5, judge_model="distinct", parity=False),
+                late(6),
+                pair(7, judge_model="distinct", verdict="a"),
+            ]
+        )
+        scored = score_export(path)
+        self.assertEqual(scored["late_distinct"], {"b": 1})
+        self.assertEqual(scored["late_distinct"], summary["handoff"]["late_distinct"])
+        self.assertEqual(scored["late_verdicts"], {"b": 6})
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        pos = rows[0].index("Late judge group")
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(r[:pos] + r[pos + 1 :] for r in rows)
+        old = score_export(path)
+        self.assertEqual(old["late_distinct"], {})
+        self.assertEqual(old["late_verdicts"], scored["late_verdicts"])
+
+    def test_single_deliveries_are_preserved_outside_preferences(self):
+        failed = {"status": "failed"}
+        path, summary = self.export(
+            [
+                pair(1, handoff="native", b=failed, selected="a", verified=True),
+                pair(2, handoff="recover", a=failed, selected="b", verified=True),
+                pair(3, applied_before_choice=True, selected="b", verified=True),
+            ]
+        )
+        out = score_export(path)
+        counts = out["verified_by_delivery"]
+        self.assertEqual(counts, summary["handoff"]["verified_by_delivery"])
+        self.assertEqual(counts["native"]["a"], 1)
+        self.assertEqual(counts["recover"]["b"], 1)
+        self.assertEqual(counts["pre_applied"]["b"], 1)
+        self.assertEqual(out["live"]["adopted"], {"a": 0, "b": 0})
+
     def test_parent_choice_is_separate_from_adoption(self):
         path, original = self.export(
             [

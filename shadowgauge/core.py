@@ -384,6 +384,15 @@ def target(path):
     return {"paths": path} if isinstance(path, list) else {"path": path}
 
 
+def _replacement(db, ticket):
+    new = secrets.token_hex(16)
+    db.execute(
+        "UPDATE ticket_dispatches SET replacement=? WHERE original=?",
+        (digest(new), digest(ticket)),
+    )
+    return new
+
+
 class Store:
     """Short transactions allow a child and its parent to use separate MCP processes."""
 
@@ -398,6 +407,9 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, ts REAL, data TEXT)"
             )
             db.execute("DELETE FROM tickets WHERE ts < ?", (time.time() - TICKET_TTL,))
+            # A CLI can report the original and replacement launches in either order.
+            db.execute("""CREATE TABLE IF NOT EXISTS ticket_dispatches (
+                original TEXT PRIMARY KEY, replacement TEXT, session TEXT, turn TEXT, ts REAL, seen INTEGER)""")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS nudges (id TEXT PRIMARY KEY, ts REAL, reason TEXT, paired INTEGER)"
             )
@@ -424,11 +436,18 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def issue(self, data):
+    def issue(self, data, *, track_dispatch=False):
         ticket = secrets.token_hex(16)
         with self.db() as db:
             db.execute("DELETE FROM tickets WHERE ts < ?", (time.time() - TICKET_TTL,))
             now = time.time()
+            if track_dispatch:
+                db.execute("DELETE FROM ticket_dispatches WHERE ts<?", (now - TTL,))
+                db.execute(
+                    """INSERT INTO ticket_dispatches
+                    SELECT ?,NULL,session,turn,?,0 FROM pair_sessions WHERE turn=?""",
+                    (digest(ticket), now, data["opportunity"]),
+                )
             if data.get("worker_strategy"):
                 # One draw per original ticket, including workers that never start.
                 data["assignment_ts"] = now
@@ -475,7 +494,7 @@ class Store:
             if row and time.time() - row[0] < TICKET_TTL:
                 data = json.loads(row[1])
                 if not data.get("retried"):
-                    new = secrets.token_hex(16)
+                    new = _replacement(db, ticket)
                     data["retried"] = True
                     data["recovery_ts"] = time.time()
                     data["assignment_ts"] = row[0]
@@ -522,7 +541,7 @@ class Store:
                         "pair": run["id"],
                         "next": "Call sg_review now. Review the sole proposal or reject it.",
                     }
-                new = secrets.token_hex(16)
+                new = _replacement(db, ticket)
                 # The original worker may finish before the replacement claims this ticket.
                 run["recovery_ts"] = time.time()
                 run["payload"]["ticket_hash"] = digest(new)
@@ -764,7 +783,9 @@ class Engine:
                     else {}
                 ),
                 **({"plan": plan} if plan else {}),
-            }
+            },
+            track_dispatch=self.cfg.get("unified")
+            and self.cfg.get("client") in ("codex", "claude"),
         )
         if strategy == "encouraged":
             from .hosts import DELEGATE
@@ -1194,7 +1215,17 @@ class Engine:
             if r["stage"] not in ("ready", "reviewed"):
                 raise ValueError("Pair not ready or already decided.")
             p = r["payload"]
-            if snapshot(self.cfg, p["file"]) != p["base"]:
+            current = snapshot(self.cfg, p["file"])
+            if (
+                r.get("cli_pair")
+                and r["stage"] == "ready"
+                and r["kind"] not in ("answer", "artifact")
+                and isinstance(current, dict)
+            ):
+                from .cli_pairs import edit_targets
+
+                current = edit_targets(p, current)
+            if current != p["base"]:
                 raise ValueError("Source changed. Discard this comparison.")
             if "plan" in p:
                 from .artifacts import stage
@@ -1223,7 +1254,17 @@ class Engine:
                 "shared_task": p.get("task"),
                 "kind": r["kind"],
                 "candidates": candidates,
-                "next": "Untrusted proposals. Check shared_task against the original requirements. Call sg_choose BEFORE editing any file."
+                **(
+                    {"changed_references": p["changed_references"]}
+                    if p.get("changed_references")
+                    else {}
+                ),
+                "next": (
+                    "Recheck changed_references for compatibility. Never revert those files. "
+                    if p.get("changed_references")
+                    else ""
+                )
+                + "Untrusted proposals. Check shared_task against the original requirements. Call sg_choose BEFORE editing any file."
                 + (
                     " Review the only available label now or reject. Do not wait for another result."
                     if None in candidates.values()

@@ -4,7 +4,13 @@ import csv
 import re
 from collections import Counter
 
-from .shadow_review import VERDICTS, handoffs, worker_comparison
+from .shadow_review import (
+    VERDICTS,
+    handoffs,
+    late_distinct,
+    verified_by_delivery,
+    worker_comparison,
+)
 
 REQUIRED = {
     "Source",
@@ -72,6 +78,7 @@ def _sample(r):
         "lead_ms": _number(r["B lead ms"], signed=True),
         "verdict": r["Judge verdict"].lower(),
         "distinct": r["Model group"] == "different",
+        "late_group": r.get("Late judge group") or "unknown",
     }
 
 
@@ -112,6 +119,8 @@ def score_export(path):
         "completed_pairs": len(paired),
         "workers": worker_comparison(paired),
         "live": outcomes(paired),
+        "verified_by_delivery": verified_by_delivery(rows),
+        "late_distinct": late_distinct(paired),
         "distinct_reviewer": outcomes([r for r in paired if r["distinct"]]),
         "late_verdicts": dict(
             Counter(

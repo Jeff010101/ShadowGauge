@@ -69,7 +69,7 @@ def install_hooks(files, old, client, base, folder, *, unified=False):
             elif name == "PostToolUse":
                 tools = "Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose)"
                 if unified:
-                    tools += "|Agent|spawn_agent|wait_agent|multi_agent_v1wait_agent"
+                    tools += "|Agent|spawn_agent|multi_agent_v1spawn_agent|wait_agent|multi_agent_v1wait_agent"
                 entry["matcher"] = "^(" + tools + ")$"
         if type(hooks.setdefault(name, [])) is not list:
             raise ValueError(f"Expected a list for {name} in {path}.")
@@ -172,6 +172,17 @@ def _evidence(folder, cfg, event, sid, nested):
         db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), pair))
 
 
+def _dispatch_ticket(args):
+    if not isinstance(args, dict):
+        return None
+    prompt = args.get("prompt") or args.get("message")
+    if isinstance(prompt, str):
+        tickets = re.findall(r"\bTicket ([0-9a-f]{32})\.", prompt)
+        if len(tickets) == 1:
+            return tickets[0]
+    return None
+
+
 def _agent_usage(folder, session, event):
     """Keep the host's reported counter separate from verified worker totals."""
     from .core import Store, digest
@@ -179,9 +190,9 @@ def _agent_usage(folder, session, event):
     args, reply = event.get("tool_input"), event.get("tool_response")
     if not isinstance(args, dict) or not isinstance(reply, dict):
         return
-    tickets = re.findall(r"\bTicket ([0-9a-f]{32})\.", str(args.get("prompt", "")))
+    ticket = _dispatch_ticket(args)
     parts = reply.get("content")
-    if len(tickets) != 1 or not isinstance(parts, list) or len(parts) != 1:
+    if not ticket or not isinstance(parts, list) or len(parts) != 1:
         return
     if not isinstance(parts[0], dict) or parts[0].get("type") != "text":
         return
@@ -198,7 +209,7 @@ def _agent_usage(folder, session, event):
                AND json_extract(data,'$.payload.ticket_hash')=?
                AND json_extract(data,'$.opportunity') IN
                    (SELECT turn FROM pair_sessions WHERE session=?)""",
-            (tokens, pair, digest(tickets[0]), session),
+            (tokens, pair, digest(ticket), session),
         )
 
 
@@ -339,8 +350,10 @@ def host_event(folder, cfg, event, followup, tool):
             return {}
         if name in ("Bash", "Write", "Edit", "MultiEdit", "apply_patch"):
             cli_event(folder, cfg, session, event, _edit_event(event))
-        if name == DELEGATE[cfg["client"]]:
-            dispatched(folder, session)
+        if name == DELEGATE[cfg["client"]] or (
+            cfg["client"] == "codex" and name == "multi_agent_v1spawn_agent"
+        ):
+            dispatched(folder, session, _dispatch_ticket(event.get("tool_input")))
             if name == "Agent":
                 _agent_usage(folder, session, event)
             return {}

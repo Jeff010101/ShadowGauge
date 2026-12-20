@@ -60,7 +60,7 @@ Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对
 
 安装后开启新会话，在 status 中查看 `latest` 和 `last_request`。
 
-报告中的 **Delegation coverage** 分别显示配对启动率、主模型决策数和后台评审数。同一项任务只计入评审覆盖率一次。**Matched worker comparisons** 对比同一批可比任务的用量和时间。两路都有完整用量的任务才计入 token 汇总，不能据此推断整个开发会话节省了多少。Copilot 并行任务交付前会核对全部输入，交付后只核对两份方案实际涉及的全部改动，其他任务修改共享参考文件不会让已采纳的结果失去记录。
+报告中的 **Delegation coverage** 分别显示配对启动率、主模型决策数和后台评审数。同一项任务只计入评审覆盖率一次。`shadow.launch_gaps` 会列出暂未启动对照的委派，也能看到同轮并行任务中有几项漏测。`untracked_dispatch` 表示没有对应记录，原因未知。CLI 能关联到原任务的重试只算一次委派，重试次数另计。**Matched worker comparisons** 对比同一批可比任务的用量和时间。两路都有完整用量的任务才计入 token 汇总，不能据此推断整个开发会话节省了多少。Copilot 并行任务交付前会核对全部输入，交付后只核对两份方案实际涉及的全部改动，其他任务修改共享参考文件不会让已采纳的结果失去记录。
 
 ## 5. 隐私
 
@@ -85,7 +85,7 @@ python -I ShadowGauge.pyz report codex ../my-project --days 30
 
 打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。统一模式下，`shadow.csv` 里的 `Files` 列按文件统计哪些改动原样落盘。只匹配部分文件时，整项任务不计入已验证采纳。配对客户端另有 `pairs.csv`。
 
-运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 分开统计两路交付、主模型选择和已验证的落盘结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
+运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
 
 在 VS Code 统一模式下，若只更新托管的 Copilot 指令或代理说明，`--replace` 会保留进行中的评测和已保存的回放输入。更换服务、权限或钩子可能会中断评测，建议等当前任务结束再操作。
 

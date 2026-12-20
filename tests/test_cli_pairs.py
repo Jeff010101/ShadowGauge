@@ -646,6 +646,51 @@ class CliPairsTest(unittest.TestCase):
         ticket = self.engine.prepare(path, f"Change f in {path}.", "fix", self.handle)["ticket"]
         return ticket, self.worker.worker(ticket)["pair"]
 
+    def _launched(self, name, message):
+        field = "prompt" if name == "Agent" else "message"
+        event = {
+            "session_id": "sid-1",
+            "cwd": str(self.root),
+            "hook_event_name": "PostToolUse",
+            "tool_name": name,
+            "tool_input": {field: message},
+        }
+        hosts.host_event(self.folder, self.cfg, event, False, True)
+
+    def test_claude_replacement_and_sibling_are_two_delegations(self):
+        t = self.engine.prepare("app.py", "Return 2 from f.", "fix", self.handle)["ticket"]
+        self._launched("Agent", f"Ticket {t}.")
+        retry = self.engine.recover(t)["ticket"]
+        self._launched("Agent", f"Ticket {retry}.")
+        sibling = self.engine.prepare("app.py", "Add a test.", "test", self.handle)["ticket"]
+        self._launched("Agent", f"Ticket {sibling}.")
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 2})
+        self._launched("Agent", "An ordinary job.")
+        self._launched("Agent", f"Ticket {t}. Ticket {sibling}.")
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 4})
+
+    def test_codex_replacement_can_report_first_and_late_original_never_spills(self):
+        self.cfg["client"] = "codex"
+        t, _ = self._open("app.py")
+        retry = self.engine.recover(t)["ticket"]
+        self._launched("multi_agent_v1spawn_agent", f"Ticket {retry}.")
+        self._launched("spawn_agent", f"Ticket {t}.")
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 1})
+        late = self.engine.prepare("app.py", "Another job.", "fix", self.handle)["ticket"]
+        following = secrets.token_hex(8)
+        with self.engine.store.db() as db:
+            db.execute("UPDATE pair_sessions SET turn=?", (following,))
+        self._launched("spawn_agent", f"Ticket {t}.")
+        self._launched("spawn_agent", f"Ticket {late}.")
+        self._launched("spawn_agent", f"Ticket {secrets.token_hex(16)}.")
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 2, following: 1})
+
+    def test_ticket_on_a_pre_upgrade_ledger_still_counts(self):
+        with self.engine.store.db() as db:
+            db.execute("DROP TABLE ticket_dispatches")
+        self._launched("Agent", f"Ticket {secrets.token_hex(16)}.")
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 1})
+
     def _parallel(self):
         (self.root / "lib.py").write_text(BASE)
         self.outputs = {"app.py": CANDIDATE["content"], "lib.py": "def f():\n    return 5\n"}
@@ -753,6 +798,52 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(entry["redispatches"], 1)
         self.assertIsNone(entry["ms"])
         self.assertIsNone(entry["calls"])
+
+    def _shared_reference(self, *, b_edits_reference=False):
+        (self.root / "lib.py").write_text(BASE)
+        files = {"app.py": NATIVE, "lib.py": BASE}
+        cand = {"app.py": CANDIDATE["content"], "lib.py": NATIVE if b_edits_reference else BASE}
+        self.timed.side_effect = [dict(CANDIDATE, content=cand)]
+        t = self.engine.prepare(
+            paths=list(files), task="Use lib in app.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        rid = self.worker.worker(t)["pair"]
+        cli_pairs.run(self.folder, rid)
+        self.worker.worker(
+            rid, files=[{"path": k, "content": v} for k, v in files.items()], context="shared_only"
+        )
+        return rid
+
+    def test_shared_reference_drift_never_reverts_a_parallel_edit(self):
+        rid = self._shared_reference()
+        (self.root / "lib.py").write_text("parallel = 1")
+        review = self.engine.review(rid)
+        self.assertEqual(review, self.engine.review(rid))
+        self.assertEqual(review["changed_references"], ["lib.py"])
+        for arm in review["candidates"].values():
+            self.assertEqual([f["path"] for f in arm["files"]], ["app.py"])
+        self.assertEqual(handoff.get(self.engine.store, rid)["base"]["lib.py"], BASE)
+        selected = self.engine.choose(rid, self._label(rid, "a"), "best", alignment="matched")
+        self.assertEqual(selected["files"], [{"path": "app.py", "content": NATIVE}])
+        (self.root / "lib.py").write_text("parallel = 2")
+        (self.root / "app.py").write_text(NATIVE)
+        self._hook("Stop")
+        self.assertEqual(self._row(rid)["stage"], "verified")
+        self.assertEqual((self.root / "lib.py").read_text(), "parallel = 2")
+
+    def test_reference_drift_after_review_does_not_break_explicit_confirmation(self):
+        rid = self._shared_reference()
+        self.assertNotIn("changed_references", self.engine.review(rid))
+        (self.root / "lib.py").write_text("parallel = 1")
+        self.engine.choose(rid, self._label(rid, "b"), "best", alignment="matched")
+        (self.root / "app.py").write_text(CANDIDATE["content"])
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+
+    def test_either_proposal_editing_a_shared_path_retains_the_conflict_guard(self):
+        rid = self._shared_reference(b_edits_reference=True)
+        (self.root / "lib.py").write_text("parallel = 1")
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            self.engine.review(rid)
 
     def _two_file_pair(self):
         (self.root / "lib.py").write_text(BASE)

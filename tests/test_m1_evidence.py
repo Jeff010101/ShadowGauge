@@ -179,6 +179,34 @@ class FunnelTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_parallel_gaps_survive_partial_launch_and_direct_edits(self):
+        rows = [
+            {"source": "delegate", "opportunity": "a", "started": 5, "reason": "native_failed"},
+            {"opportunity": "a", "stage": "skipped", "reason": "no_shared_snapshot"},
+            {"opportunity": "a", "stage": "skipped", "reason": "budget"},
+            {"source": "parent", "opportunity": "b", "started": 8},
+            {"source": "replay", "opportunity": "a", "started": 9},
+            {"source": "delegate", "opportunity": "c", "stage": "captured"},
+            {"source": "passive", "opportunity": "d", "started": 4},
+            {"source": "delegate", "opportunity": "d", "started": 6},
+        ]
+        out = shadow_review.summary(rows, {"a": 4, "b": 2, "c": 1, "d": 1})
+        self.assertEqual((out["observed"], out["started"], out["unmatched"]), (9, 3, 3))
+        gaps = out["launch_gaps"]
+        self.assertEqual(gaps["partial_requests"], 1)
+        self.assertEqual(gaps["missed_in_partial_requests"], 3)
+        self.assertEqual(
+            gaps["reasons"],
+            {"untracked_dispatch": 3, "no_shared_snapshot": 1, "budget": 1, "captured": 1},
+        )
+        self.assertEqual(sum(gaps["reasons"].values()), out["observed"] - out["started"])
+
+    def test_a_tracked_pending_delegation_is_not_an_untracked_dispatch(self):
+        row = {"opportunity": "a", "source": "delegate", "stage": "captured"}
+        req = shadow_review.funnel([row], {"a": 1}, [(0, "eligible", False, "a")])
+        self.assertEqual(req["reasons"], {"captured": 1})
+        self.assertEqual(shadow_review.summary([])["launch_gaps"]["reasons"], {})
+
     def test_observed_and_direct_separate(self):
         rows = [
             {"source": "delegate", "opportunity": "o1", "started": True},

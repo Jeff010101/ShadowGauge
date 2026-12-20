@@ -56,19 +56,42 @@ def spawn(folder, cfg, *args):
     return True
 
 
-def dispatched(folder, session):
-    """Independently count successful Copilot task launches, even if an observer fails."""
+def dispatched(folder, session, ticket=None):
+    """Count logical delegations, including launches that never produced a record."""
     path = folder / "metrics.sqlite"
     if not path.is_file():
         return
     with closing(sqlite3.connect(path, timeout=0.25)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS shadow_counts(
             turn TEXT PRIMARY KEY, ts REAL, count INTEGER)""")
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute(
+            "SELECT turn FROM pair_sessions WHERE session=?", (session,)
+        ).fetchone()
+        if not current or not current[0]:
+            return
+        turn = current[0]
+        if (
+            ticket
+            and db.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_dispatches'").fetchone()
+        ):
+            from .core import digest
+
+            key = digest(ticket)
+            receipt = db.execute(
+                """SELECT original,seen,session,turn FROM ticket_dispatches
+                WHERE original=? OR replacement=?""",
+                (key, key),
+            ).fetchone()
+            if receipt:
+                original, seen, owner, turn = receipt
+                if seen or owner != session:
+                    return
+                db.execute("UPDATE ticket_dispatches SET seen=1 WHERE original=?", (original,))
         db.execute(
-            """INSERT INTO shadow_counts
-            SELECT turn, ?, 1 FROM pair_sessions WHERE session=? AND turn IS NOT NULL
+            """INSERT INTO shadow_counts VALUES(?, ?, 1)
             ON CONFLICT(turn) DO UPDATE SET count=count+1""",
-            (time.time(), session),
+            (turn, time.time()),
         )
 
 
