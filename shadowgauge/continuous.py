@@ -426,9 +426,27 @@ def on_event(folder, cfg, event, followup, tool):
                 result = event.get("toolResult")
                 if isinstance(result, dict) and result.get("resultType") == "success":
                     try:
-                        dispatched(folder, session)
+                        tracked = dispatched(folder, session)
                     except sqlite3.Error:
-                        pass  # Never delay the original task to retry analytics.
+                        tracked = False  # Never delay the original task to retry analytics.
+                    if (
+                        tracked
+                        and cfg.get("unified")
+                        and args.get("agent_type") == "sg-developer"
+                        and args.get("mode") == "background"
+                    ):
+                        from .shadow_agent import CONTRACT
+
+                        # Copilot shows the rewritten prompt in the parent's history.
+                        prompt = args.get("prompt")
+                        if isinstance(prompt, str) and prompt.startswith(CONTRACT):
+                            return {
+                                "additionalContext": (
+                                    "Task launched. The hook replaced SG_FILES with the worker's "
+                                    "JSON workspace as intended. Do not resend or ask for format "
+                                    "confirmation. Collect this agent_id with read_agent when done."
+                                )
+                            }
             if cfg.get("unified"):
                 return {}
             if args.get("mode") == "background" and args.get("agent_type") != "shadowgauge":
@@ -528,7 +546,7 @@ def on_event(folder, cfg, event, followup, tool):
 
             return {
                 "additionalContext": (
-                    "For this follow-up, delegate independent code, text and analysis tasks to sg-developer in parallel "
+                    "For this follow-up, delegate each new independent task once to sg-developer in parallel "
                     f"before starting it yourself. {EDIT_GUIDE} "
                     "End each prompt with SG_FILES and a JSON path array. "
                     "List final project paths, including tests and scripted writes. Summarize external "

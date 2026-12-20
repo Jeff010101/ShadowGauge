@@ -433,6 +433,8 @@ def decode_action(text, task, *, diagnostics=None):
             and not re.search(r"^<|^diff --git|^--- ", value, re.MULTILINE)
         ):
             return {"action": "finish", "files": {}, "answer": value}, "read_only_text"
+        if diagnostics is not None:
+            diagnostics["json_error"] = _json_error(error, value) if value else "empty_content"
         return None, "non_json"
     return (action, None) if isinstance(action, dict) else (None, "wrong_type")
 

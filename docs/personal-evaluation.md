@@ -141,13 +141,16 @@ The **Delegation coverage** table distinguishes launches from reviews. `shadow.l
 
 Use `status` for totals by role and `reliability.csv` for individual executions. A failed call cannot give the other side a quality win. A successful delivery can still receive a poor review. An API compatibility error describes what the endpoint rejected. The error alone cannot identify which component introduced the field.
 
-In VS Code, `missing_brief` means the delegated worker received the original file list instead of the shared task and returned no usable structured proposal. Check the client hook log for a timeout. This is a local delivery failure. The API result remains visible separately.
+In VS Code, the hook replaces `SG_FILES` with the frozen JSON workspace. If Copilot returns a background agent ID, collect that result with `read_agent`. A changed prompt in the task history is expected. Resending the same task creates another billable attempt. Count repeated dispatches separately from distinct work.
+
+`missing_brief` means the delegated worker received the original file list instead of the shared task and returned no usable structured proposal. Check the client hook log for a timeout. This is a local delivery failure. The API result remains visible separately.
 
 | Field | Meaning |
 | --- | --- |
 | `actor` | Native worker, candidate, API baseline, background judge or audit. Host rows show additional failures or interruptions in eligible turns, including CLI worker errors. A Codex wait result and a notification for the same worker count once. Claude Code interruptions require an explicit client flag. Host successes are unavailable, so these rows have no success rate. |
 | `route`, `model` | Requested route and reported model when available. A client can report a router alias without revealing its backend. |
 | `group`, `reason`, `parameter` | Failure class, specific reason and recognized parameter. Compatibility failures are a subset of failures. Interruptions are separate. |
+| `json_error`, `finish_reason` | For a rejected worker reply, `empty_content` means blank text and `invalid_start` means decoding failed at the first character. A reported `stop` or a missing finish reason alone cannot establish truncation. |
 | `observed_tokens`, `token_source` | Usage observed on an unsuccessful attempt or interruption. Summaries separate sources and show how many attempts reported each counter. A linked Codex turn can report a partial total that grows as records arrive. Claude Code can report a worker total. Multi-step API workers require counters on every call. Reviews can report a subtotal for metered calls. These values stay outside matched usage and savings estimates. |
 | `anchor_error`, `repeated_action` | The first rejected exact edit and the type of repeated action in the same virtual workspace, when observed. The original error remains visible after a correction. No edit text is exported. |
 | `outer_http`, `http` | Wrapper status and underlying status when both are visible. |

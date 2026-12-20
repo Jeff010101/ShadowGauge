@@ -109,6 +109,7 @@ def dispatched(folder, session, ticket=None, child=None):
             ON CONFLICT(turn) DO UPDATE SET count=count+1""",
             (turn, time.time()),
         )
+        return True
 
 
 def counts(store, since):

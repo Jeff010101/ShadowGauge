@@ -437,6 +437,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
 
         sent = brief("task", {"a.py": "x = 1"}, {})
         cases = (
+            ("  ", "non_json"),
             ("I will edit a.py now " + self.secret, "non_json"),
             ('{"action": "finish", "files": ' + self.secret, "invalid_json"),
             (json.dumps([{"action": "finish", "answer": self.secret}]), "wrong_type"),
@@ -446,6 +447,11 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 self.unit_reply(https, text)
                 result = request(self.service, sent)
                 expected = {"status": "invalid", "format_reason": reason}
+                if reason == "non_json":
+                    expected.update(
+                        json_error="invalid_start" if text.strip() else "empty_content",
+                        finish_reason="missing",
+                    )
                 if reason == "invalid_json":
                     expected.update(json_error="syntax", finish_reason="missing")
                 self.assertEqual(result, expected)

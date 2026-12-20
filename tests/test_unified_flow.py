@@ -806,6 +806,41 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(unit["task"], "Return the corrected implementation.")
         self.assertEqual(unit["base"], {"a.py": "x=1"})
 
+    def test_successful_background_launch_explains_the_transformed_prompt(self):
+        from shadowgauge.shadow import counts
+
+        cfg = {**self.cfg, "client": "vscode", "shadow": True}
+        args = {
+            "agent_type": "sg-developer",
+            "mode": "background",
+            "prompt": handoff.CONTRACT
+            + "\n"
+            + json.dumps(handoff.brief("private task", {"a.py": "private source"}, {})),
+        }
+
+        def post(result="success", **change):
+            event = {
+                "sessionId": self.sid,
+                "toolName": "task",
+                "toolArgs": {**args, **change},
+                "toolResult": {"resultType": result},
+            }
+            return on_event(self.store.folder, cfg, event, False, True)
+
+        for _ in range(2):
+            message = post()["additionalContext"]
+            self.assertIn("SG_FILES", message)
+            self.assertIn("read_agent", message)
+            self.assertNotIn("private", message)
+        self.assertEqual(post("error"), {})
+        self.assertEqual(counts(self.store, 0), {"tag": 2})
+        self.assertEqual(post(mode="sync"), {})
+        self.assertEqual(post(agent_type="general-purpose"), {})
+        self.assertEqual(post(prompt="unmodified"), {})
+        with self.store.db() as db:
+            db.execute("UPDATE pair_sessions SET turn=NULL WHERE session=?", (self.s,))
+        self.assertEqual(post(), {})
+
     def test_expanded_followup_refreezes_sources(self):
         def enroll(doc):
             args = {

@@ -26,8 +26,8 @@ EDIT_GUIDE = (
     "Avoid asking for code blocks or replacement snippets."
 )
 
-GUIDE = f"""On every request, delegate independent work of any kind, including planning, analysis,
-reviews, tests and implementation. Before doing it yourself, delegate each complete unit as a normal
+GUIDE = f"""For each user request, delegate new independent work including planning, analysis,
+reviews, tests and implementation. Delegate each unit once as a normal
 parallel background task to sg-developer. Keep related files in one task. Code, text and analysis
 are paired automatically by the task hook. Use no ShadowGauge MCP tools for these tasks.
 {EDIT_GUIDE}
@@ -49,9 +49,9 @@ For each X/Y review, append the exact Markdown reference requested by the delive
 hook to the end of your final answer, on its own line after a blank line. Never put it in
 a file. Do not report routine evaluation details. Never repeat a task.
 Only generated binary deliverables use the session's artifact workflow instead of sg-developer.
-These lines are input to a pre-dispatch hook. In the task history you will see the expanded
-JSON with frozen sources. Never copy that expanded JSON into a new task. Always write
-fresh requirements followed by SG_FILES, including on follow-ups. Report genuine failures. Always check the resulting proposals.
+The hook replaces SG_FILES and SG_ALT with a JSON workspace before dispatch. This is expected.
+A background agent ID confirms launch. Collect that agent even if the task history looks different.
+Never copy the expanded JSON into a new task. Report genuine failures. Always check the resulting proposals.
 For reviews, design questions or diff-only reports, start the task with Read-only and use the same
 SG_FILES format even if no edits are requested. If unavailable, finish normally yourself."""
 
