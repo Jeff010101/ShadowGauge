@@ -478,6 +478,7 @@ def summary(rows, dispatches=None):
         "judge_tokens": usage["tokens"],
         "started": sum(bool(r.get("started")) for r in rows),
         "completed": len(paired),
+        "comparable_pairs": sum(r.get("comparable") is True for r in paired),
         "primary": len(primary),
         "assessed": n / observed if observed else None,
         "judged": n,

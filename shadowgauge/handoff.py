@@ -46,7 +46,10 @@ fresh requirements followed by SG_FILES, including on follow-ups. Report genuine
 For reviews, design questions or diff-only reports, start the task with Read-only and use the same
 SG_FILES format even if no edits are requested. If unavailable, finish normally yourself."""
 
-WORKTREE_HINT = "\nUse absolute paths in SG_FILES for files in linked Git worktrees."
+WORKTREE_HINT = (
+    "\nUse absolute paths in SG_FILES for files in linked Git worktrees. "
+    "Never copy the expanded JSON from an earlier delegation."
+)
 
 ARTIFACT = """For generated images, PDF, Office or other binary deliverables, if the artifact tools
 are available and no other workers are active, use sg_prepare(kind=artifact, opportunity={handle},
@@ -145,6 +148,32 @@ def _readback(trees, unit, *, verification=False):
     return current
 
 
+def _replay_scope(store, session, sources):
+    """An expanded prompt has lost its checkout prefixes. Recover only a unique local mapping."""
+    with store.db() as db:
+        _table(db)
+        scopes = set()
+        new_files = set()
+        for tree, mounts, names in db.execute(
+            """SELECT json_extract(data,'$.tree'), json_extract(data,'$.mounts'),
+               (SELECT json_group_object(key,type) FROM json_each(units.data,'$.base'))
+               FROM units WHERE session=? AND ts>=?
+               AND json_extract(data,'$.source')='delegate'""",
+            (session, time.time() - TTL),
+        ):
+            prior = json.loads(names)
+            if prior.keys() == sources.keys():
+                # A prior all-null snapshot is weak evidence for an existing file.
+                target = new_files if all(v == "null" for v in prior.values()) else scopes
+                target.add((tree or "", mounts))
+    if not scopes or all(v is None for v in sources.values()):
+        scopes.update(new_files)
+    if len(scopes) > 1:
+        raise ValueError("Ambiguous checkout for replayed paths.")
+    tree, mounts = next(iter(scopes), ("", None))
+    return {"mounts": json.loads(mounts)} if mounts else {"tree": tree or ""}
+
+
 def enroll(folder, cfg, session, args, sid=None):
     """Bind an explicit proposal to a real Copilot tool call, before dispatch."""
     prompt = args.get("prompt", "")
@@ -154,7 +183,8 @@ def enroll(folder, cfg, session, args, sid=None):
     if not marker and prompt.count("SG_FILES") == 1:
         # Some Copilot tasks append the manifest to the final sentence.
         marker = re.search(r"(?<=\s)SG_FILES[ \t]+(\[[^\r\n]*\])\s*\Z", prompt)
-    if prompt.startswith(CONTRACT):
+    replayed = prompt.startswith(CONTRACT)
+    if replayed:
         # Copilot sometimes imitates the last rewritten tool call. Use its path
         # list only. Re-authorize and re-read every file from the workspace.
         doc = json.loads(prompt[len(CONTRACT) :])
@@ -211,7 +241,19 @@ def enroll(folder, cfg, session, args, sid=None):
     else:
         tree, paths = next(iter(grouped.items()), ("", []))
         scope = {"tree": tree}
+        if (
+            replayed
+            and not tree
+            and cfg.get("include_worktrees")
+            and set(paths) == doc["sources"].keys()
+        ):
+            scope = _replay_scope(store, session, doc["sources"])
     base = _readback(trees, {**scope, "base": dict.fromkeys(paths)})
+    if replayed and any(
+        text is None and doc["sources"].get(p) is not None for p, text in base.items()
+    ):
+        # Keep the native request intact rather than relabeling missing inputs as new files.
+        raise FileNotFoundError("Missing input from expanded delegation.")
     limit = cfg.get("max_source_bytes")
     if (
         scope.get("mounts")

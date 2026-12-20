@@ -603,7 +603,8 @@ def manage_paired(folder, cfg, action):
                 )
                 last.update(
                     pairs_started=latest_turn["started"],
-                    valid_pairs=latest_turn["completed"],
+                    completed_pairs=latest_turn["completed"],
+                    valid_pairs=latest_turn["comparable_pairs"],
                     stages=latest_turn["stages"],
                     verified_edits=latest_turn["handoff"]["adopted"],
                     handoff=latest_turn["handoff"],

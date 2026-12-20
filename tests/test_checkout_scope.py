@@ -194,6 +194,60 @@ class CheckoutTests(unittest.TestCase):
         self.checkpoint()
         self.spawn.assert_not_called()
 
+    def replay(self, prompt):
+        args = {"agent_type": "sg-developer", "prompt": prompt}
+        with patch.object(handoff, "_call", return_value=("again", "parent")):
+            return handoff.enroll(self.folder, self.cfg, self.session, args)
+
+    def test_replayed_worktree_uses_fresh_files_and_preserves_new_outputs(self):
+        existing = self.link / "only_here.py"
+        existing.write_text("before", encoding="utf8")
+        prompt = self.enroll([existing, self.link / "new.py"])["modifiedArgs"]["prompt"]
+        existing.write_text("after", encoding="utf8")
+        replay = self.replay(prompt)["modifiedArgs"]["prompt"]
+        self.assertEqual(
+            json.loads(replay[len(CONTRACT) :])["sources"],
+            {"only_here.py": "after", "new.py": None},
+        )
+        unit = handoff.get(self.store, digest(self.session + "\0again"))
+        self.assertEqual(Checkouts(self.cfg).scope(unit["tree"])["root"], str(self.link))
+        self.assertNotIn("before", replay)
+
+    def test_replayed_mixed_checkout_preserves_original_mounts(self):
+        prompt = self.enroll([self.main, self.other])["modifiedArgs"]["prompt"]
+        self.other.write_text("updated", encoding="utf8")
+        replay = self.replay(prompt)["modifiedArgs"]["prompt"]
+        self.assertEqual(
+            json.loads(replay[len(CONTRACT) :])["sources"],
+            {"checkout1/a.py": "main", "checkout2/a.py": "updated"},
+        )
+
+    def test_replay_after_creation_keeps_the_linked_target(self):
+        created = self.link / "new.py"
+        prompt = self.enroll([created])["modifiedArgs"]["prompt"]
+        created.write_text("now exists", encoding="utf8")
+        replay = self.replay(prompt)["modifiedArgs"]["prompt"]
+        self.assertEqual(json.loads(replay[len(CONTRACT) :])["sources"], {"new.py": "now exists"})
+
+    def test_replay_never_turns_an_unavailable_input_into_a_new_file(self):
+        doc = handoff.brief("Edit a missing file", {"missing.py": "copied text"}, {})
+        with self.assertRaises(FileNotFoundError):
+            self.replay(CONTRACT + "\n" + json.dumps(doc))
+        self.assertFalse(self.spawn.called)
+        self.assertIsNone(handoff.get(self.store, digest(self.session + "\0again")))
+
+    def test_replay_never_guesses_between_two_checkouts(self):
+        prompt = self.enroll([self.other])["modifiedArgs"]["prompt"]
+        handoff.save(
+            self.store,
+            "root",
+            self.session,
+            "tag",
+            {"tree": "", "source": "delegate", "base": {"a.py": "main"}},
+        )
+        with self.assertRaisesRegex(ValueError, "Ambiguous checkout"):
+            self.replay(prompt)
+
     def test_linked_delegation_delivery_and_exact_readback(self):
         result = self.enroll([self.other])
         brief = json.loads(result["modifiedArgs"]["prompt"][len(CONTRACT) :])

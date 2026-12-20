@@ -50,6 +50,14 @@ class ShadowAgentTests(unittest.TestCase):
             self.assertEqual(payload["mode"], "unit")
             self.assertEqual(list(payload)[-1], "response_contract")
 
+    def test_rejected_step_cannot_inherit_a_previous_request_id(self):
+        step = {"action": "search", "query": "x"}
+        first = {"status": "ok", "content": step, "request_id": "first", "request_time": "t1"}
+        info = self.run_agent([first, step], {**self.cfg, "unified": True})
+        self.assertEqual(info["format_reason"], "repeated_action")
+        self.assertNotIn("request_id", info)
+        self.assertNotIn("request_time", info)
+
     def test_unified_worker_can_test_but_cannot_publish_scratch(self):
         cfg = {**self.cfg, "unified": True}
         files = {"a.py": "x = 2", "test_sandbox.py": "pass"}

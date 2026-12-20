@@ -138,6 +138,29 @@ class ExampleAPICredentialTests(unittest.TestCase):
             headers["x-exampleapi-request-id"] = rid
             self.assertNotIn("request_id", request(self.service, {}))
 
+    def test_local_action_rejection_keeps_only_the_failed_response_trace(self):
+        from shadowgauge.shadow_agent import agent
+
+        def run():
+            return agent({"b": self.service, "unified": True}, "Edit", {}, 0, lambda: True)
+
+        with patch("http.client.HTTPSConnection") as https:
+            reply = https.return_value.getresponse.return_value
+            rid = "ref_" + "X8" * 12
+            reply.getheader.side_effect = {"x-exampleapi-request-id": rid}.get
+            self.unit_reply(https, '{"action":"finish","files":{"private.py":"not declared"}}')
+            failure = run()
+            self.assertEqual(failure["status"], "invalid_action")
+            self.assertEqual(failure["format_reason"], "outside_snapshot")
+            self.assertEqual(failure["request_id"], rid)
+            self.assertIn("T", failure["request_time"])
+            self.assertNotIn("private.py", json.dumps(failure))
+            self.unit_reply(https, '{"action":"finish","answer":"ok"}')
+            success = run()
+            self.assertEqual(success["status"], "ok")
+            self.assertNotIn("request_id", success)
+            self.assertNotIn("request_time", success)
+
     def test_unit_request_wire_carries_contract_system_and_contract_last_brief(self):
         from shadowgauge.shadow_agent import CONTRACT, brief
 

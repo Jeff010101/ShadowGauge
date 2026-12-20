@@ -19,6 +19,10 @@ Ordinary subagents may have additional tools. Their background evaluations, dire
 
 In `shadow.csv`, `Linked worktree` flags comparisons that included a linked Git checkout. One delegation can span multiple checkouts. Direct edits in the same request are grouped separately for each checkout.
 
+For a follow-up in a linked worktree, use absolute paths in `SG_FILES`. If the client repeats an expanded task, ShadowGauge can recover a unique checkout mapping from the same session. It reads the files again. Ambiguous mappings or missing inputs leave the native call unchanged.
+
+In unified mode, `last_request.completed_pairs` counts units where both workers returned usable responses. `last_request.valid_pairs` requires evidence of comparable inputs as well. Neither count implies a live review or adoption.
+
 During a long delegation, B's status, elapsed time and reported usage can appear while A is still running. Count a completed pair only after both workers succeed. A live review also requires a two-proposal handoff. A hook timeout can leave the parent's choice unknown.
 
 ## Separate four observations

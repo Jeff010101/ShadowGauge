@@ -922,6 +922,21 @@ class RunUnitTest(unittest.TestCase):
 
 
 class MeasurementTest(unittest.TestCase):
+    def test_two_successful_calls_do_not_establish_comparability(self):
+        from shadowgauge.shadow_review import summary
+
+        pair = {"a": {"status": "ok"}, "b": {"status": "ok"}}
+        data = summary(
+            [
+                pair,
+                dict(pair, comparable=False),
+                dict(pair, comparable=True),
+                dict(pair, comparable=True, b={"status": "invalid_action"}),
+            ]
+        )
+        self.assertEqual(data["completed"], 3)
+        self.assertEqual(data["comparable_pairs"], 1)
+
     def test_identical_answers_do_not_suggest_worker_preference(self):
         from shadowgauge.shadow_review import handoffs
 

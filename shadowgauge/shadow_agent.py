@@ -247,8 +247,6 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             "budget_source",
             "output_budget",
             "connection_reason",
-            "request_id",
-            "request_time",
             "failure",
             "format_reason",
             "format_recovered",
@@ -331,6 +329,10 @@ def agent(cfg, task, base, started, active, ask=timed_request):
             info["status"] = "invalid_action"
             break
         history.append({"action": action, "result": result})
+    if info["calls"] and (info["status"] == "invalid_action" or reply.get("status") != "ok"):
+        for key in ("request_id", "request_time"):
+            if key in reply:
+                info[key] = reply[key]
     info["ms"] = round(1000 * (time.monotonic() - start))
     return info
 
@@ -404,7 +406,14 @@ def brief(task, base, state):
 
 def action_reason(error):
     """Report the protocol failure without recording arbitrary exception text."""
-    return "outside_snapshot" if str(error) == "outside snapshot" else "invalid_action"
+    return {
+        "outside snapshot": "outside_snapshot",
+        "repeated action": "repeated_action",
+        "invalid proposal": "invalid_proposal",
+        "read-only task cannot propose edits": "read_only_edit",
+        "empty proposal": "empty_proposal",
+        "unknown action": "unknown_action",
+    }.get(str(error), "invalid_action")
 
 
 def step(base, state, action, *, task=""):

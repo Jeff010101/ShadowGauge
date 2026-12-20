@@ -271,10 +271,10 @@ def _response_id(response, token):
     return None
 
 
-def request(s, brief):
+def request(s, brief, *, pending_action=False):
     trace = {}
     result = _request(s, brief, trace)
-    if result.get("status") != "ok":
+    if result.get("status") != "ok" or pending_action:
         result.update(trace)
     return result
 
@@ -470,7 +470,8 @@ def _request(s, brief, trace):
 
 def timed_request(s, brief):
     start = time.monotonic()
-    data = request(s, brief)
+    # An action can parse successfully and still fail against the frozen workspace.
+    data = request(s, brief, pending_action=brief.get("mode") in ("unit", "shadow"))
     if "price" in s and "input" in data and "output" in data:
         pin, pout = s["price"]
         data["estimated_usd"] = (data["input"] * pin + data["output"] * pout) / 1_000_000
