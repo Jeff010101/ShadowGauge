@@ -791,6 +791,166 @@ class CliPairsTest(unittest.TestCase):
         self.assertEqual(current["selected"], "same")
         self.assertFalse(current["verified"])
 
+    def test_claude_stop_matches_choice_and_preserves_configured_alias(self):
+        rid = self._adopt_for_followup()
+        home = self.root.parent
+        parent = home / "projects" / "repo" / "sid-1.jsonl"
+        parent.parent.mkdir(parents=True)
+        parent.touch()
+        name = "mcp__shadowgauge__sg_choose"
+        self._hook(
+            "PostToolUse",
+            tool_name=name,
+            model="configured",
+            tool_input={"pair": rid},
+            tool_use_id="call-1",
+            transcript_path=str(parent),
+        )
+
+        def response(call, model):
+            block = {"type": "tool_use", "name": name, "input": {"pair": rid}, "id": call}
+            return (
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "sessionId": "sid-1",
+                        "message": {"model": model, "content": [block]},
+                    }
+                )
+                + "\n"
+            )
+
+        with mock.patch.object(os, "environ", {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}):
+            parent.write_text(response("call-2", "other"))
+            self._hook("Stop", transcript_path=str(parent))
+            self.assertEqual(self._row(rid)["judge_model"], "configured")
+            parent.write_text(response("call-2", "other") + response("call-1", "actual"))
+            self._hook("Stop", transcript_path=str(parent))
+        result = self._row(rid)
+        self.assertEqual(
+            (result["host_judge_model"], result["judge_model"], result["judge_model_source"]),
+            ("configured", "actual", "response"),
+        )
+        self.assertNotIn("judge_call_hash", result)
+
+    def test_claude_subagent_stop_needs_matching_local_file_and_submitted_pair(self):
+        rid, _ = self._begin()
+        self._submit(rid)
+        home = self.root.parent
+        parent = home / "projects" / "repo" / "sid-1.jsonl"
+        child = parent.with_suffix("") / "subagents" / "agent-child.jsonl"
+        child.parent.mkdir(parents=True)
+        parent.touch()
+        tool = {"type": "tool_use", "name": "mcp__shadowgauge__sg_worker", "input": {"ref": rid}}
+        usage = {
+            "input_tokens": 7,
+            "cache_creation_input_tokens": 3,
+            "cache_read_input_tokens": 4,
+            "output_tokens": 6,
+        }
+        msg = {
+            "model": "reported",
+            "id": "msg",
+            "usage": usage,
+            "content": [tool, {"type": "text", "text": rid}],
+        }
+        child.write_text(
+            json.dumps(
+                {"type": "assistant", "sessionId": "sid-1", "agentId": "child", "message": msg}
+            )
+        )
+        event = {"transcript_path": str(parent), "agent_id": "child", "last_assistant_message": rid}
+        with mock.patch.object(os, "environ", {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}):
+            self._hook("SubagentStop", **event, agent_transcript_path=str(parent))
+            self.assertNotIn("usage_source", self._row(rid)["a"])
+            with self.engine.store.edit(rid) as run:
+                run["a"].update(model_conflict=True, host_total_tokens=6)
+            self._hook("SubagentStop", **event, agent_transcript_path=str(child))
+        result = self._row(rid)["a"]
+        self.assertEqual(
+            (result["input"], result["output"], result["host_reported_tokens"]), (14, 6, 6)
+        )
+        self.assertTrue(result["model_incomplete"])
+        self.assertNotIn("model", result)
+
+    def test_codex_stop_collects_async_worker_usage_once(self):
+        self.cfg.update(client="codex")
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        sid, agent = "sid-1", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        sessions = self.root.parent / "sessions"
+        sessions.mkdir()
+
+        def rows(*items):
+            return "\n".join(json.dumps({"type": k, "payload": p}) for k, p in items) + "\n"
+
+        note = json.dumps({"agent_path": agent, "status": {"completed": rid}})
+        parent = sessions / f"rollout-2025-01-01T00-00-00-{sid}.jsonl"
+        parent.write_text(
+            rows(
+                ("turn_context", {"turn_id": "current"}),
+                (
+                    "response_item",
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "input_text",
+                                "text": f"<subagent_notification>{note}</subagent_notification>",
+                            }
+                        ],
+                    },
+                ),
+            )
+        )
+        (sessions / f"rollout-2025-01-01T00-00-01-{agent}.jsonl").write_text(
+            rows(
+                ("session_meta", {"id": agent, "session_id": sid, "parent_thread_id": sid}),
+                ("event_msg", {"type": "task_started", "turn_id": "w1"}),
+                (
+                    "response_item",
+                    {
+                        "type": "function_call",
+                        "namespace": "mcp__shadowgauge",
+                        "name": "sg_worker",
+                        "arguments": json.dumps({"ref": rid}),
+                    },
+                ),
+                (
+                    "token_usage_record",
+                    {
+                        "turn_id": "w1",
+                        "thread_id": agent,
+                        "session_id": sid,
+                        "usage": {"input_tokens": 120, "output_tokens": 30},
+                        "turn_token_usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 30,
+                            "total_tokens": 150,
+                            "cached_input_tokens": 40,
+                        },
+                    },
+                ),
+                (
+                    "event_msg",
+                    {"type": "task_complete", "turn_id": "w1", "last_agent_message": rid},
+                ),
+            )
+        )
+        with mock.patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(self.root.parent)}):
+            self._hook("Stop", turn_id="old", transcript_path=str(parent))
+            self.assertNotIn("usage_source", self._row(rid)["a"])
+            for _ in range(2):
+                self._hook("Stop", turn_id="current", transcript_path=str(parent))
+        arm = self._row(rid)["a"]
+        self.assertEqual((arm["usage_source"], arm["usage_calls"]), ("codex_turn", 1))
+        self.assertEqual((arm["input"], arm["output"], arm["cache_read"]), (120, 30, 40))
+        self.assertEqual(arm["host_total_tokens"], 150)
+        self.assertNotIn(agent, json.dumps(self._row(rid)))
+        self.assertNotIn(str(sessions), json.dumps(self._row(rid)))
+
     def test_codex_links_only_this_turn_and_real_exit_headers(self):
         self.cfg.update(client="codex")
         rid = self._adopt_for_followup()
@@ -923,9 +1083,22 @@ class CliPairsTest(unittest.TestCase):
             "tool_response": {"content": [{"type": "text", "text": rid}], "totalTokens": 1234},
         }
         hosts._agent_usage(self.folder, digest("another"), event)
-        self.assertNotIn("host_total_tokens", self._row(rid)["a"])
+        self.assertNotIn("host_reported_tokens", self._row(rid)["a"])
         hosts._agent_usage(self.folder, digest("sid-1"), event)
-        self.assertEqual(self._row(rid)["a"]["host_total_tokens"], 1234)
+        self.assertEqual(self._row(rid)["a"]["host_reported_tokens"], 1234)
+        self.assertNotIn("host_total_tokens", self._row(rid)["a"])
+
+    def test_legacy_host_counter_does_not_enter_aggregate_usage(self):
+        rid, _ = self._begin()
+        self._submit(rid)
+        with self.engine.store.edit(rid) as row:
+            row["a"]["host_total_tokens"] = 42
+        [row], _ = self.engine.store.metrics()
+        self.assertNotIn("host_total_tokens", row["a"])
+        self.assertEqual(row["a"]["host_reported_tokens"], 42)
+        self.assertIsNone(
+            shadow_review.summary([cli_pairs.observation(row)])["by_arm"]["a"]["total_tokens"]
+        )
 
 
 if __name__ == "__main__":

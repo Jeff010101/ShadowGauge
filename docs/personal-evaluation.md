@@ -136,6 +136,19 @@ On later eligible turns in the same chat, structured editor events or a new veri
 
 Model and token fields depend on the host. A model name reported by a client may describe a configured route. For workers using multiple models, every reported model must differ from the reviewer for a distinct-model comparison. Missing model evidence leaves the group unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.
 
+### Native worker usage
+
+For a completed unified CLI pair, ShadowGauge matches the parent session, worker, submission and returned pair ID against local client records. The usage reader stores counts, model IDs and their sources. It does not copy transcripts, paths or session IDs. Both CSV exports use the same `A usage source` values.
+
+| Source | How to interpret the counts |
+| --- | --- |
+| `codex_turn` | A completed worker turn. Per-request counts must agree with the cumulative counters. A wait result or an asynchronous completion notification can identify the worker. |
+| `claude_messages` | Each response ID counts once, even when several content blocks repeat its usage. The final output count and all input categories are included. |
+
+Cache reads and writes are already included in input. `A host counter` preserves a separate raw Claude Code counter that can cover only the last response. Missing or conflicting usage stays unknown. Worker totals alone cannot establish session savings or billing.
+
+`A reported models` lists distinct model IDs from worker responses when available. `response` identifies evidence from a matched Claude message. `post_tool_use` is a client label and may be a routing alias. A difference between a client label and a response ID alone cannot establish that the parent and native worker used different models.
+
 CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent. A withdrawn request is excluded from model matching. An expired pair with no native result counts as interrupted and has no inferred native duration.
 
 ## Missed work

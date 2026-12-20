@@ -579,6 +579,16 @@ class Store:
                 )
             ]
             nudges = db.execute("SELECT ts,reason,paired,id FROM nudges").fetchall()
+        # Older Claude hooks recorded a single host counter as the whole worker.
+        # Keep the raw counter visible without mixing it into verified token totals.
+        for row in rows:
+            arm = row.get("a") or {}
+            if (
+                row.get("client") == "claude"
+                and not arm.get("usage_source")
+                and "host_total_tokens" in arm
+            ):
+                arm["host_reported_tokens"] = arm.pop("host_total_tokens")
         return rows, nudges
 
 

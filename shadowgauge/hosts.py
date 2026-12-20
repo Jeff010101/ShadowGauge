@@ -84,6 +84,7 @@ def install_hooks(files, old, client, base, folder, *, unified=False):
         append("Stop", "pair-tool")
         if client == "claude":
             append("PostToolUseFailure", "pair-tool")
+            append("SubagentStop", "pair-tool")
     files[path] = dump(config)
 
 
@@ -156,17 +157,23 @@ def _evidence(folder, cfg, event, sid, nested):
         target, key = (run, "judge_model") if judge else (run["a"], "model")
         if target.get(key + "_conflict"):
             return
+        if target.get(key + "_source") == "response":
+            return
         if target.get(key) and model_key(target[key]) != model_key(model):
             target.pop(key, None)
             target[key + "_conflict"] = True
         else:
             target[key] = model
             target[key + "_source"] = "post_tool_use"
+            if judge and cfg["client"] == "claude" and cfg.get("unified"):
+                call = event.get("tool_use_id")
+                if isinstance(call, str) and call:
+                    target["judge_call_hash"] = digest(call)
         db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), pair))
 
 
 def _agent_usage(folder, session, event):
-    """Only a completed Agent returning the exact pair for its ticket can supply usage."""
+    """Keep the host's reported counter separate from verified worker totals."""
     from .core import Store, digest
 
     args, reply = event.get("tool_input"), event.get("tool_response")
@@ -184,10 +191,10 @@ def _agent_usage(folder, session, event):
         return
     with Store(folder).db() as db:
         db.execute(
-            """UPDATE runs SET data=json_set(data,'$.a.host_total_tokens', ?)
+            """UPDATE runs SET data=json_set(data,'$.a.host_reported_tokens', ?)
                WHERE id=? AND json_extract(data,'$.client')='claude'
                AND json_extract(data,'$.a.status')='ok'
-               AND json_extract(data,'$.a.host_total_tokens') IS NULL
+               AND json_extract(data,'$.a.host_reported_tokens') IS NULL
                AND json_extract(data,'$.payload.ticket_hash')=?
                AND json_extract(data,'$.opportunity') IN
                    (SELECT turn FROM pair_sessions WHERE session=?)""",
@@ -236,7 +243,8 @@ def host_event(folder, cfg, event, followup, tool):
     if (
         cfg.get("unified")
         and tool
-        and event.get("hook_event_name") in ("PreToolUse", "Stop", "PostToolUseFailure")
+        and event.get("hook_event_name")
+        in ("PreToolUse", "Stop", "PostToolUseFailure", "SubagentStop")
     ):
         expected = event["hook_event_name"]
     if event.get("hook_event_name") != expected or not (cursor or followup or tool):
@@ -287,6 +295,20 @@ def host_event(folder, cfg, event, followup, tool):
     if tool:
         parent = event.get("parent_session_id") or event.get("parent_conversation_id")
         _evidence(folder, cfg, event, parent if isinstance(parent, str) and parent else sid, nested)
+        if cfg.get("unified") and (
+            (
+                cfg["client"] == "claude"
+                and ((expected == "SubagentStop" and nested) or (expected == "Stop" and not nested))
+            )
+            or (
+                cfg["client"] == "codex"
+                and not nested
+                and event.get("tool_name") in ("wait_agent", "multi_agent_v1wait_agent")
+            )
+        ):
+            from .native_usage import collect
+
+            collect(folder, cfg["client"], event)
     if nested:
         return {}
     if cfg.get("unified") and tool:

@@ -1,0 +1,175 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from shadowgauge import native_usage as nu
+
+SID, AG, PAIR, OTHER = "s1", "a1", "ab" * 12, "cd" * 16
+U = {
+    "input_tokens": 3,
+    "cache_read_input_tokens": 2,
+    "cache_creation_input_tokens": 1,
+    "output_tokens": 4,
+}
+
+
+class UsageCase(unittest.TestCase):
+    def write(self, rows):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
+        return path
+
+
+def msg(mid, blocks, model="m1", usage=U, sid=SID, agent=AG):
+    return {
+        "type": "assistant",
+        "sessionId": sid,
+        "agentId": agent,
+        "message": {"id": mid, "model": model, "usage": usage, "content": blocks},
+    }
+
+
+TOOL = {"type": "tool_use", "name": "mcp__shadowgauge__sg_worker", "input": {"ref": PAIR}}
+DONE = {"type": "text", "text": f" {PAIR}\n"}
+
+
+class Claude(UsageCase):
+    def run_(self, *rows):
+        return nu._claude(self.write([{"type": "user"}, *rows]), SID, AG, PAIR)
+
+    def test_dedupe_and_mixed_models(self):
+        r = self.run_(msg("x", [TOOL]), msg("x", [TOOL]), msg("y", [DONE], "m2"))
+        self.assertEqual((r["usage_calls"], r["input"], r["output"]), (2, 12, 8))
+        self.assertEqual((r["cache_read"], r["cache_write"]), (4, 2))
+        self.assertEqual((r["model"], r["models"]), ("m2", ["m1", "m2"]))
+
+    def test_resumed_agent_and_growing_output(self):
+        r = self.run_(
+            msg("old", [TOOL, DONE]),
+            {"type": "user", "message": {"content": "new request"}},
+            msg("x", [TOOL]),
+            {"type": "user", "message": {"content": [{"type": "tool_result"}]}},
+            msg("x", [DONE], usage={**U, "output_tokens": 5}),
+        )
+        self.assertEqual((r["usage_calls"], r["input"], r["output"]), (1, 6, 5))
+
+    def test_mismatched_duplicate(self):
+        self.assertIsNone(
+            self.run_(msg("x", [TOOL]), msg("x", [DONE], usage={**U, "output_tokens": 3}))
+        )
+
+    def test_missing_and_numeric_types(self):
+        for bad in (
+            {k: v for k, v in U.items() if k != "output_tokens"},
+            {**U, "input_tokens": 3.0},
+            {**U, "input_tokens": True},
+            {**U, "input_tokens": -1},
+            None,
+        ):
+            self.assertIsNone(self.run_(msg("x", [TOOL, DONE], usage=bad)))
+
+    def test_model_incomplete(self):
+        r = self.run_(msg("x", [TOOL, DONE], model=None))
+        self.assertTrue(r["model_incomplete"])
+        self.assertNotIn("model", r)
+
+    def test_incomplete(self):
+        self.assertIsNone(self.run_(msg("x", [TOOL])))
+        self.assertIsNone(self.run_(msg("x", [DONE])))
+        self.assertIsNone(self.run_(msg("x", [TOOL, DONE, {"type": "text", "text": "more"}])))
+
+    def test_cross_agent_and_foreign_refs(self):
+        self.assertIsNone(self.run_(msg("x", [TOOL, DONE], agent="a2")))
+        self.assertIsNone(self.run_(msg("x", [TOOL, DONE], sid="s2")))
+        bad = {**TOOL, "input": {"ref": "nothex"}}
+        self.assertIsNone(self.run_(msg("x", [bad, TOOL, DONE])))
+        ok = {**TOOL, "input": {"ref": OTHER}}
+        self.assertEqual(self.run_(msg("x", [ok, TOOL, DONE]))["usage_calls"], 1)
+
+
+def head(agent=AG, parent=SID):
+    return {
+        "type": "session_meta",
+        "payload": {"id": agent, "session_id": SID, "parent_thread_id": parent},
+    }
+
+
+def ev(kind, **p):
+    return {"type": kind, "payload": p}
+
+
+def tok(i, o, total=None, thread=AG, turn="t1", delta=None, **extra):
+    usage = dict(
+        input_tokens=i, output_tokens=o, total_tokens=i + o if total is None else total, **extra
+    )
+    return ev(
+        "token_usage_record",
+        turn_id=turn,
+        thread_id=thread,
+        session_id=SID,
+        usage=delta or usage,
+        turn_token_usage=usage,
+    )
+
+
+START = ev("event_msg", type="task_started", turn_id="t1")
+CALL = ev(
+    "response_item",
+    type="function_call",
+    namespace="mcp__shadowgauge",
+    name="sg_worker",
+    arguments=json.dumps({"ref": PAIR}),
+)
+END = ev("event_msg", type="task_complete", turn_id="t1", last_agent_message=PAIR + "\n")
+
+
+class Codex(UsageCase):
+    def run_(self, *rows, header=None):
+        return nu._codex(self.write([header or head(), *rows]), SID, AG, PAIR)
+
+    def test_final_record_of_turn_only(self):
+        r = self.run_(
+            START,
+            CALL,
+            tok(1, 1),
+            tok(10, 5, delta={"input_tokens": 9, "output_tokens": 4}, cached_input_tokens=4),
+            END,
+        )
+        self.assertEqual(
+            r,
+            {
+                "input": 10,
+                "output": 5,
+                "cache_read": 4,
+                "usage_source": "codex_turn",
+                "usage_calls": 2,
+            },
+        )
+
+    def test_missing_delta_or_double_delivery(self):
+        self.assertIsNone(self.run_(START, CALL, tok(1, 1), tok(10, 5), END))
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5), tok(10, 5), END))
+
+    def test_new_turn_resets(self):
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5), START, END))
+
+    def test_mismatched_total_and_numeric_types(self):
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5, total=99), END))
+        self.assertIsNone(self.run_(START, CALL, tok(10.0, 5, total=15), END))
+        r = self.run_(START, CALL, tok(10, 5, cached_input_tokens=1.5), END)
+        self.assertNotIn("cache_read", r)
+
+    def test_incomplete_or_missing(self):
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5)))
+        self.assertIsNone(self.run_(START, CALL, END))
+        self.assertIsNone(self.run_(START, tok(10, 5), END))
+
+    def test_cross_agent(self):
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5, thread="a2"), END))
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5), END, header=head(agent="a2")))
+        self.assertIsNone(self.run_(START, CALL, tok(10, 5), END, header=head(parent="p")))
+
+
+if __name__ == "__main__":
+    unittest.main()

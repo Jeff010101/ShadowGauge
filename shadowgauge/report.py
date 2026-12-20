@@ -48,6 +48,29 @@ def stamp(ts):
     return dt.datetime.fromtimestamp(ts).astimezone().strftime("%m-%d %H:%M:%S")
 
 
+WORKER_FIELDS = {
+    "A usage source": "usage_source",
+    "A usage calls": "usage_calls",
+    "A cache read": "cache_read",
+    "A cache write": "cache_write",
+    "A host counter": "host_reported_tokens",
+    "A host model": "host_model",
+    "A model evidence": "model_source",
+}
+WORKER_COLUMNS = [*WORKER_FIELDS, "A reported models", "Parent host model", "Parent model evidence"]
+
+
+def _worker_evidence(row):
+    worker = row.get("a") or {}
+    models = worker.get("models")
+    return [
+        *(worker.get(k) for k in WORKER_FIELDS.values()),
+        ", ".join(m for m in models if isinstance(m, str)) if isinstance(models, list) else None,
+        row.get("host_judge_model"),
+        row.get("judge_model_source"),
+    ]
+
+
 def token(worker):
     if "input" in worker and "output" in worker:
         return worker["input"] + worker["output"]
@@ -679,6 +702,7 @@ def shadow_section(summary, rows, folder):
     for role in ("Judge", "Audit"):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
     extra.extend("Files " + k for k in FILE_MATCH_KEYS)
+    extra.extend(WORKER_COLUMNS)
     exported = []
     for line, row in zip(lines, rows):
         candidate = row.get("b") or {}
@@ -730,6 +754,7 @@ def shadow_section(summary, rows, folder):
             exported[-1].extend([v(usage["tokens"]), usage["with_usage"], usage["calls"]])
         matches = row.get("file_matches") or {}
         exported[-1].extend(v(matches.get(k)) for k in FILE_MATCH_KEYS)
+        exported[-1].extend(v(value) for value in _worker_evidence(row))
     _csv(folder / "shadow.csv", head + extra, exported)
     primary = summary["primary_verdicts"]
     checked = summary["cross_tests"]
@@ -1102,6 +1127,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
         "Trigger source",
         "Readback result",
         "Identical proposals",
+        *WORKER_COLUMNS,
     ]
     lines = []
     for r in rows:
@@ -1168,6 +1194,7 @@ def generate(store, days=30, *, since=0, paired_root=None, unified=False, client
                 r.get("trigger", "—"),
                 r.get("readback", "—"),
                 r.get("identical", "—"),
+                *(v if v is not None and v != "" else "—" for v in _worker_evidence(r)),
             ]
         )
     _csv(store.folder / "pairs.csv", head, lines)

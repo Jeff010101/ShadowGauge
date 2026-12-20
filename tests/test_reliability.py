@@ -19,6 +19,20 @@ ERROR = (
 
 
 class Diagnostics(unittest.TestCase):
+    def test_message_config_rejection_keeps_only_field_path(self):
+        for item in ("messages.0", "messages[12]"):
+            self.assertEqual(
+                diagnose(f"{item}.output_config: Extra inputs are not permitted PRIVATE", 400),
+                {
+                    "reason": "unsupported_parameter",
+                    "parameter": "messages[].output_config",
+                    "http": 400,
+                },
+            )
+        self.assertEqual(
+            diagnose("output_config: invalid effort", 400)["reason"], "invalid_request"
+        )
+
     def test_http_chain_and_missing_observations(self):
         self.assertEqual(
             diagnose(ERROR, host=True),

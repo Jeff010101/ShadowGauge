@@ -1,0 +1,313 @@
+"""Read completed CLI worker usage locally. Never persist messages, paths or session IDs."""
+
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import suppress
+from pathlib import Path
+
+from .core import Store, digest
+from .metrics import model_key
+from .tool_info import arguments
+
+
+def _counts(usage, *keys):
+    return isinstance(usage, dict) and all(
+        type(usage.get(k)) is int and usage[k] >= 0 for k in keys
+    )
+
+
+def _model(name):
+    return name if model_key(name) and len(name) <= 100 else None
+
+
+def _claude(path, sid, agent, pair):
+    """Count the final usage of each message once across streamed content blocks."""
+    messages = {}
+    submitted = finished = False
+    fields = (
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+    )
+    with path.open("rb") as source:
+        for line in source:
+            item = json.loads(line)
+            if item.get("type") == "user":
+                content = item.get("message", {}).get("content", [])
+                if content and not (
+                    isinstance(content, list)
+                    and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+                ):
+                    messages.clear()
+                    submitted = finished = False
+            if item.get("type") != "assistant":
+                continue
+            if item.get("sessionId") != sid or item.get("agentId") != agent:
+                return
+            msg = item["message"]
+            key, usage = msg.get("id"), msg.get("usage")
+            if not isinstance(key, str) or not key or not _counts(usage, *fields):
+                return
+            data = (_model(msg.get("model")), *(usage[k] for k in fields))
+            prior = messages.get(key)
+            if prior is not None and (prior[:-1] != data[:-1] or prior[-1] > data[-1]):
+                return
+            messages[key] = data
+            for block in msg["content"]:
+                if (
+                    block.get("type") == "tool_use"
+                    and block.get("name") == "mcp__shadowgauge__sg_worker"
+                ):
+                    ref = block["input"].get("ref")
+                    if ref == pair:
+                        submitted = True
+                    elif not re.fullmatch("[0-9a-f]{32}", ref or ""):
+                        return
+                finished = block.get("type") == "text" and block.get("text", "").strip() == pair
+    if not submitted or not finished:
+        return
+    models, inputs, read, written, outputs = zip(*messages.values())
+    result = {
+        "input": sum(inputs) + sum(read) + sum(written),
+        "output": sum(outputs),
+        "cache_read": sum(read),
+        "cache_write": sum(written),
+        "usage_source": "claude_messages",
+        "usage_calls": len(messages),
+    }
+    if None in models:
+        result["model_incomplete"] = True
+    else:
+        result.update(model=models[-1], models=list(dict.fromkeys(models)), model_source="response")
+    return result
+
+
+def _codex(path, sid, agent, pair):
+    """Use the completed worker turn's cumulative counters exactly once."""
+    with path.open("rb") as source:
+        header = json.loads(next(source))
+        meta = header["payload"]
+        if (
+            header["type"] != "session_meta"
+            or meta["id"] != agent
+            or meta["session_id"] != sid
+            or meta["parent_thread_id"] != sid
+        ):
+            return
+        turn = usage = None
+        submitted = False
+        for line in source:
+            row = json.loads(line)
+            kind, data = row["type"], row["payload"]
+            if kind == "event_msg" and data.get("type") == "task_started":
+                turn, usage, submitted = data.get("turn_id"), None, False
+                inputs = outputs = calls = 0
+            elif (
+                kind == "response_item"
+                and data.get("type") == "function_call"
+                and data.get("namespace") == "mcp__shadowgauge"
+                and data.get("name") == "sg_worker"
+            ):
+                ref = json.loads(data["arguments"]).get("ref")
+                if ref == pair:
+                    submitted = True
+                elif not re.fullmatch("[a-f0-9]{32}", ref or ""):
+                    return
+            elif kind == "token_usage_record" and turn and data.get("turn_id") == turn:
+                if data.get("thread_id") != agent or data.get("session_id") != sid:
+                    return
+                delta = data.get("usage")
+                if not _counts(delta, "input_tokens", "output_tokens"):
+                    return
+                inputs += delta["input_tokens"]
+                outputs += delta["output_tokens"]
+                calls += 1
+                usage = data.get("turn_token_usage")
+                if not _counts(usage, "input_tokens", "output_tokens") or (inputs, outputs) != (
+                    usage["input_tokens"],
+                    usage["output_tokens"],
+                ):
+                    return
+            elif (
+                kind == "event_msg"
+                and data.get("type") == "task_complete"
+                and submitted
+                and turn
+                and data.get("turn_id") == turn
+                and data.get("last_agent_message", "").strip() == pair
+            ):
+                if not _counts(usage, "input_tokens", "output_tokens", "total_tokens"):
+                    return
+                if usage["input_tokens"] + usage["output_tokens"] != usage["total_tokens"]:
+                    return
+                result = {
+                    "input": usage["input_tokens"],
+                    "output": usage["output_tokens"],
+                    "usage_source": "codex_turn",
+                    "usage_calls": calls,
+                }
+                for key, field in (
+                    ("cache_read", "cached_input_tokens"),
+                    ("cache_write", "cache_write_input_tokens"),
+                ):
+                    if _counts(usage, field) and usage[field] <= inputs:
+                        result[key] = usage[field]
+                return result
+
+
+def _local(path, base):
+    return (
+        path.is_absolute()
+        and path.resolve() == path
+        and path.is_relative_to(base.resolve())
+        and path.is_file()
+    )
+
+
+def _claude_parent(event):
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    path = Path(event["transcript_path"])
+    if _local(path, home / "projects") and path.name == event["session_id"] + ".jsonl":
+        return path
+
+
+def _reviewers(store, event):
+    """Read the parent once at Stop, after the host has flushed tool calls."""
+    from .observe import _seek_recent
+
+    path = _claude_parent(event)
+    if not path:
+        return
+    sid = event["session_id"]
+    with store.db() as db:
+        pending = {
+            rid: (call, ts)
+            for rid, ts, call in db.execute(
+                """SELECT r.id,r.ts,json_extract(r.data,'$.judge_call_hash')
+               FROM runs r JOIN pair_sessions s ON s.turn=json_extract(r.data,'$.opportunity')
+               WHERE s.session=? AND json_extract(r.data,'$.judge_call_hash') IS NOT NULL
+               AND json_extract(r.data,'$.client')='claude'""",
+                (digest(sid),),
+            )
+        }
+    if not pending:
+        return
+    with path.open("rb") as stream:
+        _seek_recent(stream, min(ts for _, ts in pending.values()))
+        for line in stream:
+            if b"mcp__shadowgauge__sg_choose" not in line:
+                continue
+            row = json.loads(line)
+            if row.get("type") != "assistant" or row.get("sessionId") != sid or row.get("agentId"):
+                continue
+            msg = row["message"]
+            model = _model(msg.get("model"))
+            if not model:
+                continue
+            for block in msg["content"]:
+                if (
+                    block.get("type") != "tool_use"
+                    or block.get("name") != "mcp__shadowgauge__sg_choose"
+                ):
+                    continue
+                pair = block["input"].get("pair")
+                if pair not in pending or pending[pair][0] != digest(block["id"]):
+                    continue
+                with store.edit(pair) as run:
+                    if run.pop("judge_call_hash", None) == pending[pair][0] and not run.get(
+                        "judge_model_conflict"
+                    ):
+                        run.update(
+                            host_judge_model=run.get("judge_model"),
+                            judge_model=model,
+                            judge_model_source="response",
+                        )
+                del pending[pair]
+                if not pending:
+                    return
+
+
+def _completed(client, event, status):
+    if client == "claude":
+        parent = _claude_parent(event)
+        agent = event["agent_id"]
+        path = Path(event["agent_transcript_path"])
+        if (
+            parent
+            and re.fullmatch("[a-zA-Z0-9_-]+", agent)
+            and path == parent.with_suffix("") / "subagents" / f"agent-{agent}.jsonl"
+            and _local(path, parent.parent)
+        ):
+            yield path, agent, event.get("last_assistant_message", "").strip()
+        return
+    parent = Path(event["transcript_path"])
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if not _local(parent, home / "sessions") or not parent.name.endswith(
+        f"-{event['session_id']}.jsonl"
+    ):
+        return
+    status = status or arguments(event.get("tool_response")).get("status") or {}
+    for agent, reply in status.items():
+        if (
+            not re.fullmatch("[a-f0-9-]{36}", agent)
+            or not isinstance(reply, dict)
+            or not reply.get("completed")
+        ):
+            continue
+        # A resumed session can spawn workers on a later date.
+        today = home / "sessions" / time.strftime("%Y/%m/%d")
+        paths = [p for d in {parent.parent, today} for p in d.glob(f"rollout-*-{agent}.jsonl")]
+        if len(paths) == 1 and _local(paths[0], home / "sessions"):
+            yield paths[0], agent, reply["completed"].strip()
+
+
+def collect(folder, client, event, completed=None):
+    """Only look up a submitted pair in the active parent session. No polling."""
+    with suppress(
+        OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error
+    ):
+        _collect(folder, client, event, completed)
+
+
+def _collect(folder, client, event, completed):
+    sid = event["session_id"]
+    store = Store(folder)
+    if client == "claude" and event.get("hook_event_name") == "Stop":
+        return _reviewers(store, event)
+    for path, agent, pair in _completed(client, event, completed):
+        if not re.fullmatch("[a-f0-9]{24}", pair):
+            continue
+        with store.db() as db:
+            owner = db.execute(
+                """SELECT 1 FROM runs r JOIN pair_sessions s
+                  ON s.turn=json_extract(r.data,'$.opportunity')
+                  WHERE r.id=? AND s.session=? AND json_extract(r.data,'$.client')=?
+                  AND json_extract(r.data,'$.cli_pair') AND json_extract(r.data,'$.a.status')='ok'
+                  AND json_extract(r.data,'$.a.usage_source') IS NULL""",
+                (pair, digest(sid), client),
+            ).fetchone()
+        if not owner:
+            continue
+        read = _claude if client == "claude" else _codex
+        with suppress(
+            OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, RecursionError
+        ):
+            usage = read(path, sid, agent, pair)
+            if usage:
+                with store.edit(pair) as row:
+                    a = row["a"]
+                    if a.get("usage_source"):
+                        continue
+                    if a.get("model_conflict"):
+                        for key in ("model", "models", "model_source"):
+                            usage.pop(key, None)
+                        usage["model_incomplete"] = True
+                    elif usage.get("model") and a.get("model"):
+                        a["host_model"] = a["model"]
+                    if client == "claude" and "host_total_tokens" in a:
+                        a.setdefault("host_reported_tokens", a["host_total_tokens"])
+                    a.update(usage, host_total_tokens=usage["input"] + usage["output"])

@@ -164,7 +164,7 @@ def observe(store, cfg, session, turn, since, path):
     _record(store, trees, session, turn, since, paths, checks, kind=kind)
 
 
-def _codex_checks(event, since):
+def _codex_checks(event, since, completed):
     """Codex Bash hooks expose stdout only. Join this turn's commands to host exit headers."""
     from .observe import _seek_recent
 
@@ -186,7 +186,11 @@ def _codex_checks(event, since):
     with path.open("rb") as stream:
         _seek_recent(stream, since)
         for line in stream:
-            if b'"turn_context"' not in line and b'"function_call' not in line:
+            if (
+                b'"turn_context"' not in line
+                and b'"function_call' not in line
+                and b"<subagent_notification>" not in line
+            ):
                 continue
             try:
                 record = json.loads(line)
@@ -198,6 +202,29 @@ def _codex_checks(event, since):
             if kind == "turn_context":
                 active = data.get("turn_id") == turn
                 calls.clear()
+            if (
+                active
+                and kind == "response_item"
+                and data.get("type") == "message"
+                and data.get("role") == "user"
+            ):
+                for block in data.get("content") or []:
+                    text = block.get("text") if isinstance(block, dict) else None
+                    match = (
+                        re.fullmatch(
+                            r"\s*<subagent_notification>(.*)</subagent_notification>\s*",
+                            text,
+                            re.DOTALL,
+                        )
+                        if isinstance(text, str)
+                        else None
+                    )
+                    if match:
+                        note = arguments(match[1])
+                        if isinstance(note.get("agent_path"), str) and isinstance(
+                            note.get("status"), dict
+                        ):
+                            completed[note["agent_path"]] = note["status"]
             call = data.get("call_id")
             if not active or kind != "response_item" or not isinstance(call, str) or not call:
                 continue
@@ -273,7 +300,12 @@ def cli_event(folder, cfg, session, event, edit=None):
     if not eligible:
         return
     if not edit and not checks:
-        checks = _codex_checks(event, eligible[1])
+        completed = {}
+        checks = _codex_checks(event, eligible[1], completed)
+        if completed:
+            from .native_usage import collect
+
+            collect(folder, "codex", event, completed)
     if paths or checks:
         _record(store, trees, session, *eligible, paths, checks, cli=True)
 

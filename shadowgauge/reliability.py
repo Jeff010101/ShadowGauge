@@ -36,6 +36,10 @@ def diagnose(message, http=None, *, host=False):
         return dict(out, reason="unsupported_parameter", parameter="input")
     if "unsupported_reasoning_context" in text:
         return dict(out, reason="unsupported_parameter", parameter="reasoning.context")
+    if re.search(
+        r"\bmessages(?:\.\d+|\[\d+\])\.output_config:\s*extra inputs are not permitted", text
+    ):
+        return dict(out, reason="unsupported_parameter", parameter="messages[].output_config")
     if "deprecated" in text and (param or "parameter" in text):
         reason = "deprecated_parameter"
     elif "unknown_parameter" in text or "unrecognized request argument" in text:

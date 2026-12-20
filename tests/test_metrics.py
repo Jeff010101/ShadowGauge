@@ -320,6 +320,18 @@ class JudgeComparisonTests(unittest.TestCase):
                 self.assertEqual(judge_group(row), expected)
                 self.assertEqual(primary_comparison(row), expected == "neither")
 
+    def test_client_alias_cannot_establish_distinct_model_against_response(self):
+        from shadowgauge.shadow_review import parent_group
+
+        row = self.row(cli_pair=True, judge_model_source="post_tool_use")
+        row["parent_model"] = row["judge_model"]
+        row["a"]["model_source"] = "response"
+        self.assertEqual(judge_group(row), "unknown")
+        self.assertEqual(parent_group(row), "unknown")
+        self.assertFalse(primary_comparison(row))
+        row["judge_model_source"] = "response"
+        self.assertTrue(primary_comparison(row))
+
     def test_mixed_worker_models_must_all_differ_from_the_reviewer(self):
         from shadowgauge.shadow_review import parent_group, parent_overlap
 
