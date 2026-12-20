@@ -58,6 +58,55 @@ class ShadowAgentTests(unittest.TestCase):
         self.assertNotIn("request_id", info)
         self.assertNotIn("request_time", info)
 
+    def test_replacements_become_complete_files_for_both_workers(self):
+        request = {
+            "action": "finish",
+            "files": {
+                "a.py": [{"old": "1\r\n", "new": "12\r\n"}, {"old": "12", "new": "3"}],
+                "new.py": "new\r\n",
+            },
+        }
+        base = {"a.py": "x = 1\n", "new.py": None}
+        expected = {"files": {"a.py": "x = 3\n", "new.py": "new\n"}, "answer": ""}
+        self.assertEqual(sa.step(base, {}, request), expected)
+        result = sa.agent(
+            {**self.cfg, "unified": True},
+            "Edit",
+            base,
+            self.started,
+            lambda: True,
+            lambda *_: {"status": "ok", "content": request},
+        )
+        self.assertEqual(result["content"], expected)
+        self.assertEqual(base["a.py"], "x = 1\n")
+
+    def test_replacements_are_atomic_scoped_and_unambiguous(self):
+        base = {"a": "aaa", "b": "b", "empty": None}
+        for path, edits in [
+            ("a", []),
+            ("a", [{}]),
+            ("a", [{"old": "a", "new": 1}]),
+            ("a", [{"old": old, "new": ""} for old in ("aaa", "missing")]),
+            ("a", [{"old": "aa", "new": "overlap"}]),
+            ("a", [{"old": "", "new": "ambiguous"}]),
+            ("empty", [{"old": "abc", "new": "def"}]),
+            ("outside", [{"old": "abc", "new": "def"}]),
+        ]:
+            state = {}
+            with self.subTest(path=path, edits=edits), self.assertRaises(ValueError):
+                sa.step(base, state, {"action": "finish", "files": {"b": "new", path: edits}})
+            self.assertFalse(state["overlay"])
+        patch = {"action": "finish", "files": {"a": [{"old": "aaa", "new": "bbb"}]}}
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            sa.step(base, {}, patch, task="Read-only review")
+
+    def test_replacements_use_the_current_overlay_after_a_test(self):
+        state = {}
+        with mock.patch.object(sa, "check", return_value="pass"):
+            sa.step({"a": "old"}, state, {"action": "test", "files": {"a": "draft"}})
+        patch = {"action": "finish", "files": {"a": [{"old": "draft", "new": "final"}]}}
+        self.assertEqual(sa.step({"a": "old"}, state, patch)["files"], {"a": "final"})
+
     def test_unified_worker_can_test_but_cannot_publish_scratch(self):
         cfg = {**self.cfg, "unified": True}
         files = {"a.py": "x = 2", "test_sandbox.py": "pass"}

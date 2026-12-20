@@ -392,8 +392,11 @@ def brief(task, base, state):
             'Return exactly one JSON object {"action":"finish","files":{},"answer":"..."} '
             "with escaped newlines and quotes. No text outside the JSON object."
             if _REVIEW.match(task)
-            else "For proposed edits, even when told not to apply them, put complete updated files "
-            'in {"action":"finish","files":{"path":"complete text"},"answer":""}. '
+            else "For small edits to existing files, prefer exact replacements: "
+            '{"action":"finish","files":{"path":[{"old":"unique exact text","new":"replacement"}]}}. '
+            "Each old string must occur exactly once in the current text. Apply edits in order. "
+            "For new files or larger edits, send complete updated files as strings instead. "
+            "Use only exact keys from sources. Keep the answer outside files. "
             "This replaces code fences and edit blocks requested as a delivery format. "
             "Virtual tests use in-memory Python unittest with no project filesystem, writable "
             "temp directory or installed project dependencies. Leave integration runs to the parent. "
@@ -410,10 +413,31 @@ def action_reason(error):
         "outside snapshot": "outside_snapshot",
         "repeated action": "repeated_action",
         "invalid proposal": "invalid_proposal",
+        "nonunique replacement": "nonunique_replacement",
         "read-only task cannot propose edits": "read_only_edit",
         "empty proposal": "empty_proposal",
         "unknown action": "unknown_action",
     }.get(str(error), "invalid_action")
+
+
+def _expand(text, edits):
+    """Expand exact replacements in memory before either proposal reaches the reviewer."""
+    if not isinstance(text, str) or not edits:
+        raise ValueError("invalid proposal")
+    for edit in edits:
+        if not isinstance(edit, dict) or edit.keys() != {"old", "new"}:
+            raise ValueError("invalid proposal")
+        old, new = edit["old"], edit["new"]
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError("invalid proposal")
+        old = old.replace("\r\n", "\n")
+        pos = text.find(old)
+        if pos < 0 or pos != text.rfind(old):
+            raise ValueError("nonunique replacement")
+        text = text.replace(old, new.replace("\r\n", "\n"), 1)
+    if not safe(text):
+        raise ValueError("invalid proposal")
+    return text
 
 
 def step(base, state, action, *, task=""):
@@ -443,7 +467,9 @@ def step(base, state, action, *, task=""):
         if (
             not isinstance(changed, dict)
             or not isinstance(answer, str)
-            or not all(isinstance(k, str) and isinstance(v, str) for k, v in changed.items())
+            or not all(
+                isinstance(k, str) and isinstance(v, (str, list)) for k, v in changed.items()
+            )
         ):
             raise ValueError("invalid proposal")
         if (changed or overlay) and _REVIEW.match(task):
@@ -457,7 +483,11 @@ def step(base, state, action, *, task=""):
             )
         ):
             raise ValueError("outside snapshot")
-        overlay.update({k: v.replace("\r\n", "\n") for k, v in changed.items() if k in base})
+        changed = {
+            k: _expand(files.get(k), v) if isinstance(v, list) else v.replace("\r\n", "\n")
+            for k, v in changed.items()
+        }
+        overlay.update({k: v for k, v in changed.items() if k in base})
         if label == "finish":
             if not (overlay or answer.strip()):
                 raise ValueError("empty proposal")
