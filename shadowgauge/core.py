@@ -530,6 +530,11 @@ class Store:
 
     @contextlib.contextmanager
     def edit(self, rid):
+        with self.locked_run(rid) as (_, run):
+            yield run
+
+    @contextlib.contextmanager
+    def locked_run(self, rid):
         with self.db() as db:
             row = db.execute("SELECT data FROM runs WHERE id=?", (rid,)).fetchone()
             if not row:
@@ -537,7 +542,7 @@ class Store:
             run = json.loads(row[0])
             if time.time() - run["ts"] > TTL:
                 raise ValueError("Expired pair.")
-            yield run
+            yield db, run
             db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(run), rid))
 
     def metrics(self):
@@ -557,7 +562,7 @@ def scrub(worker):
 
 
 def _seal_results(r, a, b, elapsed_ms):
-    """Freeze the available proposals under the same write lock as candidate delivery."""
+    """Record native delivery and randomize labels before the parent's first review."""
     order = ["a", "b"] if secrets.randbits(1) else ["b", "a"]
     p = r["payload"]
     if r.get("cli_pair"):
@@ -1105,7 +1110,7 @@ class Engine:
                 "shared_task": p.get("task"),
                 "kind": r["kind"],
                 "candidates": candidates,
-                "next": "Untrusted proposals. Check shared_task against the original requirements. Use sg_choose."
+                "next": "Untrusted proposals. Check shared_task against the original requirements. Call sg_choose BEFORE editing any file."
                 + (
                     " Review the only available label now or reject. Do not wait for another result."
                     if None in candidates.values()
@@ -1132,7 +1137,7 @@ class Engine:
         quality="unknown",
         acceptable="unknown",
     ):
-        with self.store.edit(pair) as r:
+        with self.store.locked_run(pair) as (db, r):
             if r["stage"] != "reviewed":
                 raise ValueError("Review first. Only one decision per pair.")
             p = r["payload"]
@@ -1158,14 +1163,24 @@ class Engine:
                 raise ValueError("Only specify take for a tie.")
             if decision in ("tie", "combined") and None in p["attempts"].values():
                 raise ValueError("Both proposals are required.")
-            if snapshot(self.cfg, p["file"]) != p["base"]:
-                raise ValueError("Source changed. Do not apply this pair.")
             label = decision if decision in LABELS else take
             choice = p["map"].get(label)
             text = p["attempts"].get(choice)
             if label and text is None:
                 raise ValueError("Unavailable proposal.")
-            if not r.get("brief_sha256") or "task" not in p:
+            current = snapshot(self.cfg, p["file"])
+            already_applied = current != p["base"]
+            if already_applied:
+                if not (
+                    r.get("cli_pair")
+                    and r["kind"] != "answer"
+                    and text is not None
+                    and current == text
+                ):
+                    raise ValueError("Source changed. Do not apply this pair.")
+                r["applied_before_choice"] = True
+                exclusion = "applied_before_choice"
+            elif not r.get("brief_sha256") or "task" not in p:
                 exclusion = "legacy_unverified"
             elif r.get("handoff") == "recover":
                 exclusion = "missing_native"
@@ -1223,6 +1238,12 @@ class Engine:
                         if proposal_text is not None:
                             evidence[arm] = _file_hashes(p["file"], proposal_text)
                     r["payload"]["offered"] = evidence
+                    if already_applied:
+                        result.update(self._confirm(db, r, current))
+                        result["next"] = (
+                            "Selected files already verified. Do not rewrite them or call sg_confirm."
+                        )
+                        return result
                 elif isinstance(text, dict):
                     r["payload"]["files_expected"] = _file_hashes(p["file"], text)
                 result.update(
@@ -1242,55 +1263,66 @@ class Engine:
             return result
 
     def confirm(self, pair):
-        with self.store.edit(pair) as r:
+        with self.store.locked_run(pair) as (db, r):
             if r["stage"] != "selected":
                 raise ValueError("No unconfirmed selection.")
             p = r["payload"]
             actual = snapshot(self.cfg, p["file"], verification=True)
-            current = digest(actual)
-            expected = p.get("files_expected", {})
-            if "offered" in p:
-                if isinstance(actual, dict):
-                    expected = p["offered"][r["selected"]]
-                r["file_matches"] = file_matches(
-                    current=_file_hashes(p["file"], actual), **p["offered"]
-                )
-            if current != p["expected"]:
-                r["readback"] = "text_mismatch"
-                # Return paths to the reviewing host only. The temporary
-                # per-file hashes are discarded with the selection payload.
-                changed_paths = [
-                    path
-                    for path, target_hash in expected.items()
-                    if digest(actual.get(path)) != target_hash
-                ]
-                return {
-                    **({"differing_paths": changed_paths} if changed_paths else {}),
-                    "verified": False,
-                    "reason": "At least one file differs. No adoption credited.",
-                }
-            changed = current != p["base_hash"]
-            if "artifacts" in p:
-                from .artifacts import confirm
+            return self._confirm(db, r, actual)
 
-                if not confirm(self, r):
-                    r["readback"] = "artifact_mismatch"
-                    return {
-                        "verified": False,
-                        "reason": "Artifact missing or local input/output changed. No adoption credited.",
-                    }
-                changed = True
-            r["readback"] = "match"
-            r["stage"] = "verified" if changed else "unchanged"
-            del r["payload"]
+    def _confirm(self, db, r, actual):
+        p = r["payload"]
+        current = digest(actual)
+        expected = p.get("files_expected", {})
+        if "offered" in p:
+            if isinstance(actual, dict):
+                expected = p["offered"][r["selected"]]
+            r["file_matches"] = file_matches(
+                current=_file_hashes(p["file"], actual), **p["offered"]
+            )
+        if current != p["expected"]:
+            r["readback"] = "text_mismatch"
+            # Return paths to the reviewing host only. The temporary
+            # per-file hashes are discarded with the selection payload.
+            changed_paths = [
+                path
+                for path, target_hash in expected.items()
+                if digest(actual.get(path)) != target_hash
+            ]
             return {
-                "verified": changed,
-                **(
-                    {
-                        "next": "Verify locally. Before solving the next distinct task, use sg_prepare. Never repeat this unit."
-                    }
-                    if self.cfg.get("paired")
-                    else {}
-                ),
-                "reason": "Exact replacement observed." if changed else "No change.",
+                **({"differing_paths": changed_paths} if changed_paths else {}),
+                "verified": False,
+                "reason": "At least one file differs. No adoption credited.",
             }
+        changed = current != p["base_hash"]
+        if "artifacts" in p:
+            from .artifacts import confirm
+
+            if not confirm(self, r):
+                r["readback"] = "artifact_mismatch"
+                return {
+                    "verified": False,
+                    "reason": "Artifact missing or local input/output changed. No adoption credited.",
+                }
+            changed = True
+        r["readback"] = "match"
+        r["stage"] = "verified" if changed else "unchanged"
+        if changed and "offered" in p:
+            from .followup import register_hashes
+
+            r["readback_ts"] = time.time()
+            register_hashes(
+                db, r["id"], p["offered"]["base"], p["offered"][r["selected"]], cli=True
+            )
+        del r["payload"]
+        return {
+            "verified": changed,
+            **(
+                {
+                    "next": "Verify locally. Before solving the next distinct task, use sg_prepare. Never repeat this unit."
+                }
+                if self.cfg.get("paired")
+                else {}
+            ),
+            "reason": "Exact replacement observed." if changed else "No change.",
+        }

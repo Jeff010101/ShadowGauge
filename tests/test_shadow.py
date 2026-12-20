@@ -48,7 +48,7 @@ class ShadowFlow(unittest.TestCase):
             db.execute("INSERT INTO nudges VALUES('tag',?,'eligible',0)", (self.ts - 1,))
             db.execute("INSERT INTO pair_sessions VALUES(?,'test','tag',NULL,0)", (self.s,))
         self.add("session.start", sessionId=self.sid, context={"cwd": str(self.root)})
-        self.prompt = "Explain the unique calculation marker 5467."
+        self.prompt = "Explain the unique calculation marker prompt-sentinel-5467."
         self.add(
             "tool.execution_start",
             toolName="task",
@@ -369,7 +369,7 @@ class ShadowFlow(unittest.TestCase):
         self.assertIn("judge-1", exported)
         for data in (html, exported, json.dumps(rows)):
             self.assertNotIn("Private", data)
-            self.assertNotIn("5467", data)
+            self.assertNotIn("prompt-sentinel-5467", data)
 
     def test_pause_wrong_session_opt_out_and_empty_agent_are_inert(self):
         with patch("shadowgauge.shadow_agent.agent") as work:

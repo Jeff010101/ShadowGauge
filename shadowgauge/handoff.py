@@ -477,10 +477,12 @@ def record_readback(store, rid, unit, current):
             AND COALESCE(json_extract(data,'$.verified'),0)=0""",
             (selected, json.dumps(selected in ("a", "b")), time.time(), json.dumps(counts), rid),
         )
-        if updated.rowcount and selected in ("a", "b"):
+        if updated.rowcount and selected in ("a", "b", "same"):
             from .followup import register
 
-            register(db, rid, unit["base"], unit[selected]["files"], unit)
+            register(
+                db, rid, unit["base"], a if selected == "same" else unit[selected]["files"], unit
+            )
         if selected in ("a", "b", "same"):
             db.execute("UPDATE units SET data=json_set(data,'$.settled',1) WHERE id=?", (rid,))
     return selected

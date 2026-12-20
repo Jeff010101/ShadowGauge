@@ -212,15 +212,24 @@ class CliPairsTest(unittest.TestCase):
         self.assertTrue(obs["ready"])
         self.assertGreaterEqual(obs["lead_ms"], 0)
 
-    def test_late_candidate_falls_back_to_native(self):
+    def test_candidate_arriving_before_first_review_uses_original_blind_order(self):
         rid, _ = self._begin()
         self._submit(rid)
         row = self._row(rid)
         self.assertEqual(row["handoff"], "native")
         self.assertEqual(row["presented_first"], "a")
         self.assertIsNone(row["payload"]["attempts"]["b"])
+        labels = row["payload"]["map"]
         cli_pairs.run(self.folder, rid)
         row = self._row(rid)
+        self.assertEqual(row["handoff"], "review")
+        self.assertEqual(row["presented_first"], labels["X"])
+        self.assertEqual(row["payload"]["map"], labels)
+        self.assertGreater(row["candidate_finished"], row["cutoff"])
+        review = self.engine.review(rid)
+        self.assertTrue(all(review["candidates"].values()))
+        self.assertEqual(self.engine.review(rid), review)
+        self.assertEqual(cli_pairs.observation(self._row(rid))["handoff"], "review")
         self.assertEqual(row["b"]["status"], "ok")
         self.assertNotIn("candidate", row["payload"])
         self.assertIn("candidate_finished", row)
@@ -240,9 +249,12 @@ class CliPairsTest(unittest.TestCase):
     def test_no_credit_for_fallback(self):
         rid, _ = self._begin()
         self._submit(rid)
+        offered = self.engine.review(rid)
         cli_pairs.run(self.folder, rid)
         b_label = self._label(rid, "b")
         review = self.engine.review(rid)
+        self.assertEqual(review, offered)
+        self.assertEqual(self._row(rid)["handoff"], "native")
         self.assertIsNone(review["candidates"][b_label])
         with self.assertRaises(ValueError):
             self.engine.choose(rid, b_label, "late", alignment="matched")
@@ -488,6 +500,187 @@ class CliPairsTest(unittest.TestCase):
         outcome = cli_pairs.observation(self._row(rid))
         self.assertFalse(outcome["verified"])
         self.assertEqual(outcome["selected"], "same")
+
+    def test_already_applied_cli_files_require_exact_match_to_explicit_label(self):
+        (self.root / "extra.py").write_text(BASE)
+        files = {"app.py": NATIVE, "extra.py": "x=2"}
+        ticket = self.engine.prepare(
+            paths=list(files), task="Update both functions.", kind="fix", opportunity=self.handle
+        )["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        self.worker.worker(
+            rid, files=[{"path": k, "content": v} for k, v in files.items()], context="shared_only"
+        )
+        self.engine.review(rid)
+        a = self._label(rid, "a")
+        (self.root / "app.py").write_text(NATIVE)
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            self.engine.choose(rid, a, "partial", alignment="matched")
+        (self.root / "extra.py").write_text("other=1")
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            self.engine.choose(rid, a, "other", alignment="matched")
+        (self.root / "extra.py").write_text(files["extra.py"])
+        with self.assertRaisesRegex(ValueError, "Source changed"):
+            self.engine.choose(rid, "reject", "skip", alignment="matched")
+        result = self.engine.choose(rid, a, "chosen", alignment="matched")
+        self.assertTrue(result["verified"])
+        self.assertNotIn("files", result)
+        row = self._row(rid)
+        self.assertNotIn("payload", row)
+        self.assertEqual(row["file_matches"]["a"], 2)
+        self.assertTrue(row["applied_before_choice"])
+        self.assertFalse(row["score_eligible"])
+        self.assertIsNone(cli_pairs.observation(row)["parent_vote"])
+
+    def test_launch_failure_is_not_a_missed_delegation(self):
+        self.spawn.return_value = False
+        rid, _ = self._begin()
+        obs = cli_pairs.observation(self._row(rid))
+        stats = shadow_review.funnel([obs], {}, [(0, "eligible", 1, self.turn)])
+        self.assertEqual(stats["reasons"], {"launch_failed": 1})
+
+    def _adopt_for_followup(self):
+        rid, _ = self._begin()
+        cli_pairs.run(self.folder, rid)
+        self._submit(rid)
+        self.engine.review(rid)
+        self.engine.choose(rid, self._label(rid, "a"), "native", alignment="matched")
+        (self.root / "app.py").write_text(NATIVE)
+        self.assertTrue(self.engine.confirm(rid)["verified"])
+        return rid
+
+    def _hook(self, kind, **kwargs):
+        event = {"session_id": "sid-1", "cwd": str(self.root), "hook_event_name": kind}
+        return hosts.host_event(
+            self.folder,
+            self.cfg,
+            {**event, **kwargs},
+            kind == "UserPromptSubmit",
+            kind != "UserPromptSubmit",
+        )
+
+    def test_claude_followup_separates_failed_tests_from_failed_launches(self):
+        rid = self._adopt_for_followup()
+        check = {"tool_name": "Bash", "tool_input": {"command": "python3 -m unittest discover"}}
+        done = {"stdout": "PRIVATE", "stderr": "", "interrupted": False}
+        self._hook("PostToolUse", **check, tool_response=done)
+        self.assertNotIn("later_validation", self._row(rid))
+        self._hook("UserPromptSubmit", prompt="Change f in app.py and verify tests")
+        self._hook("PostToolUse", **check, tool_response=dict(done, interrupted=True))
+        self._hook("PostToolUseFailure", **check, error="Permission denied")
+        self._hook("PostToolUseFailure", **check, error="Exit code 127")
+        self._hook("PostToolUse", **check, tool_response=done, agent_id="child")
+        self.assertNotIn("later_validation", self._row(rid))
+        self._hook("PostToolUse", **check, tool_response=dict(done, hiddenRunFailure="tests"))
+        self.assertEqual(self._row(rid)["later_validation"], "fail")
+        target = self.root / "app.py"
+        target.write_text(BASE)
+        edit = {
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(target)},
+            "tool_response": {"filePath": str(target)},
+        }
+        self._hook("PostToolUse", **edit, agent_id="child")
+        self.assertNotIn("followup_seen", self._row(rid))
+        self._hook("PostToolUse", **edit)
+        self._hook("PostToolUse", **check, tool_response=done)
+        row = cli_pairs.observation(self._row(rid))
+        self.assertEqual((row["later_validation"], row["later_failure"]), ("pass", 1))
+        self.assertEqual((row["later_changed"], row["later_restored"]), (1, 1))
+        self.assertNotIn("PRIVATE", json.dumps(row))
+        self.assertEqual(shadow_review.handoffs([row])["followup"]["a"]["later_failure"], 1)
+        with self.engine.store.db() as db:
+            self.assertNotIn("app.py", str(list(db.execute("SELECT * FROM adopted_files"))))
+
+    def test_identical_followup_supersedes_previous_owner_without_editor_event(self):
+        first = self._adopt_for_followup()
+        self._hook("UserPromptSubmit", prompt="Update f and verify the new rule.")
+        with self.engine.store.db() as db:
+            self.handle = db.execute(
+                "SELECT handle FROM pair_sessions WHERE session=?", (digest("sid-1"),)
+            ).fetchone()[0]
+        self.timed.side_effect = [dict(CANDIDATE)]
+        second, _ = self._begin()
+        cli_pairs.run(self.folder, second)
+        self.worker.worker(second, content=CANDIDATE["content"], context="shared_only")
+        self.engine.review(second)
+        self.engine.choose(second, "tie", "same", take="X", alignment="matched")
+        (self.root / "app.py").write_text(CANDIDATE["content"])
+        self.engine.confirm(second)
+        self.assertEqual(self._row(first)["later_changed"], 1)
+        self._hook("UserPromptSubmit", prompt="Verify the current implementation")
+        self._hook(
+            "PostToolUse",
+            tool_name="Bash",
+            tool_input={"command": "pytest"},
+            tool_response={"interrupted": False, "stdout": "", "stderr": ""},
+        )
+        self.assertNotIn("later_validation", self._row(first))
+        current = cli_pairs.observation(self._row(second))
+        self.assertEqual(current["later_validation"], "pass")
+        self.assertEqual(current["selected"], "same")
+        self.assertFalse(current["verified"])
+
+    def test_codex_links_only_this_turn_and_real_exit_headers(self):
+        self.cfg.update(client="codex")
+        rid = self._adopt_for_followup()
+        self._hook("UserPromptSubmit", prompt="Update f in app.py and check it again.")
+        path = self.root.parent / "sessions" / "rollout-test-sid-1.jsonl"
+        path.parent.mkdir(parents=True)
+        data = []
+
+        def add(kind, **payload):
+            data.append(json.dumps({"type": kind, "payload": payload}))
+
+        def check(cmd, output, reply="call"):
+            add(
+                "response_item",
+                type="function_call",
+                call_id="call",
+                name="exec_command",
+                arguments=json.dumps({"cmd": cmd}),
+            )
+            add("response_item", type="function_call_output", call_id=reply, output=output)
+
+        header = "Chunk ID: 578abc\nWall time: 0.113 seconds\nProcess exited with code {}\nOriginal token count: 11\nOutput:\n"
+        add("turn_context", turn_id="previous")
+        check("pytest", header.format(1))
+        add("turn_context", turn_id="current")
+        check("pytest | tail", header.format(1))
+        check("pytest", header.format(127))
+        check("pytest", header.format(1), "different")
+        check("pytest", "untrusted stdout\n" + header.format(1))
+
+        def stop():
+            path.write_text("\n".join(data) + "\n{")
+            with mock.patch.object(
+                os, "environ", {**os.environ, "CODEX_HOME": str(self.root.parent)}
+            ):
+                self._hook("Stop", turn_id="current", transcript_path=str(path))
+
+        stop()
+        self.assertNotIn("later_validation", self._row(rid))
+        check("python3 -m unittest discover", header.format(0) + "Process exited with code 1")
+        stop()
+        self.assertEqual(self._row(rid)["later_failure"], 0)
+        check("pytest", header.format(1))
+        stop()
+        self.assertEqual(self._row(rid)["later_validation"], "fail")
+        (self.root / "app.py").write_text("x=12")
+        patch = {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: app.py\n*** End Patch\nEOF"
+            },
+        }
+        self._hook("PostToolUse", **patch, tool_response="patch failed")
+        self.assertNotIn("later_changed", self._row(rid))
+        self._hook(
+            "PostToolUse", **patch, tool_response="Success. Updated the following files:\nM app.py"
+        )
+        result = self._row(rid)
+        self.assertEqual((result["later_changed"], result["later_restored"]), (1, 0))
+        self.assertNotIn("pytest", json.dumps(result))
 
     def test_client_direct_edits_frozen_before_write_and_grouped(self):
         for client, name, args in (

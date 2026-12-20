@@ -131,6 +131,22 @@ def run(folder, rid, review=False):
         row["candidate_finished"] = time.time()
         if live and row["stage"] == "running":
             row["payload"]["candidate"] = result
+        elif (
+            live
+            and row["stage"] == "ready"
+            and row["handoff"] == "native"
+            and result.get("status") == "ok"
+            and result.get("content") is not None
+        ):
+            # The parent has only an ID. Its first review takes this same lock
+            # and freezes the visible labels without waiting for the candidate.
+            p = row["payload"]
+            p["attempts"]["b"] = result["content"]
+            row.update(
+                handoff="review",
+                presented_first=p["map"]["X"],
+                identical=p["attempts"]["a"] == result["content"],
+            )
     if live:
         delivered(store, cfg, row, "b", result)
 
@@ -155,6 +171,8 @@ def observation(r):
     )
     if r.get("handoff"):
         out["ready"] = not late
+    if not r.get("started") and (r.get("b") or {}).get("status") in ("stale", "launch_failed"):
+        out.setdefault("reason", r["b"]["status"])
     # The shared report uses selected for file evidence. A vote alone has no readback.
     out.pop("selected", None)
     if r["stage"] == "verified":

@@ -10,7 +10,7 @@ In unified mode **A** is the native subagent and **B** is the candidate API. Eac
 
 | Delivery | What happened | How to count it |
 | --- | --- | --- |
-| `review` | Both proposals were ready at native delivery. The parent saw X and Y in randomized order. | A live opportunity to choose. |
+| `review` | Both proposals were ready when presented to the parent as X and Y in randomized order. | A live opportunity to choose. |
 | `native` | A was usable and B was unavailable at delivery. | A fallback. A later background verdict is separate. |
 | `recover` | Only B was usable at delivery. | A recovery, with no head-to-head preference. |
 | `continue` or `stale` | Neither proposal could be offered or the initial state could no longer be verified. | Inspect the failure or scope change. |
@@ -109,7 +109,11 @@ For `--paired`, inspect `pairs.csv` for input equivalence, decision and confirma
 
 ## CLI evidence
 
-The native worker's submission closes the comparison window in unified CLI mode. A live review requires the parent to retrieve both proposals. A fallback can have a verified file match without a live choice. A later verdict describes the background reviewer only. The parent can rate both results acceptable and equal while choosing just one. Identical files do not establish which arm supplied the edit.
+In unified CLI mode, the first `sg_review` fixes which proposals the parent sees. The parent never waits for a missing candidate. `B lead ms` still measures completion relative to native submission. A negative lead can accompany a live review if B finished while the parent was retrieving the pair. Repeated reviews cannot add a candidate.
+
+`Applied before choice` marks files already matching the entire explicitly chosen edit at `sg_choose`. ShadowGauge records the match without offering another write. It excludes these out-of-order decisions from the scored MCP pairs. A fallback can have a verified file match without a live choice. Identical files cannot identify the author.
+
+On later eligible turns in the same chat, structured editor events or a new verified write can identify a revision or restoration. An exact match to both proposals replaces the earlier file record without crediting either worker. Codex checks use the current turn's local execution headers and matching command IDs. Claude Code checks use completed foreground shell events, including reported test failures. ShadowGauge stores the outcome without the command or its output. Compound commands, background jobs and missing evidence can leave the outcome unknown. One check can cover multiple tasks in the same adopted turn.
 
 Model and token fields depend on the host. A model name reported by a client may describe a configured route. A missing identity or bill remains unknown. An API compatibility failure affects delivery statistics and cannot establish implementation quality.
 

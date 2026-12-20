@@ -669,6 +669,7 @@ def shadow_section(summary, rows, folder):
         "Accepted despite failed checks",
         "Linked worktree",
         "Partial inputs",
+        "Applied before choice",
     ]
     for role in ("Judge", "Audit"):
         extra.extend([f"{role} known tokens", f"{role} calls with usage", f"{role} calls"])
@@ -710,6 +711,7 @@ def shadow_section(summary, rows, folder):
                 v(", ".join(test_conflicts(row))),
                 v(row.get("linked_worktree")),
                 v(row.get("partial_inputs")),
+                v(row.get("applied_before_choice")),
             ]
         )
         for role in ("judge", "audit"):

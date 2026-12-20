@@ -26,7 +26,7 @@ Developer → parent agent → task and initial files
                              ├─ A · native subagent
                              └─ B · candidate API
                                       ↓
-             At native delivery, is B ready?
+             Is B ready when the parent receives the proposals?
                ├─ Yes → parent reviews anonymous X and Y
                └─ No  → parent continues with A, B is evaluated later
                                       ↓

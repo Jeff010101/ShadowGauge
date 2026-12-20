@@ -65,7 +65,7 @@ def install_hooks(files, old, client, base, folder, *, unified=False):
             if name == "PreToolUse":
                 entry["matcher"] = "^(Write|Edit|MultiEdit|apply_patch|Bash)$"
             elif name == "PostToolUseFailure":
-                entry["matcher"] = "^Agent$"
+                entry["matcher"] = "^(Agent|Bash)$"
             elif name == "PostToolUse":
                 tools = "Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose)"
                 if unified:
@@ -195,6 +195,31 @@ def _agent_usage(folder, session, event):
         )
 
 
+def _edit_event(event):
+    """Map only structured edit targets. Never interpret general shell commands."""
+    name, args = event.get("tool_name"), event.get("tool_input")
+    if name == "Bash" and isinstance(args, dict):
+        command = args.get("command")
+        if not isinstance(command, str) or not re.match(r"^\s*apply_patch\s*<<", command):
+            return
+        name = "apply_patch"
+    if name == "apply_patch":
+        if isinstance(args, str):
+            args = {"input": args}
+        elif isinstance(args, dict) and "command" in args:
+            args = {"input": args["command"]}
+    elif name in ("Write", "Edit", "MultiEdit") and isinstance(args, dict):
+        args = {"path": args.get("file_path")}
+    else:
+        return
+    if isinstance(args, dict):
+        return {
+            "sessionId": event["session_id"],
+            "toolName": TOOLS.get(name, name),
+            "toolArgs": args,
+        }
+
+
 def host_event(folder, cfg, event, followup, tool):
     from .continuous import invalidate, on_event
 
@@ -267,39 +292,31 @@ def host_event(folder, cfg, event, followup, tool):
     if cfg.get("unified") and tool:
         from .continuous import _capture_event
         from .core import digest
+        from .followup import cli_event
         from .handoff import capture, checkpoint
         from .shadow import dispatched
 
         session = digest(sid)
         if expected == "Stop":
             checkpoint(folder, cfg, session)
+            cli_event(folder, cfg, session, event)
             return {}
         name = event.get("tool_name")
+        if expected == "PostToolUseFailure" and name == "Bash":
+            cli_event(folder, cfg, session, event)
+            return {}
         if expected == "PostToolUseFailure" or name in ("wait_agent", "multi_agent_v1wait_agent"):
             from .reliability import cli_failure
 
             cli_failure(folder, session, event)
             return {}
         if expected == "PreToolUse":
-            args = event.get("tool_input")
-            if name == "Bash":
-                # Codex can dispatch the structured patch as a shell heredoc.
-                # Never execute shell text or infer paths from arbitrary commands.
-                command = args.get("command") if isinstance(args, dict) else None
-                if not isinstance(command, str) or not re.match(r"^\s*apply_patch\s*<<", command):
-                    return {}
-                name = "apply_patch"
-            if name == "apply_patch":
-                if isinstance(args, str):
-                    args = {"input": args}
-                elif isinstance(args, dict) and "command" in args:
-                    args = {"input": args["command"]}
-            if not isinstance(args, dict):
-                return {}
-            if name in ("Write", "Edit", "MultiEdit"):
-                args = {"path": args.get("file_path")}
-            mapped = {"sessionId": sid, "toolName": TOOLS.get(name, name), "toolArgs": args}
-            return _capture_event(folder, cfg, session, "edit", capture, mapped)
+            mapped = _edit_event(event)
+            if mapped:
+                return _capture_event(folder, cfg, session, "edit", capture, mapped)
+            return {}
+        if name in ("Bash", "Write", "Edit", "MultiEdit", "apply_patch"):
+            cli_event(folder, cfg, session, event, _edit_event(event))
         if name == DELEGATE[cfg["client"]]:
             dispatched(folder, session)
             if name == "Agent":
