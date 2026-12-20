@@ -56,7 +56,7 @@ def spawn(folder, cfg, *args):
     return True
 
 
-def dispatched(folder, session, ticket=None):
+def dispatched(folder, session, ticket=None, child=None):
     """Count logical delegations, including launches that never produced a record."""
     path = folder / "metrics.sqlite"
     if not path.is_file():
@@ -68,14 +68,12 @@ def dispatched(folder, session, ticket=None):
         current = db.execute(
             "SELECT turn FROM pair_sessions WHERE session=?", (session,)
         ).fetchone()
-        if not current or not current[0]:
-            return
-        turn = current[0]
+        turn = current[0] if current else None
         if (
             ticket
             and db.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_dispatches'").fetchone()
         ):
-            from .core import digest
+            from .core import TTL, digest
 
             key = digest(ticket)
             receipt = db.execute(
@@ -85,9 +83,27 @@ def dispatched(folder, session, ticket=None):
             ).fetchone()
             if receipt:
                 original, seen, owner, turn = receipt
-                if seen or owner != session:
+                if owner != session:
+                    return
+                if isinstance(child, str) and child:
+                    # A wait or notification may arrive after the ticket has rotated.
+                    db.execute("""CREATE TABLE IF NOT EXISTS cli_agents(
+                        id TEXT PRIMARY KEY, dispatch TEXT, replacement INTEGER, ts REAL)""")
+                    db.execute("DELETE FROM cli_agents WHERE ts<?", (time.time() - TTL,))
+                    db.execute(
+                        "INSERT OR IGNORE INTO cli_agents VALUES(?,?,?,?)",
+                        (
+                            digest(session + "\0" + child),
+                            digest(original),
+                            original != key,
+                            time.time(),
+                        ),
+                    )
+                if seen:
                     return
                 db.execute("UPDATE ticket_dispatches SET seen=1 WHERE original=?", (original,))
+        if not turn:
+            return
         db.execute(
             """INSERT INTO shadow_counts VALUES(?, ?, 1)
             ON CONFLICT(turn) DO UPDATE SET count=count+1""",

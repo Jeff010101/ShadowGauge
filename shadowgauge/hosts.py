@@ -21,6 +21,7 @@ TOOLS = {
     "StrReplace": "edit",
     "ReadFile": "read_file",
     "Bash": "view",
+    "PowerShell": "view",
     "Shell": "view",
     "Search": "search_text",
     "exec_command": "view",
@@ -67,7 +68,7 @@ def install_hooks(files, old, client, base, folder, *, unified=False):
             elif name == "PostToolUseFailure":
                 entry["matcher"] = "^(Agent|Bash)$"
             elif name == "PostToolUse":
-                tools = "Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose)"
+                tools = "Read|Grep|Glob|LS|Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|exec_command|apply_patch|mcp__shadowgauge__sg_(submit|worker|choose)"
                 if unified:
                     tools += "|Agent|spawn_agent|multi_agent_v1spawn_agent|wait_agent|multi_agent_v1wait_agent"
                 entry["matcher"] = "^(" + tools + ")$"
@@ -353,7 +354,11 @@ def host_event(folder, cfg, event, followup, tool):
         if name == DELEGATE[cfg["client"]] or (
             cfg["client"] == "codex" and name == "multi_agent_v1spawn_agent"
         ):
-            dispatched(folder, session, _dispatch_ticket(event.get("tool_input")))
+            from .tool_info import arguments
+
+            response = arguments(event.get("tool_response"))
+            child = response.get("agent_id") if cfg["client"] == "codex" else None
+            dispatched(folder, session, _dispatch_ticket(arguments(event.get("tool_input"))), child)
             if name == "Agent":
                 _agent_usage(folder, session, event)
             return {}

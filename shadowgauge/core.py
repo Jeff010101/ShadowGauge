@@ -531,8 +531,9 @@ class Store:
                     and candidate.get("content") is not None
                 ):
                     # The parent reported a missing worker result. Offer B without redispatch.
-                    ms = round(1000 * (time.time() - run["ts"]))
-                    _seal_results(run, {"status": "interrupted", "ms": ms}, candidate, ms)
+                    run["recovery_ts"] = time.time()
+                    ms = round(1000 * (run["recovery_ts"] - run["ts"]))
+                    _seal_results(run, {"status": "interrupted"}, candidate, ms)
                     db.execute(
                         "UPDATE runs SET data=? WHERE id=?",
                         (json.dumps(run), run["id"]),
@@ -585,6 +586,14 @@ class Store:
                     "UPDATE nudges SET paired=1 WHERE id=? AND reason='eligible'",
                     (tag,),
                 )
+            if run.get("cli_pair") and (ticket := run["payload"].get("ticket_hash")):
+                receipt = db.execute(
+                    """SELECT original FROM ticket_dispatches
+                    WHERE turn=? AND (original=? OR replacement=?)""",
+                    (tag, ticket, ticket),
+                ).fetchone()
+                if receipt:
+                    run["dispatch_key"] = digest(receipt[0])
             db.execute(
                 "INSERT INTO runs VALUES (?,?,?)",
                 (run["id"], run["ts"], json.dumps(run)),

@@ -130,7 +130,7 @@ In Bash use `"$py" -I "$sg" status vscode "$project"` and `"$py" -I "$sg" report
 | `shadow.parent` and `shadow.passive` | Background results for direct edits and regular subagents. |
 | `reliability` | Delivery failures, API compatibility, observed retries and time by role. |
 
-The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Failed direct calls can include a provider request ID and send time for private troubleshooting. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
+The report command prints a local HTML path. Open **API compatibility and execution reliability** or inspect `reliability.csv` beside the report. Failed direct calls can include a provider request ID and send time for private troubleshooting. For CLI retries, use the pair ID to find a failed first attempt alongside the final delivery when the client supplies enough evidence. See [how to read the evidence](personal-evaluation.md) for missing values and adoption rules. Use the `Files` columns in `shadow.csv` to check how many proposed edits reached disk intact. Partial matches leave whole-task adoption unchanged.
 
 To [recompute a saved comparison](personal-evaluation.md#recompute-a-saved-comparison) offline, run `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv`. The JSON separates parent choices from verified edits by delivery. A native fallback or API recovery can be verified without counting as a win. Use status on the original installation for dispatch coverage.
 

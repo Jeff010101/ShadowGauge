@@ -83,7 +83,7 @@ Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对
 python -I ShadowGauge.pyz report codex ../my-project --days 30
 ```
 
-打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。统一模式下，`shadow.csv` 里的 `Files` 列按文件统计哪些改动原样落盘。只匹配部分文件时，整项任务不计入已验证采纳。配对客户端另有 `pairs.csv`。
+打开输出的 HTML 路径，也可查看同目录的 `reliability.csv`。直接调用失败时，如果服务返回可识别的请求 ID，表中会记录该 ID 和发送时间。评审重试前的请求另列在 `retry_of_id` 和 `retry_of_time` 中。请求 ID 仅用于私下排查，不能单凭它判定责任。CLI 重试时，如果客户端提供了关联信息，可以按配对 ID 同时查到首次失败和最终交付。统一模式下，`shadow.csv` 里的 `Files` 列按文件统计哪些改动原样落盘。只匹配部分文件时，整项任务不计入已验证采纳。配对客户端另有 `pairs.csv`。
 
 运行 `python -I ShadowGauge.pyz score-pairs /path/to/shadow.csv` 可从单份导出文件[离线复算](personal-evaluation.md#recompute-a-saved-comparison)。JSON 按交付方式统计已验证的落盘结果，与主模型的选择分开。只交付一路时，即使已验证落盘，也不记为胜出。`late_distinct` 只计入条件可比且后台评审模型明确区别于两路执行模型的结果。导出文件仅包含已记录的委派，要查触发覆盖率请在原工作区查看 `status`。
 

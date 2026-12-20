@@ -95,6 +95,8 @@ class HandoffFlow(unittest.TestCase):
                 "stage": "offered",
                 "source": "delegate",
                 "handoff": "review",
+                "a": {"status": "ok"},
+                "b": {"status": "ok"},
                 "parity": True,
             }
             _claim(self.store, row, 0)
@@ -333,6 +335,8 @@ class HandoffFlow(unittest.TestCase):
             "ts": time.time(),
             "stage": "captured",
             "source": "delegate",
+            "a": {"status": "ok"},
+            "b": {"status": "ok"},
             "parity": True,
         }
         _claim(self.store, row, 0)
@@ -382,8 +386,8 @@ class HandoffFlow(unittest.TestCase):
             "handoff": "review",
             "parity": True,
             "parent_model": "m1",
-            "a": {"model": "m1"},
-            "b": {"model": "m2"},
+            "a": {"status": "ok", "model": "m1"},
+            "b": {"status": "ok", "model": "m2"},
             "tests": {"a": "pass/pass", "b": "pass/pass"},
         }
         _claim(self.store, r, 0)
@@ -423,8 +427,8 @@ class HandoffFlow(unittest.TestCase):
                 "handoff": "review",
                 "parity": True,
                 "parent_model": "m1",
-                "a": {"model": "m1"},
-                "b": {"model": "m2", "models": ["m2", "m3"], "calls": 2},
+                "a": {"status": "ok", "model": "m1"},
+                "b": {"status": "ok", "model": "m2", "models": ["m2", "m3"], "calls": 2},
             },
             0,
         )
@@ -995,8 +999,8 @@ class MeasurementTest(unittest.TestCase):
             "acceptable": "both",
             "quality": "equal",
             "parent_model": "p",
-            "a": {"model": "a"},
-            "b": {"model": "b"},
+            "a": {"status": "ok", "model": "a"},
+            "b": {"status": "ok", "model": "b"},
         }
         stats = handoffs([row])
         self.assertEqual(stats["answer_votes"], {"same": 1})

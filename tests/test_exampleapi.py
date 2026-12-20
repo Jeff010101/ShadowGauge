@@ -213,6 +213,12 @@ class ExampleAPICredentialTests(unittest.TestCase):
             ]
             self.unit_reply(https, json.dumps({"edits": edits}))
             out = request(self.service, multi)
+            system = json.loads(https.return_value.request.call_args.args[2])["messages"][0][
+                "content"
+            ]
+            self.assertIn(EXACT_EDITS, system)
+            self.assertNotIn('"files":', system)
+            self.assertNotIn("complete replacement", system)
             self.assertEqual(out["status"], "ok")
             self.assertEqual(out["content"], {"a.py": "x = 4\n", "b.py": "y = 5\n", "c.py": "z\n"})
             self.assertEqual(out["replacements"], 2)

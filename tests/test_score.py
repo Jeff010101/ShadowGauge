@@ -163,6 +163,22 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(live["choice"]["b"], 1)
         self.assertEqual(live["adopted"], {"a": 0, "b": 0})
 
+    def test_missing_delivery_cannot_earn_votes_or_identical_edits_a_unique_match(self):
+        path, summary = self.export(
+            [
+                pair(1, b={"input": 4}, parent_vote="b"),
+                pair(2, a={}, read_only=True),
+                pair(3, identical=True, verified=True, selected="a"),
+                pair(4, selected="b", verified=True),
+            ]
+        )
+        out = score_export(path)
+        h = summary["handoff"]
+        self.assertEqual(out["live"], dict(h["ratings"]["all"], adopted=h["adopted"]))
+        self.assertEqual(h["ratings"]["all"]["reviews"], 2)
+        self.assertEqual(h["adopted"], {"a": 0, "b": 1})
+        self.assertEqual(h["unattributed"], 1)
+
     def test_reject_incomplete_or_duplicated_rows(self):
         path, _ = self.export([pair(1), pair(1)])
         with self.assertRaisesRegex(ValueError, "duplicate"):

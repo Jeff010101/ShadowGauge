@@ -467,11 +467,18 @@ def handoffs(rows):
         r
         for r in offered
         if not r.get("applied_before_choice")
-        and all((r.get(k) or {}).get("status", "ok") == "ok" for k in "ab")
+        and all((r.get(k) or {}).get("status") == "ok" for k in "ab")
     ]
     answers = [r for r in reviews if r.get("read_only")]
     edits = [r for r in reviews if not r.get("read_only")]
-    matched = [r for r in edits if r.get("verified") and r.get("parity")]
+    matched = [
+        r
+        for r in edits
+        if r.get("verified") is True
+        and r.get("parity") is True
+        and not r.get("identical")
+        and r.get("selected") in ("a", "b")
+    ]
     votes_by_parent = Counter(map(_choice, answers))
     late = [
         r

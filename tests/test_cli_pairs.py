@@ -1632,6 +1632,92 @@ class CliPairsTest(unittest.TestCase):
         self._hook("PostToolUseFailure", **check)
         self.assertEqual(self._row(rid)["later_validation"], "fail")
 
+    def test_claude_powershell_has_the_same_single_discovery_hint_as_read(self):
+        self._hook("UserPromptSubmit", prompt="Review app.py for regressions and propose a fix.")
+        hint = self._hook("PostToolUse", tool_name="PowerShell", tool_input={"command": "private"})
+        self.assertIn("sg_prepare", str(hint))
+        self.assertNotIn("private", str(hint))
+        self.assertEqual(self._hook("PostToolUse", tool_name="Read"), {})
+
+    def test_late_failures_only_follow_the_original_tickets(self):
+        self.cfg["client"] = "codex"
+        first, rid = self._open("app.py")
+        second, sibling = self._open("app.py")
+        result = {"status": {"one": {"errored": "HTTP 400 unsupported_model"}}}
+        self._hook("PostToolUse", tool_name="wait_agent", tool_response=result)
+        for ticket, child in [(first, "one"), (second, "two")]:
+            self._hook(
+                "PostToolUse",
+                tool_name="spawn_agent",
+                tool_input={"message": f"Ticket {ticket}."},
+                tool_response={"agent_id": child},
+            )
+        continuous.invalidate(self.folder, "sid-1")
+        result["status"]["two"] = {"errored": "HTTP 400 unsupported_input_item"}
+        result["status"]["unrelated"] = {"errored": "HTTP 429"}
+        self._hook("PostToolUse", tool_name="wait_agent", tool_response=result)
+        host = reliability.collect_host(self.engine.store, None, 0)
+        rows = reliability.executions([self._row(sibling), self._row(rid)], [], host)
+        self.assertEqual(len(host), 2)
+        self.assertEqual(
+            {r["pair_id"]: r["reason"] for r in rows if r["actor"] == "host_worker"},
+            {rid[:12]: "unsupported_model", sibling[:12]: "unsupported_parameter"},
+        )
+
+    def test_recovered_claude_failure_belongs_to_its_pair_once(self):
+        ticket, rid = self._open("app.py")
+        cli_pairs.run(self.folder, rid)
+        for _ in range(2):
+            self._hook(
+                "PostToolUseFailure",
+                tool_name="Agent",
+                tool_use_id="private-call",
+                tool_input={"prompt": f"Ticket {ticket}."},
+                error="HTTP 400 unsupported_model private-echo retried 3 times",
+            )
+        self.assertEqual(self.engine.recover(ticket)["pair"], rid)
+        host = reliability.collect_host(self.engine.store, None, 0)
+        row = self._row(rid)
+        events = reliability.executions([row], [cli_pairs.observation(row)], host)
+        self.assertEqual(len(events), 2)
+        native = next(e for e in events if e["actor"] == "native")
+        self.assertEqual(native["pair_id"], rid[:12])
+        self.assertEqual(native["group"], "compatibility")
+        self.assertEqual(native["reason"], "unsupported_model")
+        self.assertEqual(native["retries"], 3)
+        self.assertIsNone(native["ms"])
+        self.assertGreaterEqual(native["before_recovery_ms"], 0)
+        self.assertEqual(shadow.counts(self.engine.store, 0), {self.turn: 1})
+        for secret in ("private-call", "private-echo", ticket):
+            self.assertNotIn(secret, json.dumps([host, events]))
+
+    def test_codex_failed_first_attempt_and_successful_retry_have_same_pair(self):
+        self.cfg["client"] = "codex"
+        t = self.engine.prepare("app.py", "Change f.", "fix", self.handle)["ticket"]
+        agent = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        self._hook(
+            "PostToolUse",
+            tool_name="spawn_agent",
+            tool_input={"message": f"Ticket {t}."},
+            tool_response=json.dumps({"agent_id": agent}),
+        )
+        for _ in range(2):
+            self._hook(
+                "PostToolUse",
+                tool_name="wait_agent",
+                tool_response={"status": {agent: {"errored": "HTTP 400 unsupported_input_item"}}},
+            )
+        ticket = self.engine.recover(t)["ticket"]
+        rid = self.worker.worker(ticket)["pair"]
+        self._submit(rid)
+        host = reliability.collect_host(self.engine.store, None, 0)
+        events = reliability.executions([self._row(rid)], [], host)
+        (failed,) = [e for e in events if e["actor"] == "host_worker"]
+        self.assertEqual((failed["pair_id"], failed["parameter"]), (rid[:12], "input"))
+        (native,) = [e for e in events if e["actor"] == "native"]
+        self.assertEqual((native["status"], native["redispatches"]), ("ok", 1))
+        self.assertNotIn(agent, json.dumps([events, host]))
+
     def test_worker_failure_is_content_free_and_deduplicated(self):
         message = "unsupported_reasoning_context secret-fragment"
         event = {"tool_response": json.dumps({"status": {"worker": {"errored": message}}})}

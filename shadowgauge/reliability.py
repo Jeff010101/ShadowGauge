@@ -40,6 +40,8 @@ def diagnose(message, http=None, *, host=False):
         r"\bmessages(?:\.\d+|\[\d+\])\.output_config:\s*extra inputs are not permitted", text
     ):
         return dict(out, reason="unsupported_parameter", parameter="messages[].output_config")
+    if "unsupported_input_item" in text:
+        return dict(out, reason="unsupported_parameter", parameter="input")
     if "deprecated" in text and (param or "parameter" in text):
         reason = "deprecated_parameter"
     elif "unknown_parameter" in text or "unrecognized request argument" in text:
@@ -137,42 +139,55 @@ def cli_failure(folder, session, event):
     import time
 
     from .core import Store, digest
-    from .shadow import _eligible
+    from .shadow import _eligible, dispatched
+    from .tool_info import arguments
 
     store = Store(folder)
-    if not _eligible(store, session):
-        return
     failures = {}
     interrupted = False
     if event.get("hook_event_name") == "PostToolUseFailure":
         if event.get("tool_name") == "Agent":
+            from .hosts import _dispatch_ticket
+
+            if ticket := _dispatch_ticket(arguments(event.get("tool_input"))):
+                dispatched(folder, session, ticket, event.get("tool_use_id"))
             interrupted = event.get("is_interrupt") is True
             failures[event.get("tool_use_id")] = "" if interrupted else event.get("error")
     else:
-        result = event.get("tool_response")
-        if isinstance(result, str):
-            try:
-                result = json.loads(result)
-            except ValueError:
-                return
-        states = result.get("status") if isinstance(result, dict) else None
+        states = arguments(event.get("tool_response")).get("status")
         if isinstance(states, dict):
             for child, state in states.items():
                 if isinstance(state, dict) and state.get("errored"):
                     failures[child] = state["errored"]
+    if not failures:
+        return
+    active = _eligible(store, session)
     for key, message in failures.items():
         if not isinstance(key, str) or not key or not isinstance(message, str):
             continue
         data = {"actor": "host_worker", "status": "interrupted" if interrupted else "failed"}
         if not interrupted:
             data["failure"] = diagnose(message, host=True)
+        identity = digest(session + "\0" + key)
         with store.db() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='cli_agents'").fetchone():
+                link = db.execute(
+                    "SELECT dispatch,replacement FROM cli_agents WHERE id=?", (identity,)
+                ).fetchone()
+                if link:
+                    data.update(dispatch_key=link[0], replacement=bool(link[1]))
+            # A previous turn's worker can finish during an unrelated prompt.
+            if not active and "dispatch_key" not in data:
+                continue
             db.execute(
                 "CREATE TABLE IF NOT EXISTS host_failures(id TEXT PRIMARY KEY,ts REAL,data TEXT)"
             )
             db.execute(
-                "INSERT OR IGNORE INTO host_failures VALUES(?,?,?)",
-                (digest(session + "\0" + key), time.time(), json.dumps(data)),
+                """INSERT INTO host_failures VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
+                SET data=json_patch(host_failures.data,excluded.data)
+                WHERE json_extract(host_failures.data,'$.dispatch_key') IS NULL
+                AND json_extract(excluded.data,'$.dispatch_key') IS NOT NULL""",
+                (identity, time.time(), json.dumps(data)),
             )
 
 
@@ -297,6 +312,11 @@ def executions(runs, background, host=None):
     """One terminal execution per actor. Tool steps are not retries."""
     host = dict(host or {})
     rows = []
+    # Failed first attempts remain visible beside a successful replacement.
+    attempts = defaultdict(list)
+    for key, failure in host.items():
+        if tag := failure.get("dispatch_key"):
+            attempts[tag].append(key)
     projected = {r["id"] for r in background if r.get("cli_pair")}
     for r in [*(r for r in runs if not r.get("cli_pair") or r["id"] not in projected), *background]:
         if r.get("fixture") or r.get("source") == "replay":
@@ -305,6 +325,18 @@ def executions(runs, background, host=None):
         a, b = r.get("a") or {}, r.get("b") or {}
         if r.get("cli_pair") and r.get("stage") == "expired" and not a.get("status"):
             a = {"status": "expired"}
+        linked = attempts.get(r.get("dispatch_key"), ())
+        for key in linked:
+            if key not in host:
+                continue
+            failure = host.pop(key)
+            if a.get("status") in ("expired", "interrupted") and failure.get("replacement") == bool(
+                r.get("retried")
+            ):
+                # Time to recovery is not worker execution time.
+                a = failure
+            else:
+                rows.append(_execution(failure["ts"], failure["actor"], failure))
         if a.get("status") and r.get("source") != "parent":
             api = r.get("mode") == "api"
             extra = host.pop(r.get("id"), {})

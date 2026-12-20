@@ -240,12 +240,12 @@ def row(
     first="a",
     **extra,
 ):
-    arm_b = {"model": b}
+    arm_b = {"model": b, "status": "ok"}
     if models is not None:
         arm_b["models"] = models
     out = {
         "parent_model": parent,
-        "a": {"model": a},
+        "a": {"model": a, "status": "ok"},
         "b": arm_b,
         "parent_vote": vote,
         "quality": quality,

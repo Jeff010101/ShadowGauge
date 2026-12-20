@@ -16,7 +16,7 @@ Use one export from the same revision. The command reads the file locally withou
 - `native_ok`, `api_ok` and `completed_pairs` track delivery. For comparable pairs, `workers` groups token totals by meter and reports missing measurements separately.
 - `live` counts comparable reviews offered before an edit was applied. `choice` counts parent decisions, including unknown choices. Identical proposals cannot earn a unique pick. `adopted` requires a verified, unique match on disk. A choice alone cannot establish adoption.
 - `distinct_reviewer` repeats the live breakdown where the reported reviewer differs from both workers. `late_verdicts` records background judgments separately. `late_distinct` requires comparable inputs, matching conditions and a background judge known to differ from both workers. Older files without `Late judge group` cannot establish this.
-- `verified_by_delivery` counts whole edits that matched exactly one proposal on disk. It separates live review, native fallback, API recovery and edits applied before selection. A single delivery can prove which edit reached disk, but gives no evidence of preference.
+- `verified_by_delivery` counts whole edits that matched exactly one proposal on disk. It separates live review, native fallback, API recovery and edits applied before selection. A single delivery can prove which edit reached disk, but gives no evidence of preference. Live ratings require an explicit successful delivery from both workers. Identical edits cannot establish which worker supplied the result.
 
 ## Follow a task
 
@@ -185,6 +185,8 @@ Cache reads and writes are already included in input. `A host counter` preserves
 `A reported models` lists distinct model IDs from worker responses when available. `response` identifies evidence from a matched Claude message. `post_tool_use` is a client label and may be a routing alias. A difference between a client label and a response ID alone cannot establish that the parent and native worker used different models.
 
 CLI worker elapsed times start at pair reservation, including process startup. The candidate's raw request duration is retained separately in the local record. If an alternate Codex worker never claims its ticket, the recovery instruction uses the client default. The original choice still describes intent. A withdrawn request is excluded from model matching. An expired pair with no native result counts as interrupted and has no inferred native duration.
+
+When a CLI reports a worker error, ShadowGauge links the launch to its assignment using the ticket and a session-specific hash of the worker or tool identifier. A known failure replaces the interruption placeholder for that attempt. A failed first attempt followed by a successful retry keeps both records under the same pair ID. Repeated notifications count once. An error with no reliable link stays separate. Recovery time does not measure how long the failed worker ran.
 
 ## Missed work
 
