@@ -158,10 +158,12 @@ def endpoint(url):
     return u
 
 
-def _local_setting(name):
-    """Read only the legacy provider's own files, never a project-supplied path."""
+def _local_setting(profile, name):
+    """Resolve one named profile under the user's config directory."""
+    if not isinstance(profile, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", profile):
+        raise ValueError("Use a profile name, not a path.")
     path = Path.home()
-    for part in (".config", "exampleapi", name):
+    for part in (".config", profile, name):
         path /= part
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             raise ValueError("Linked credential directory or file.")
@@ -174,10 +176,10 @@ class _LocalSetupError(ValueError):
     """The installed service no longer matches the local credential setup."""
 
 
-def local_endpoint():
-    """Pin legacy credentials to the HTTPS origin in the user's provider setup."""
+def local_endpoint(profile):
+    """Pin local credentials to the HTTPS origin in the user's provider setup."""
     try:
-        data = json.loads(_local_setting("setup.json").read_text(encoding="utf-8-sig"))
+        data = json.loads(_local_setting(profile, "setup.json").read_text(encoding="utf-8-sig"))
         url = data["base_url"].rstrip("/")
         origin = urlsplit(url)
         if (
@@ -200,23 +202,23 @@ def local_endpoint():
 def check_service(s):
     from .core import PRIVATE_VALUE, SENSITIVE
 
-    endpoint(s["url"])
-    for field in ("url", "model", "key_env"):
+    address = endpoint(s["url"])
+    for field in ("url", "model", "key_env", "key_source"):
         value = s.get(field, "")
-        if SENSITIVE.search(value) or PRIVATE_VALUE.search(value):
+        if not isinstance(value, str) or SENSITIVE.search(value) or PRIVATE_VALUE.search(value):
             raise ValueError("Possible credential in service settings. Use a variable name only.")
     budget = s.get("max_tokens", 0)
-    local = s.get("key_source") == "exampleapi"
-    if (local or budget == "auto") and s["url"] != local_endpoint():
-        raise _LocalSetupError(
-            "Local credentials and catalog lookup require the configured endpoint."
-        )
+    local = "key_source" in s
+    if local and s["url"] != local_endpoint(s["key_source"]):
+        raise _LocalSetupError("Local credentials require the configured endpoint.")
+    if budget == "auto" and (address.scheme != "https" or address.path != "/v1/chat/completions"):
+        raise ValueError("Catalog lookup requires an HTTPS /v1/chat/completions endpoint.")
     if budget != "auto" and (type(budget) is not int or budget < 0):
         raise ValueError("Use a nonnegative output token budget.")
     if local:
         if "key_env" in s:
             raise ValueError("Choose a single credential source.")
-    elif "key_source" in s or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s.get("key_env", "")):
+    elif not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s.get("key_env", "")):
         raise ValueError("Use an environment variable name, never a key value.")
     if re.search(r"[\x00-\x1f\x7f]", s["model"]):
         raise ValueError("Use a single-line model or routing ID.")
@@ -231,17 +233,27 @@ def check_service(s):
 def api_key(s):
     """Resolve only the explicitly selected credential, without persisting it."""
     check_service(s)
-    if s.get("key_source") != "exampleapi":
-        return os.getenv(s["key_env"])
-    try:
-        with _local_setting("key").open("rb") as stream:
-            raw = stream.read(16385)
-        if len(raw) > 16384:
+    if "key_source" in s:
+        try:
+            with _local_setting(s["key_source"], "key").open("rb") as stream:
+                raw = stream.read(16385)
+            if len(raw) > 16384:
+                return None
+            value = raw.decode("utf-8-sig")
+        except (OSError, ValueError, RuntimeError):
             return None
-        value = raw.decode("utf-8-sig").strip()
-        return value if re.fullmatch(r"[!-~]+", value) else None
-    except (OSError, ValueError, RuntimeError):
-        return None
+    else:
+        value = os.getenv(s["key_env"], "")
+    value = value.strip()
+    return value if re.fullmatch(r"[!-~]+", value) else None
+
+
+def key_available(service):
+    """Status stays readable when an installed credential profile is no longer valid."""
+    try:
+        return bool(api_key(service))
+    except _LocalSetupError:
+        return False
 
 
 class _ProposalError(ValueError):
@@ -333,7 +345,7 @@ def edited_files(base, edits, single=None):
     return result[single] if single else result
 
 
-def _exampleapi_output_limit(host, model, token, timeout):
+def _catalog_output_limit(host, model, token, timeout):
     """Read the selected route's output limit. Never send the brief or follow redirects."""
     conn = http.client.HTTPSConnection(host, timeout=min(5, timeout))
     try:
@@ -367,18 +379,18 @@ def _final_verdict(value):
     return match[1] if match else None
 
 
-def _response_id(response, token):
+def _response_id(response, token, profile):
     """Accept only known service trace formats, never message IDs or free text."""
     header = getattr(response, "getheader", None)
     if not header:
         return None
-    for name, pattern in (
-        ("x-exampleapi-request-id", r"ref_[A-Za-z0-9]{24}"),
-        (
-            "x-request-id",
-            r"(?:req_)?[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
-        ),
-    ):
+    patterns = {}
+    if profile:
+        patterns[f"x-{profile}-request-id"] = r"[a-z]{3}_[A-Za-z0-9]{24}"
+    patterns["x-request-id"] = (
+        r"(?:req_)?[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
+    )
+    for name, pattern in patterns.items():
         value = header(name)
         if isinstance(value, str) and token not in value and re.fullmatch(pattern, value):
             return value
@@ -414,8 +426,8 @@ def _request(s, brief, trace):
     budget = s.get("max_tokens", 0)
     result = {}
     if budget == "auto":
-        budget = _exampleapi_output_limit(u.hostname, s["model"], token, s["timeout"])
-        result["budget_source"] = "exampleapi_catalog" if budget else "catalog_unavailable"
+        budget = _catalog_output_limit(u.netloc, s["model"], token, s["timeout"])
+        result["budget_source"] = "model_catalog" if budget else "catalog_unavailable"
         result["output_budget"] = budget
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     system = GROUP_SYSTEM if "files" in brief else SYSTEM
@@ -484,7 +496,7 @@ def _request(s, brief, trace):
             trace["dispatched"] = True
         sock = getattr(conn, "sock", None)  # getresponse may detach a closing connection
         response = conn.getresponse()
-        if rid := _response_id(response, token):
+        if rid := _response_id(response, token, s.get("key_source")):
             trace.update(request_id=rid, request_time=sent)
         if response.status != 200:
             if response.status < 400:

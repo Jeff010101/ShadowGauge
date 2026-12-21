@@ -221,7 +221,7 @@ def _prefix(history, incoming):
     return history + incoming
 
 
-def reconstruct(events, spans):
+def reconstruct(events, spans, cfg=None):
     """Copilot emits deltas, even for a new prompt. Never mix sibling histories."""
     histories = {}
     for key, actor in events:
@@ -245,7 +245,7 @@ def reconstruct(events, spans):
             added = prefix[len(history) :]
             for m in added:
                 if m["role"] == "user":
-                    reason = _reason(m["content"])
+                    reason = _reason(m["content"], cfg)
                     if reason != "eligible":
                         raise ValueError(reason)
             outputs = _array(attrs, "output.messages")
@@ -387,9 +387,9 @@ def measure(
         from .observe import _linked_worktrees
 
         linked = _linked_worktrees(workspace) if cfg.get("include_worktrees") else ()
-        stream = briefs(context, workspace, linked, require_parent=since is not None)
+        stream = briefs(context, workspace, linked, require_parent=since is not None, cfg=cfg)
     else:
-        stream = reconstruct(calls, spans)
+        stream = reconstruct(calls, spans, cfg)
     results = []
     ready = 0
     gaps = Counter()

@@ -38,6 +38,8 @@ Use the full HTTPS endpoint ending in `/chat/completions`, a model or routing ID
 
 Set `SHADOWGAUGE_B_KEY` through your normal environment or secret manager. To reuse a different variable, pass `--key-env VARIABLE_NAME`. Supply the name only. **The editor and its child processes must inherit this variable.** A value set only in a terminal that starts after the editor will not reach existing hooks. Restart the client from the configured environment if needed.
 
+If you already keep a local service profile, use `--local-profile NAME` in place of `--url` and `--key-env`. Keep `--model`. ShadowGauge reads `~/.config/NAME/setup.json` (for example, `{"base_url":"https://api.example.com/v1"}`) and a single-line token from `~/.config/NAME/key`. The base URL accepts an HTTPS host with an optional `/v1` path. Only use a profile you control. The installed endpoint must still match before each key read. Rotating the key needs no reinstall. If an older install script used a provider-specific shortcut, replace it with this option. Existing saved profiles still work.
+
 The following examples target local VS Code Copilot. Replace the project path, URL and model. The example permits Python files in `src/` and `tests/`. A `--dry-run` checks the proposed installation and lists managed paths. It does not test credentials or contact the service.
 
 ### PowerShell
@@ -89,7 +91,7 @@ After checking the preview, run
 - If your original request says `local only` or `no network access`, automatic comparison skips it. If the parent later adds an offline tool restriction to a delegated task, that restriction is passed to both workers. It does not cancel the approved comparison. Use `pause` before confidential work.
 - In continuous pairing, `--all-tasks` includes project text selected for the task, **including hidden and Git-ignored files**. The set of files sent depends on the task. Automatic outcome observation, described below, first reads eligible project files locally. Credential stores, repository internals, detected secrets, links and raw binaries remain excluded. Use `--allow` instead for a narrower scope that respects Git exclusions. This filters files only. Task text may still contain private data. Screening cannot recognize every secret.
 - `--unified` implies continuous pairing. The default has no per-session or daily start cap. Set `--limit N` for an optional daily limit in UTC on continuous pairing starts. `--limit 0` removes it. It does not limit automatic outcome observation, readers or the total number of API requests. One comparison can use multiple API calls.
-- `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget. A source budget applies to the selected request, not to the local inventory that outcome observation reads.
+- `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. For HTTPS endpoints at `/v1/chat/completions`, `--max-output-tokens auto` first requests `/v1/models` on the same origin with the same credential. If the route lists no usable limit, ShadowGauge leaves the budget to the service. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget. A source budget applies to the selected request, not to the local inventory that outcome observation reads.
 
 ### Optional second opinion
 
@@ -262,7 +264,7 @@ Use the same endpoint and scope. Replace `vscode` with the client ID and replace
 
 | Client | ID and flags | Setup check |
 | --- | --- | --- |
-| VS Code Copilot | `vscode` · `--paired` | Review `.github` hooks and instructions, then check the project MCP server in `.vscode/mcp.json`. |
+| VS Code Copilot | `vscode` · `--unified` | Review `.github` hooks and instructions, then check the project MCP server in `.vscode/mcp.json`. |
 | Codex CLI | `codex` · `--unified` | Review `AGENTS.md` and project configuration, agent and hooks under `.codex/`. Trust the project and required tools. Enable subagents. |
 | Cursor desktop | `cursor` · `--paired` | Review `.cursor/` rules and hooks. Enable the project MCP server and check for `sg_prepare`. |
 | Cursor CLI | `cursor` · `--paired --cursor-cli` | Review the MCP permissions added to `.cursor/cli.json`. Server approval is separate. Use a separate profile from desktop. |
@@ -270,7 +272,7 @@ Use the same endpoint and scope. Replace `vscode` with the client ID and replace
 
 Start a new session after installation. For remote development, install where the agent runs and verify access to the candidate from that environment.
 
-For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. The native worker returns an ID. The first `sg_review` shows all proposals available at that instant, without waiting. Reopening the review keeps the same proposals and labels. Later responses are for background evaluation only. Generated artifacts retain the paired rendering and inspection workflow.
+For unified CLI comparisons the parent prepares an MCP ticket and the native agent redeems it. Both workers receive the same task and initial files. The native worker returns an ID. The first `sg_review` shows all proposals available at that instant, without waiting. Reopening the review keeps the same proposals and labels. Later responses are for background evaluation only. Generated artifacts use the separate paired rendering and inspection workflow, which can wait for the candidate up to its timeout.
 
 When a CLI review is excluded, look at `Input gaps` in `shadow.csv`. Alignment covers the requirements and working context of that subtask. A difference between solutions is a quality question. See [CLI evidence](personal-evaluation.md#cli-evidence) for the labels.
 

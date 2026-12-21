@@ -9,15 +9,15 @@ import time
 from pathlib import Path
 
 from .core import PRIVATE_VALUE, SENSITIVE, _read_source, collect, digest, start_request
-from .integrations import OPT_OUT
+from .integrations import OPT_OUT, service_opt_out
 from .provider import api_key
 
 MARKER = "ShadowGauge M2 | source excerpts"
 MAX_PACKET = 6800
 SKIP = re.compile(
-    r"(?i)\b(?:no[- ]?(?:upload|network|exampleapi)|local only|do not send|don't send|skip exampleapi)\b"
-    r"|\b(?:do not|don't|never|without|avoid|disable)\b.{0,24}\b(?:exampleapi|upload|sharing|offloading|network)\b"
-    r"|(?:不要|别|禁止|不用|跳过|不允许|不能).{0,12}(?:发送|上传|联网|外发|卸载|exampleapi)|仅限?本地"
+    r"(?i)\b(?:no[- ]?(?:upload|network|candidate service)|local only|do not send|don't send|skip candidate service)\b"
+    r"|\b(?:do not|don't|never|without|avoid|disable)\b.{0,24}\b(?:candidate service|upload|sharing|offloading|network)\b"
+    r"|(?:不要|别|禁止|不用|跳过|不允许|不能).{0,12}(?:发送|上传|联网|外发|卸载|candidate service)|仅限?本地"
 )
 
 
@@ -161,6 +161,7 @@ def prefetch(cfg, folder, event):
         or not prompt.strip()
         or "\0" in prompt
         or len(prompt.encode()) > (cfg.get("max_task_bytes") or 12000)
+        or service_opt_out(prompt, cfg)
         or any(rule.search(prompt) for rule in (OPT_OUT, SKIP, SENSITIVE, PRIVATE_VALUE))
     ):
         return {}

@@ -13,7 +13,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .core import PRIVATE_VALUE, SENSITIVE, _read_source
+from .core import PRIVATE_VALUE, SENSITIVE, _read_source, in_git_worktree
 from .intent import DESIGN, category
 
 MAX_FILES = 5
@@ -90,7 +90,7 @@ def _bump(stats, key, n=1):
 
 def _tracked(root, deadline, *, untracked=False):
     git = shutil.which("git")
-    if not git or Path(git).resolve().is_relative_to(root) or not (root / ".git").exists():
+    if not git or Path(git).resolve().is_relative_to(root) or not in_git_worktree(root):
         return None
     wait = 3 if deadline is None else min(3, deadline - time.monotonic())
     if wait <= 0:

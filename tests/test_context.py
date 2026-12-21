@@ -99,7 +99,7 @@ class ContextTests(unittest.TestCase):
             {"initialPrompt": "cart api_key: private-value"},
             {"initialPrompt": "unrelated"},
             {"initialPrompt": "cart local only"},
-            {"initialPrompt": "Do not use ExampleAPI for cart"},
+            {"initialPrompt": "Do not use candidate service for cart"},
         ):
             self.assertEqual(session_start(self.folder, dict(self.event, **args)), {})
         self.assertEqual(self.api.script.requests, [])

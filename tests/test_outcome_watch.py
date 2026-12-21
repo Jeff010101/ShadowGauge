@@ -173,6 +173,13 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(set(base), {"src/a.py", "src/b.py"})
         self.assertEqual(s.call_args.args[2]["inventory"], ["src/a.py", "src/b.py"])
 
+    def test_named_files_do_not_add_unrelated_substrings(self):
+        self.initial.update({"a.py": "other", "data.py": "chosen", "LICENSE": "terms"})
+        plan = {"products": {"fix": "works"}, "paths": [], "context_missing": False}
+        for task in ("Fix data.py and check LICENSE.", "修复./data.py并检查LICENSE。"):
+            (_, _, base), _ = self.call(plan, task=task)
+            self.assertEqual(base, {"data.py": "chosen", "LICENSE": "terms"})
+
     def test_revision_requires_an_explicit_quote_and_one_prior_goal(self):
         prior = ("hashed_ref", "Release times for two requests")
         task = "Redo those times with one slot"
@@ -511,6 +518,25 @@ class FinishTest(unittest.TestCase):
         self.assertIn("unmatched", judge.call_args.args[1]["evidence"])
         self.assertNotIn("artifact_only", judge.call_args.args[3])
 
+    def test_identical_proposals_keep_the_raw_choice_out_of_exclusive_vote_counts(self):
+        from shadowgauge.outcomes import summary
+
+        files = {"src/a.py": "same edit"}
+        item = {"base": self.base, "task": "fix", "a": {"files": files}, "b": {"files": files}}
+        proof = {"parent_vote": "a", "identical": True}
+        unit = work(adopted=True, edits={"src/a.py"})
+        with (
+            mock.patch.object(ow, "snapshot", return_value=files) as read,
+            mock.patch.object(ow, "assess", return_value={"status": "inconclusive"}),
+        ):
+            for current in (files, {"src/a.py": "further changes"}):
+                read.return_value = current
+                row = ow.finish(self.cfg, unit, self.planned(), ("key", item, proof), lambda: True)
+                score = summary([dict(row, actor="mixed", started=1, ended=2)], 3)
+                self.assertEqual(score["parent_votes"], {"same": 1})
+                self.assertEqual(score["verified_choices"], {})
+                self.assertEqual(proof["parent_vote"], "a")
+
     def test_later_edits_cannot_be_scored_as_the_original_pair(self):
         pair = (
             "key",
@@ -662,10 +688,6 @@ class FinishTest(unittest.TestCase):
             ],
             "interrupted",
         )
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ObserverTest(Base):
@@ -887,3 +909,7 @@ class ObserverTest(Base):
         reader = ow.reader({}, base, dict(base, **{"two.py": "old bytes"}), ask)
         reader({}, {"response_contract": "test"})
         self.assertEqual(base, {"one.py": "start", "two.py": "old bytes"})
+
+
+if __name__ == "__main__":
+    unittest.main()

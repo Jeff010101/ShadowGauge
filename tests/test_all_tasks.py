@@ -159,6 +159,42 @@ class AllTasks(unittest.TestCase):
             self.e.prepare(kind="answer", task="password: example-value")
         self.assertFalse(self.api.script.requests)
 
+    def test_active_local_profile_is_excluded_as_a_directory(self):
+        from shadowgauge.core import snapshot
+        from shadowgauge.outcome_watch import freeze
+
+        subprocess.run(["git", "init", "-q"], cwd=self.ws, check=True)
+        cfg = dict(self.cfg, paired=True, b={"key_source": "sample"})
+        private = ".config/sample/"
+        other = ".config/tool/settings.json"
+        for name in (private + "key", private + "setup.json", private + "cache.json", other):
+            file = self.ws / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("sample")
+            if name != other:
+                with self.assertRaises(ValueError):
+                    snapshot(cfg, [name])
+        inventory = freeze(cfg, None)
+        self.assertEqual(inventory[other], "sample")
+        self.assertFalse(inventory.allows_new(private + "other.json"))
+
+    def test_scoped_subdirectory_honors_parent_git_exclusions(self):
+        from shadowgauge.core import IgnoredFile, snapshot
+        from shadowgauge.indexer import _tracked
+
+        subprocess.run(["git", "init", "-q"], cwd=self.ws, check=True)
+        sub = self.ws / "package"
+        sub.mkdir()
+        (self.ws / ".gitignore").write_text("package/local.py\n")
+        (sub / "local.py").write_text("private")
+        (sub / "main.py").write_text("public")
+        cfg = dict(self.cfg, root=str(sub), paired=True, all_tasks=False, allow=["*.py"])
+        with self.assertRaises(IgnoredFile):
+            snapshot(cfg, ["main.py", "local.py"])
+        self.assertEqual(_tracked(sub, None, untracked=True), ["main.py"])
+        self.assertEqual(snapshot(cfg, ["main.py"]), {"main.py": "public"})
+        self.assertEqual(snapshot(dict(cfg, all_tasks=True), ["local.py"]), {"local.py": "private"})
+
     def test_scoped_profiles_keep_their_original_contract(self):
         self.cfg.pop("all_tasks")
         (self.ws / "doc.md").write_text("ok")
@@ -187,6 +223,13 @@ class AllTasks(unittest.TestCase):
             self.assertEqual(classify(task, True), "eligible")
         self.assertEqual(classify("不要使用 ShadowGauge", True), "opt_out")
         self.assertEqual(classify("Don't use subagents", True), "opt_out")
+        for text in (
+            "Don’t use ShadowGauge",
+            "Do not pair this change",
+            "Don't use the ShadowGauge tools",
+        ):
+            self.assertEqual(classify(text, True), "opt_out")
+        self.assertEqual(classify("Handle the case with no pair found", True), "eligible")
         uninstall(self.db, self.ws)
         self.assertEqual((self.ws / "AGENTS.md").read_text(), "Follow project policy.")
 

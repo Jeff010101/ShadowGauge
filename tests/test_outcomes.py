@@ -119,6 +119,38 @@ class Census(unittest.TestCase):
         )
         self.assertEqual(self.run_()[0].ended, 0)
 
+    def test_steering_checks_new_evidence_and_keeps_prior_gaps(self):
+        for mime, gap in (
+            ("image/png", "attachment"),
+            ("text/plain;x-vscode-display-kind=workspace", ""),
+        ):
+            correction = self.user(2, "use this", delivery="immediate")
+            correction["data"]["attachments"] = [{"mimeType": mime}]
+            self.write(
+                self.start(),
+                self.user(1, "review"),
+                correction,
+                self.asst(3, "done", "c1"),
+                self.done(4),
+            )
+            (unit,) = self.run_()
+            self.assertEqual((unit.gap, unit.revisions), (gap, 1))
+
+        for attached in (False, True):
+            first = self.user(1, "fix")
+            if attached:
+                first["data"]["attachments"] = [{"mimeType": "image/png"}]
+            self.write(
+                self.start(),
+                first,
+                self.ev("abort", 2),
+                self.user(3, "corrected", delivery="steering"),
+                self.asst(4, "done", "c2"),
+                self.done(5),
+            )
+            (unit,) = self.run_()
+            self.assertEqual((unit.ended, unit.gap), (epoch(5), "attachment" if attached else ""))
+
     def test_steering_is_same_unit(self):
         self.write(
             self.start(),

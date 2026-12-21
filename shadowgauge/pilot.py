@@ -20,7 +20,7 @@ from .core import (
 )
 from .edits import validate_edits
 from .indexer import source_mix
-from .integrations import load
+from .integrations import load, service_opt_out
 from .intent import category
 from .provider import api_key
 
@@ -28,14 +28,14 @@ KINDS = ("implement", "test", "debug", "review", "research")
 MUTATING = KINDS[:3]
 MARKER = "ShadowGauge Pilot"
 DENY = re.compile(
-    r"(?i)\b(?:do not|never|don't|skip|disable|no)\s+(?:use |using )?(?:shadowgauge|exampleapi|offload|external|uploads?|send|share|network)|(?:不要|禁止|别|不用|跳过|无需).{0,16}(?:外传|外发|评测|传给|分享|共享|发送|联网|委派|exampleapi|shadowgauge)"
+    r"(?i)\b(?:do not|never|don't|skip|disable|no)\s+(?:use |using )?(?:shadowgauge|candidate service|offload|external|uploads?|send|share|network)|(?:不要|禁止|别|不用|跳过|无需).{0,16}(?:外传|外发|评测|传给|分享|共享|发送|联网|委派|candidate service|shadowgauge)"
 )
 
 
 def blocked(cfg, prompt):
     if not isinstance(prompt, str) or not prompt.strip():
         return "empty"
-    if any(p.search(prompt) for p in (OPT_OUT, SKIP, DENY)):
+    if service_opt_out(prompt, cfg) or any(p.search(prompt) for p in (OPT_OUT, SKIP, DENY)):
         return "opt_out"
     if "\0" in prompt or SENSITIVE.search(prompt) or PRIVATE_VALUE.search(prompt):
         return "sensitive"

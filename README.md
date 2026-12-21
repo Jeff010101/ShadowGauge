@@ -36,7 +36,7 @@ Install ShadowGauge for a project, choose what it may share and work as usual. T
              Local comparison records
 ```
 
-- **Delegated work.** ShadowGauge gives both workers the task and starting files. If both proposals are ready, your assistant (the parent) can review them with the service names hidden and use either one. If the candidate is late, the parent can continue immediately. A later review records quality separately.
+- **Delegated work.** ShadowGauge gives both workers the task and starting files. If both proposals are ready, your assistant (the parent) can review them with the service names hidden and use either one. In unified text comparisons the parent can continue immediately if the candidate is late. A later review records quality separately. Explicit artifact rendering and the original paired mode can wait for the candidate.
 - **Work the parent does itself.** The optional [outcome observer](docs/user-guide.md#compare-complete-deliverables-preview) identifies separate goals in a request and obtains a background alternative from the starting sources. A reviewer compares the deliveries afterward. The candidate cannot overwrite your files.
 - **Unequal conditions.** A client may have tools or conversation history the candidate lacks. Known differences are reported. File-only reviews, failed attempts and missing evidence stay outside the matched pair count.
 

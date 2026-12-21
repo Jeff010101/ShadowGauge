@@ -10,6 +10,7 @@ from .metrics import (
     WORKER_POLICY,
     choice_summary,
     exclusion,
+    is_count,
     judge_group,
     judge_match,
     judge_sample,
@@ -89,7 +90,7 @@ def _worker_evidence(row):
 
 
 def token(worker):
-    if "input" in worker and "output" in worker:
+    if is_count(worker.get("input")) and is_count(worker.get("output")):
         return worker["input"] + worker["output"]
     return "—"
 
@@ -107,6 +108,10 @@ def _review_tokens(usage):
     return f"{value} ({usage['with_usage']}/{usage['calls']} calls)"
 
 
+def _duration(value):
+    return value if is_count(value) else None
+
+
 def section(rows, mode):
     judged, n, counts, applied = measure(rows)
     edits = sum(bool(r.get("decision")) and r["kind"] != "answer" for r in rows)
@@ -122,9 +127,16 @@ def section(rows, mode):
         )
     a = "Native subagent" if mode == "native" else "Baseline API"
     # Unified CLI pairs deliver immediately. Redispatch time precedes submission.
-    extra = [
-        0 if r.get("cli_pair") else max(0, r["elapsed_ms"] - r["a"]["ms"]) for r in rows if "a" in r
-    ]
+    extra = []
+    for row in rows:
+        if "a" not in row:
+            continue
+        elapsed = _duration(row.get("elapsed_ms"))
+        native = _duration(row["a"].get("ms"))
+        if row.get("cli_pair"):
+            extra.append(0)
+        elif elapsed is not None and native is not None:
+            extra.append(max(0, elapsed - native))
     good = sum(r.get("b", {}).get("status") == "ok" for r in rows)
     completed = sum("b" in r for r in rows)
     tiles = (
@@ -163,7 +175,7 @@ def section(rows, mode):
     arms = []
     for arm, title in (("a", a), ("b", "Candidate API")):
         ws = [r[arm] for r in rows if arm in r]
-        ok = [w["ms"] for w in ws if w["status"] == "ok"]
+        ok = [_duration(w.get("ms")) for w in ws if w["status"] == "ok"]
         usage = usage_summary(ws)
         reported = usage["with_usage"]
         tokens = usage["input_tokens"] + usage["output_tokens"] if reported else None
@@ -404,7 +416,7 @@ def experiment_section(groups):
     counts = table(["Group", "Assigned", "Started"], totals)
     return f"""<section><h3>Random encouragement · Self-selected model</h3>{body}
     <p>Counts only {WORKER_POLICY}. Each subtask has a 50% chance of prompting the main model to check the current task.model candidates and choose a model itself. Both groups are compared with B.
-    The choice-run match rate compares the parent's request with the worker ID reported by the host. A model switch requires both parent and worker IDs. Unknown IDs stay outside the distribution.
+    The choice-run match rate compares the parent's request with the worker ID reported by the host. A model switch requires both parent and worker IDs. Mixed or incomplete worker identities are excluded from single-model counts.
     Choice rates use valid blind reviews in each group. The primary comparison requires the judge ID to differ from each worker ID.</p>
     {earlier}<details><summary>Task assignment and starts for all policies</summary>{counts}
     <p>Tasks not started after assignment may still be waiting to be claimed or authorized. Fixed execution models do not take part in random grouping.</p></details></section>"""

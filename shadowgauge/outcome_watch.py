@@ -1,6 +1,7 @@
 """Prospective comparisons for one authorized client session and checkout."""
 
 import json
+import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -9,10 +10,18 @@ from pathlib import Path
 from uuid import UUID
 
 from .checkouts import Checkouts
-from .core import _private_path, all_project_text, digest, snapshot, workspace_file
+from .core import (
+    _private_path,
+    all_project_text,
+    digest,
+    local_profiles,
+    snapshot,
+    workspace_file,
+)
 from .decisions import _profile
 from .handoff import match
 from .indexer import _tracked
+from .metrics import attributed
 from .outcomes import assess, census, charges, structured
 from .provider import timed_request
 from .shadow_agent import agent, initial_checks, names, safe
@@ -44,7 +53,8 @@ Different questions about the same deliverable stay together. Do not solve the t
 class Inventory(dict):
     """Remember present paths even if their content was excluded or raced a write."""
 
-    def __init__(self, sources, listed, scope):
+    def __init__(self, sources, listed, scope, profiles=()):
+        self.profiles = profiles
         super().__init__(sources)
         self.present = {Path(p) for p in listed}
         self.scope = scope
@@ -68,7 +78,7 @@ class Inventory(dict):
             and ":" not in name
             and "\0" not in name
             and ".." not in path.parts
-            and not _private_path(path.parts, True)
+            and not _private_path(path.parts, True, self.profiles)
             and path.as_posix() == name
             and "\\" not in name
             and (self.scope is None or path.is_relative_to(self.scope))
@@ -85,7 +95,7 @@ def freeze(cfg, scope):
     selected = [p for p in files if not scope or Path(p).is_relative_to(scope)]
     # The project budget applies to the actual selected request, not the local inventory.
     sources = snapshot({**cfg, "max_source_bytes": 0}, selected, partial=True)
-    inventory = Inventory(sources, selected, scope)
+    inventory = Inventory(sources, selected, scope, local_profiles(cfg))
     # Installing our own hooks must not invalidate every root directory lookup.
     # Keep their contents out of the inventory, even for an explicit read.
     from .integrations import managed, sha
@@ -105,7 +115,7 @@ def prepare(cfg, task, initial, active, prior=None):
     """Identify the goal before either submission or its score can influence grouping."""
     from .continuous import _reason
 
-    if _reason(task) == "opt_out":
+    if _reason(task, cfg) == "opt_out":
         return {"status": "opt_out"}, [], {}
     if not task or not safe(task) or not safe(list(initial)):
         return {"status": "sensitive"}, [], {}
@@ -139,7 +149,15 @@ def prepare(cfg, task, initial, active, prior=None):
             row["combined_criteria"] = len(goals)
             goals = ["\n".join(goals)]
     row["goals"] = [digest(g) for g in goals]
-    paths = set(paths) | {p for p in initial if p in task}
+    # A task naming data.py does not also request a.py or a nested basename.
+    paths = set(paths) | {
+        p
+        for p in initial
+        if p in task
+        and re.search(
+            r"(?<![\w./\\-])(?:\./)?" + re.escape(p) + r"(?![\w/\\-]|\.\w)", task, re.ASCII
+        )
+    }
     base = {p: initial[p] for p in sorted(paths)}
     if not safe(base):
         return dict(row, status="sensitive"), goals, {}
@@ -520,20 +538,17 @@ def finish(cfg, work, planned, pair, active, inventory=None):
     if work.gap or row["status"] != "planned" or not active():
         return dict(row, status=work.gap or ("paused" if not active() else row["status"]))
     delivered = _delivered_arm(cfg, work, pair[1], inventory) if pair else None
+    # The raw choice stays in the run log. Identical submissions earn no exclusive credit.
+    vote = attributed(pair[2], pair[2].get("parent_vote")) if pair else None
     if delivered in ("unmatched", "unchanged"):
-        if (
-            work.adopted
-            or pair[2].get("parent_vote")
-            or pair[2].get("handoff") in ("review", "recover")
-        ):
+        if work.adopted or vote or pair[2].get("handoff") in ("review", "recover"):
             # A vote is still real. The parent has seen both proposals so its
             # combined solution cannot serve as an independent native arm.
-            key, _, proof = pair
             return dict(
                 row,
                 status="diverged_delivery",
-                pair=key,
-                parent_vote=proof.get("parent_vote"),
+                pair=pair[0],
+                parent_vote=vote,
                 file_match=delivered,
             )
         pair = None
@@ -543,11 +558,11 @@ def finish(cfg, work, planned, pair, active, inventory=None):
         row.update(
             route="delegate",
             pair=key,
-            parent_vote=proof.get("parent_vote"),
+            parent_vote=vote,
             quality=proof.get("quality"),
             file_match=delivered,
             handoff_match=proof.get("selected"),
-            verified=selected in ("a", "b") and selected == proof.get("parent_vote"),
+            verified=selected in ("a", "b") and selected == vote,
             candidate=worker_stats(proof.get("b") or {}),
             worker_model=(proof.get("a") or {}).get("model"),
             delivery_ms=proof.get("delivery_ms"),
@@ -829,6 +844,7 @@ def _observe(args, folder, workspace):
             )
 
     warm = freeze(cfg, args.scope) if args.send and not launch else {}
+    warm_key = None
     cutoff = launch or time.time()
     since = (
         original["since"]
@@ -901,8 +917,12 @@ def _observe(args, folder, workspace):
                             rows.append(row)
                             continue
                         owned.add(key)
-                        if active() and not unit.gap:
+                        # A client may log an abort just before a steering correction.
+                        # Freeze once, but never send an interrupted task for planning.
+                        if active() and unit.gap in ("", "interrupted"):
                             warm = start(cfg, unit.task, args.scope, unit.started, warm)
+                            warm_key = key
+                        if key == warm_key and not unit.gap:
                             pending[key] = warm
                             jobs[key] = pool.submit(prepare, cfg, unit.task, warm, active, prior)
                             row["status"] = "planning"
@@ -915,13 +935,16 @@ def _observe(args, folder, workspace):
                     ):
                         briefs.pop(old.get("request_ref"), None)
                         row = revise(unit, old, jobs.pop(key, None), retiring.setdefault(key, {}))
-                        if key in pending and unit.revisions > old.get("revisions", 0) and active():
-                            jobs[key] = pool.submit(
-                                prepare, cfg, unit.task, pending[key], active, prior
-                            )
+                        # A clarification can supply the context a previous plan lacked.
+                        # Reuse only this request's frozen files, never the current workspace.
+                        if key == warm_key and not unit.gap and active():
+                            pending[key] = warm
+                            jobs[key] = pool.submit(prepare, cfg, unit.task, warm, active, prior)
                             row["status"] = "planning"
                         else:
                             pending.pop(key, None)
+                            if unit.gap:
+                                row["status"] = unit.gap
                     if key in jobs and jobs[key].done():
                         if key in pending:
                             planned = jobs[key].result()

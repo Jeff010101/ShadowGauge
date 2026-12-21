@@ -84,7 +84,7 @@ def _task(data):
     return text
 
 
-def briefs(events, workspace, linked=(), *, require_parent=False):
+def briefs(events, workspace, linked=(), *, require_parent=False, cfg=None):
     """Project only the user's current task and the actor's prior action metadata."""
     roots = (Path(workspace), *linked)
     tasks, steps, pending, seen = {}, {}, {}, set()
@@ -94,7 +94,7 @@ def briefs(events, workspace, linked=(), *, require_parent=False):
         actor = event.get("agentId") or ""
         if kind == "user.message":
             text = _task(data)
-            reason = _reason(text) if isinstance(text, str) else "missing_task"
+            reason = _reason(text, cfg) if isinstance(text, str) else "missing_task"
             if actor and require_parent and "" not in tasks:
                 reason = "missing_parent_task"
             if reason == "eligible" and not safe(text):

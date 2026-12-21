@@ -44,16 +44,16 @@ def diagnose(message, http=None, *, host=False):
         reason = "deprecated_parameter"
     elif "unknown_parameter" in text or "unrecognized request argument" in text:
         reason = "unknown_parameter"
-    elif "unsupported_parameter" in text or (
-        param and ("not supported" in text or "unsupported" in text)
+    elif "unsupported_parameter" in text:
+        reason = "unsupported_parameter"
+    elif http in (None, 400, 404, 422) and re.search(
+        r"\b(?:unsupported_model|model_not_supported|requested model is not supported)\b", text
     ):
+        return dict(out, reason="unsupported_model")
+    elif param and ("not supported" in text or "unsupported" in text):
         reason = "unsupported_parameter"
     else:
-        if http in (None, 400, 404, 422) and re.search(
-            r"\b(?:unsupported_model|model_not_supported|requested model is not supported)\b", text
-        ):
-            reason = "unsupported_model"
-        elif http == 429:
+        if http == 429:
             reason = "rate_limit"
         elif http in (401, 403):
             reason = "authentication"

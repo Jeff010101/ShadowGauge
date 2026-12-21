@@ -226,9 +226,9 @@ def parser():
             provider = cmd.add_mutually_exclusive_group()
             provider.add_argument("--url", help="Full HTTPS Chat Completions URL")
             provider.add_argument(
-                "--exampleapi",
-                action="store_true",
-                help=argparse.SUPPRESS,
+                "--local-profile",
+                metavar="NAME",
+                help="Use the HTTPS endpoint and credential in ~/.config/NAME instead of --url.",
             )
             cmd.add_argument(
                 "--model",
@@ -294,7 +294,7 @@ def parser():
                 "--max-output-tokens",
                 type=_output_budget,
                 default=0,
-                help="Request a positive output token budget. 0 leaves it to the endpoint.",
+                help="Request a positive output budget, 0 for the service default or auto for the HTTPS /v1 model catalog.",
             )
             cmd.add_argument(
                 "--verbose",
@@ -481,17 +481,21 @@ def main():
         if args.limit is None:
             args.limit = 0 if args.paired else 12
         local = args.pilot in ("observe", "native")
-        if local and not (args.url or args.exampleapi):
+        if local and not (args.url or args.local_profile):
             args.url = "https://example.invalid/v1/chat/completions"
             args.model = "local"
         if local and not (args.allow or args.all_tasks):
             args.allow = ["*"]
-        if not (args.allow or args.all_tasks) or not (args.exampleapi or args.url):
-            raise ValueError("Choose --allow or --all-tasks and provide --url and --model.")
+        if not (args.allow or args.all_tasks) or not (args.local_profile or args.url):
+            raise ValueError(
+                "Choose --allow or --all-tasks and provide --url or --local-profile with --model."
+            )
         if args.replace and not (args.paired or (args.pilot and args.client == "vscode")):
             raise ValueError("Migration requires --paired or VS Code --pilot.")
-        if args.exampleapi and args.key_env is not None:
-            raise ValueError("Use --key-env with --url. ExampleAPI uses its own local credential.")
+        if args.local_profile and args.key_env is not None:
+            raise ValueError(
+                "Use --key-env with --url. A local profile supplies its own credential."
+            )
         if not args.model:
             raise ValueError("Specify the candidate model or route with --model.")
         cfg = {
@@ -504,11 +508,11 @@ def main():
             "max_source_bytes": args.max_source_bytes,
             "verbose": args.verbose,
             "b": {
-                "url": local_endpoint() if args.exampleapi else args.url,
+                "url": local_endpoint(args.local_profile) if args.local_profile else args.url,
                 "model": args.model,
                 **(
-                    {"key_source": "exampleapi"}
-                    if args.exampleapi
+                    {"key_source": args.local_profile}
+                    if args.local_profile
                     else {"key_env": args.key_env or "SHADOWGAUGE_B_KEY"}
                 ),
                 "max_tokens": args.max_output_tokens,
@@ -601,9 +605,9 @@ def main():
                 else (0 if args.strategy == "adaptive" else 4),
                 wait=args.wait,
             )
-        if args.exampleapi and not local and not args.dry_run and not api_key(cfg["b"]):
+        if args.local_profile and not local and not args.dry_run and not api_key(cfg["b"]):
             raise ValueError(
-                "ExampleAPI credential unavailable. Check ~/.config/exampleapi/key. No files changed."
+                "Local credential unavailable. Check the selected profile. No files changed."
             )
         if args.worker_model is not None:
             cfg["worker_model"] = args.worker_model
@@ -719,7 +723,7 @@ def main():
                     else "for eligible tasks and reviews. Key source:"
                     if args.unified
                     else "when delegated. Key source:",
-                    cfg[arm].get("key_env", "~/.config/exampleapi/key"),
+                    cfg[arm].get("key_env") or f"~/.config/{cfg[arm]['key_source']}/key",
                 )
         if args.cursor_cli:
             print(

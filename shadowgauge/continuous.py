@@ -16,6 +16,7 @@ from .integrations import (
     WORKTREE_HINT,
     load,
     parent_rules,
+    service_opt_out,
     sha,
 )
 
@@ -120,7 +121,7 @@ def current_turn(store, cfg, handle, task=""):
         row = db.execute("SELECT turn FROM pair_sessions WHERE handle=?", (handle,)).fetchone()
         if not row or not row[0]:
             raise ValueError("No eligible request for this session. Continue normally.")
-        if cfg.get("cursor_cli") and _reason(task) != "eligible":
+        if cfg.get("cursor_cli") and _reason(task, cfg) != "eligible":
             raise ValueError("Skipped or sensitive task. Continue normally.")
         db.execute("UPDATE pair_sessions SET initial=NULL WHERE handle=?", (handle,))
         return row[0]
@@ -141,22 +142,23 @@ def check_turn(store, cfg, tag):
 _NO_TRANSFER = re.compile(
     r"\blocal[- ]only\b|\b(?:do not|don't|never) use [^.!?\n]*,\s*(?:the )?network\b|"
     r"\b(?:do not|don't|never|skip|disable|avoid|without|no)\s+"
-    r"(?:(?:use|using|send to|call)\s+)?(?:shadowgauge|exampleapi|offload(?:ing)?|uploads?|"
+    r"(?:(?:use|using|send to|call)\s+)?(?:shadowgauge|candidate service|offload(?:ing)?|uploads?|"
     r"sending|send|sharing|share(?! (?:mutable |instance |class-level )?state\b(?! with ))|"
     r"external (?:access|services?|APIs?|actions?|assets?|tools?|calls?|requests?|sharing|providers?)|"
     r"network(?:ing)?(?! (?:driver|adapter|dependency|dependencies|interfaces?)\b))\b"
-    r"|(?:不要|禁止|别|不用|跳过|不允许|不能|无需).{0,12}(?:发送|上传|联网|外发|外传|分享|传给|exampleapi|shadowgauge)"
+    r"|(?:不要|禁止|别|不用|跳过|不允许|不能|无需).{0,12}(?:发送|上传|联网|外发|外传|分享|传给|candidate service|shadowgauge)"
     r"|仅限?本地",
     re.IGNORECASE,
 )
 
 
-def _reason(text):
+def _reason(text, cfg=None):
     from .core import PRIVATE_VALUE, SENSITIVE
 
+    text = text.replace("’", "'")
     if not text.strip():
         return "empty"
-    if OPT_OUT.search(text) or _NO_TRANSFER.search(text):
+    if OPT_OUT.search(text) or _NO_TRANSFER.search(text) or service_opt_out(text, cfg):
         return "opt_out"
     if (
         "\0" in text
@@ -175,7 +177,7 @@ _OFFLINE_TOOLS = re.compile(
 )
 
 
-def delegation_reason(prompt, *, frozen=False):
+def delegation_reason(prompt, *, frozen=False, cfg=None):
     # A frozen worker has no host network or external tools. Only mask these
     # execution constraints for screening. Both workers still receive them.
     # The user's own prompt and ordinary delegations never use this exception.
@@ -188,7 +190,8 @@ def delegation_reason(prompt, *, frozen=False):
             r"(?i)\b(?:do not|don't|never) delegate (?:further|to (?:other |any )?(?:sub-?)?agents)\b(?=\s*[.,;!]|$)",
             "",
             prompt,
-        )
+        ),
+        cfg,
     )
 
 
@@ -466,7 +469,7 @@ def on_event(folder, cfg, event, followup, tool):
         return {}
     from .core import Store, digest
 
-    if cfg.get("outcomes") and _reason(text) == "eligible":
+    if cfg.get("outcomes") and _reason(text, cfg) == "eligible":
         from uuid import UUID
 
         from .shadow import spawn
@@ -490,7 +493,7 @@ def on_event(folder, cfg, event, followup, tool):
             # only the verdict. A prompt alone cannot enable a session.
             db.execute(
                 "INSERT OR REPLACE INTO pair_sessions VALUES(?,NULL,NULL,?,0)",
-                (session, _reason(text)),
+                (session, _reason(text, cfg)),
             )
             return {}
         handle, turn, initial, hints = row or (secrets.token_hex(8), None, None, 0)
@@ -499,7 +502,7 @@ def on_event(folder, cfg, event, followup, tool):
             # deliberate repeat of the same text is a distinct request.
             db.execute("UPDATE pair_sessions SET initial=NULL WHERE session=?", (session,))
             return {}
-        reason = _reason(text)
+        reason = _reason(text, cfg)
         started_with_prompt = handle is None
         if started_with_prompt:
             handle = secrets.token_hex(8)
@@ -594,7 +597,7 @@ def manage_paired(folder, cfg, action):
     from .core import Store
     from .metrics import judge_group, paired_summary, primary_comparison
     from .observe import enrich_pairs, session_activity
-    from .provider import api_key
+    from .provider import key_available
 
     paused = folder / "paused"
     if action == "pause":
@@ -742,7 +745,7 @@ def manage_paired(folder, cfg, action):
                 "hook_seen": (folder / "session-started").exists()
                 and (folder / "session-started").stat().st_mtime >= since,
                 "paused": paused.exists(),
-                "key_available": bool(api_key(cfg["b"])),
+                "key_available": key_available(cfg["b"]),
                 "max_output_tokens": cfg["b"].get("max_tokens", 0),
                 "api_timeout_seconds": cfg["b"]["timeout"],
                 "daily_limit": cfg["limit"] or "unlimited",

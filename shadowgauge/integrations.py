@@ -329,9 +329,48 @@ def session_start(folder, event, followup=False, *, tool=False):
     return {"additionalContext": START + "\n" + parent_rules(cfg)}
 
 
+def service_opt_out(text, cfg):
+    """Honor a named service opt-out without hard-coding a particular provider."""
+    if not cfg:
+        return False
+    from urllib.parse import urlsplit
+
+    labels = set()
+    for arm in ("b", "judge", "a"):
+        service = cfg.get(arm) or {}
+        namespace, sep, _ = service.get("model", "").partition("/")
+        if sep and namespace:
+            labels.add(namespace)
+        if name := service.get("key_source"):
+            labels.add(name)
+        host = urlsplit(service.get("url", "")).hostname or ""
+        for label in host.split(".")[:-1]:
+            if label not in {"api", "www", "gateway"} and any(c.isalpha() for c in label):
+                labels.add(label)
+                break
+    if not labels:
+        return False
+    name = "(?:" + "|".join(map(re.escape, sorted(labels))) + ")(?![a-z0-9_-])"
+    return bool(
+        re.search(
+            r"\b(?:no|don't|do not|never|without|skip|avoid|disable)[\s-]+"
+            r"(?:(?:use|using|call|calling|send to|sending to)\s+"
+            + name
+            + r"|"
+            + name
+            + r"(?=\s*(?:$|[.,;!?]|for\b|on\b|this\b|/)))"
+            r"|(?:禁止|别|不要|不用|跳过|不允许|不能|无需).{0,12}" + name,
+            text.replace("’", "'"),
+            re.IGNORECASE,
+        )
+    )
+
+
 OPT_OUT = re.compile(
     r"(?:别用|不要|不用|禁止|跳过|无需).{0,10}(?:委派|子任务|子代理|子智能体|agent|shadowgauge|测评|评测)|"
-    r"\b(?:do not|don't|never|no|without|skip) (?:use |using |run )?(?:delegat\w*|agents?|sub.?agents?|shadowgauge|pairing)\b",
+    r"\b(?:do not|don['’]t|never|no|without|skip)\s+(?:(?:use|using|run)\s+)?"
+    r"(?:the\s+)?(?:delegat\w*|agents?|sub.?agents?|shadowgauge|pairing)\b|"
+    r"\b(?:do not|don['’]t|never)\s+pair\b",
     re.IGNORECASE,
 )
 SKIP = re.compile(
@@ -381,7 +420,7 @@ def nudge(folder, event):
         return {}
     cfg = load(folder) if (Path(folder) / "settings.json").exists() else {}
     prompt = event.get("prompt", "")
-    reason = classify(prompt, cfg.get("all_tasks"))
+    reason = "opt_out" if service_opt_out(prompt, cfg) else classify(prompt, cfg.get("all_tasks"))
     tag = secrets.token_hex(8)
     with Store(folder).db() as db:
         db.execute("INSERT INTO nudges VALUES(?,?,?,0)", (tag, time.time(), reason))

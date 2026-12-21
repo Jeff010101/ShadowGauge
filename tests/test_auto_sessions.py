@@ -125,6 +125,59 @@ class AutomaticSessionTest(unittest.TestCase):
         self.assertNotIn(digest(OLD), json.dumps(rows))
         self.assertEqual((self.root / "a.py").read_text(encoding="utf8"), "original")
 
+    def test_clarification_reuses_only_the_original_files(self):
+        self._clarification(interrupted=False)
+
+    def test_abort_before_clarification_defers_planning_but_preserves_the_files(self):
+        self._clarification(interrupted=True)
+
+    def _clarification(self, interrupted):
+        self.emit("session.start", 1, sessionId=SID, context={"cwd": str(self.root)})
+        self.turn(10, CURRENT, finish=False)
+        if interrupted:
+            self.emit("abort", 11)
+        launch = epoch(11)
+        step = 0
+
+        def tick(_):
+            nonlocal step
+            step += 1
+            if step == 1:
+                (self.root / "a.py").write_text("later edit")
+                self.emit("user.message", 12, delivery="steering", content="clarified")
+                self.emit("assistant.message", 13, content="done")
+                self.emit("session.usage_checkpoint", 14)
+            elif step >= 4:
+                raise KeyboardInterrupt
+
+        cfg = {
+            "client": "vscode",
+            "root": str(self.root),
+            "allow": ["*"],
+            "b": {"model": "b"},
+            "outcomes": True,
+            "since": epoch(1),
+        }
+        plan = {"products": {"review": "answer"}, "paths": ["a.py"], "context_missing": False}
+        plans = [(plan, {"status": "ok"})]
+        if not interrupted:
+            plans.insert(0, (dict(plan, context_missing=True), {"status": "ok"}))
+        with (
+            mock.patch.object(Path, "home", return_value=self.dir),
+            mock.patch.object(ow, "_profile", return_value=cfg),
+            mock.patch.object(ow, "ThreadPoolExecutor", Pool),
+            mock.patch.object(ow, "time", SimpleNamespace(time=lambda: launch, sleep=tick)),
+            mock.patch("shadowgauge.integrations.load", return_value=cfg),
+            mock.patch.object(ow, "structured", side_effect=plans) as planner,
+            mock.patch.object(ow, "finish", return_value={"status": "reviewed"}) as finish,
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            ow.automatic(self.folder, SID, launch, digest(CURRENT))
+        self.assertEqual(planner.call_count, len(plans))
+        finish.assert_called_once()
+        self.assertEqual(finish.call_args.args[2][2], {"a.py": "original"})
+
     def test_prompt_hook_launches_only_enabled_eligible_requests(self):
         for outcomes, text, launched in (
             (True, CURRENT, True),

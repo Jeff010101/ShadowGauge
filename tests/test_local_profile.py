@@ -14,11 +14,11 @@ import sg
 from shadowgauge.integrations import load, profile, uninstall
 from shadowgauge.provider import api_key, request, timed_request
 
-EXAMPLEAPI_URL = "https://provider.example.invalid/v1/chat/completions"
-EXAMPLEAPI_MODEL = "test-model"
+SAMPLE_URL = "https://provider.example.invalid/v1/chat/completions"
+SAMPLE_MODEL = "test-model"
 
 
-class ExampleAPICredentialTests(unittest.TestCase):
+class LocalProfileTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ws = self.root / "workspace"
@@ -26,16 +26,16 @@ class ExampleAPICredentialTests(unittest.TestCase):
         self.data = self.root / "state"
         self.home = self.root / "home"
         self.enterContext(patch("pathlib.Path.home", return_value=self.home))
-        self.file = self.home / ".config" / "exampleapi" / "key"
+        self.file = self.home / ".config" / "sample" / "key"
         self.file.parent.mkdir(parents=True)
         self.setup_file = self.file.with_name("setup.json")
         self.setup_file.write_text(json.dumps({"base_url": "https://provider.example.invalid"}))
         self.secret = "fixture-only-not-a-real-credential"
         self.file.write_text(self.secret + "\n", encoding="utf-8-sig")
         self.service = {
-            "key_source": "exampleapi",
-            "url": EXAMPLEAPI_URL,
-            "model": EXAMPLEAPI_MODEL,
+            "key_source": "sample",
+            "url": SAMPLE_URL,
+            "model": SAMPLE_MODEL,
             "timeout": 10,
         }
 
@@ -50,23 +50,80 @@ class ExampleAPICredentialTests(unittest.TestCase):
             str(self.ws),
             "--allow",
             "file.py",
-            "--exampleapi",
+            "--local-profile",
+            "sample",
             "--model",
-            EXAMPLEAPI_MODEL,
+            SAMPLE_MODEL,
             *args,
         ]
         with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
             sg.main()
         return out.getvalue()
 
+    def test_profile_name_and_opt_out_follow_configuration(self):
+        from shadowgauge.continuous import _reason
+        from shadowgauge.provider import local_endpoint
+
+        for name in ("", ".", "..", "../other", r"other\profile", "/etc", "C:", "one/two"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                local_endpoint(name)
+        cfg = {
+            "b": dict(
+                self.service,
+                key_source="fixture",
+                model="router/worker",
+                url="https://api.vendor.test/v1/chat/completions",
+            )
+        }
+        for prompt in (
+            "No fixture",
+            "Don’t use Vendor for this",
+            "不要使用 router",
+            "skip fixture.",
+            "Do not send to Vendor",
+            "Don’t upload anything",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(_reason(prompt, cfg), "opt_out")
+        for prompt in (
+            "Add tests with no fixture files",
+            "Fix vendor adapter",
+            "Do not use fixturelib",
+            "No API changes",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(_reason(prompt, cfg), "eligible")
+
+    def test_explicit_service_opt_out_accepts_digits_and_hyphens(self):
+        from shadowgauge.continuous import _reason
+
+        for host in ("vendor2", "my-vendor"):
+            cfg = {"b": {"url": f"https://{host}.example.test/v1/chat/completions"}}
+            self.assertEqual(_reason(f"Don’t use {host} for this", cfg), "opt_out")
+            self.assertEqual(_reason("No example.", cfg), "eligible")
+
+    def test_environment_key_whitespace_is_not_a_provider_failure(self):
+        service = dict(self.service, key_env="SAMPLE_KEY")
+        del service["key_source"]
+        with patch.object(os, "environ", {"SAMPLE_KEY": "sample\r\n"}):
+            self.assertEqual(api_key(service), "sample")
+        for value in (" ", "two lines", "two\nlines", "é"):
+            with (
+                patch.object(os, "environ", {"SAMPLE_KEY": value}),
+                patch("http.client.HTTPSConnection") as https,
+            ):
+                self.assertEqual(request(service, {}), {"status": "missing_key"})
+                https.assert_not_called()
+
     def test_install_records_only_reference_and_rereads_after_rotation(self):
         output = self.install()
         folder = profile(self.data, self.ws, "vscode")
         cfg = load(folder)
-        self.assertEqual(cfg["b"]["model"], EXAMPLEAPI_MODEL)
-        self.assertEqual(cfg["b"]["key_source"], "exampleapi")
+        self.assertEqual(cfg["b"]["model"], SAMPLE_MODEL)
+        self.assertEqual(cfg["b"]["key_source"], "sample")
         self.assertNotIn("key_env", cfg["b"])
         self.assertNotIn(self.secret, output)
+        self.assertIn("~/.config/sample/key", output)
         for directory in (self.ws, self.data):
             for path in directory.rglob("*"):
                 if path.is_file():
@@ -81,6 +138,13 @@ class ExampleAPICredentialTests(unittest.TestCase):
         uninstall(folder, self.ws)
         self.assertFalse((self.ws / ".vscode/mcp.json").exists())
 
+    def test_missing_setup_leaves_status_readable(self):
+        from shadowgauge.provider import key_available
+
+        self.assertTrue(key_available(self.service))
+        (self.file.parent / "setup.json").unlink()
+        self.assertFalse(key_available(self.service))
+
     def test_reset_classification_never_includes_error_text(self):
         with patch("http.client.HTTPSConnection") as https:
             https.return_value.request.side_effect = ConnectionResetError(self.secret)
@@ -90,7 +154,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
     def test_no_cross_host_or_ambiguous_credential(self):
         for change in (
             {"url": "https://other.invalid/v1/chat/completions"},
-            {"url": EXAMPLEAPI_URL + "?other=true"},
+            {"url": SAMPLE_URL + "?other=true"},
             {"key_env": "OTHER"},
             {"key_source": "unexpected"},
         ):
@@ -373,7 +437,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
         rid = "ref_" + "X7" * 12
         with patch("http.client.HTTPSConnection") as https:
             reply = https.return_value.getresponse.return_value
-            headers = {"x-exampleapi-request-id": rid}
+            headers = {"x-sample-request-id": rid}
             reply.getheader.side_effect = headers.get
             self.unit_reply(https, '{"action":"finish","files":{},"answer":"ok"}')
             self.assertNotIn("request_id", request(self.service, {"mode": "unit"}))
@@ -385,13 +449,15 @@ class ExampleAPICredentialTests(unittest.TestCase):
             reply.read1.return_value = b"private body"
             self.assertEqual(request(self.service, {})["request_id"], rid)
             for unsafe in (rid + "\nother", "private body", self.secret, "=" + rid):
-                headers["x-exampleapi-request-id"] = unsafe
+                headers["x-sample-request-id"] = unsafe
                 self.assertNotIn("request_id", request(self.service, {}))
             headers["x-request-id"] = "req_" + "a" * 32
             self.assertEqual(request(self.service, {})["request_id"], headers["x-request-id"])
+            headers["x-sample-request-id"] = rid
+            self.assertEqual(request(self.service, {})["request_id"], rid)
             self.file.write_text(rid)
             headers.clear()
-            headers["x-exampleapi-request-id"] = rid
+            headers["x-sample-request-id"] = rid
             self.assertNotIn("request_id", request(self.service, {}))
 
     def test_local_action_rejection_keeps_only_the_failed_response_trace(self):
@@ -403,7 +469,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
         with patch("http.client.HTTPSConnection") as https:
             reply = https.return_value.getresponse.return_value
             rid = "ref_" + "X8" * 12
-            reply.getheader.side_effect = {"x-exampleapi-request-id": rid}.get
+            reply.getheader.side_effect = {"x-sample-request-id": rid}.get
             self.unit_reply(https, '{"action":"finish","files":{"private.py":"not declared"}}')
             failure = run()
             self.assertEqual(failure["status"], "invalid_action")
@@ -687,7 +753,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
             self.assertEqual(path, "/v1/chat/completions")
             self.assertEqual(headers["Authorization"], "Bearer " + self.secret)
             self.assertNotIn(self.secret.encode(), data)
-            self.assertEqual(json.loads(data)["model"], EXAMPLEAPI_MODEL)
+            self.assertEqual(json.loads(data)["model"], SAMPLE_MODEL)
             conn.close.assert_called_once()
 
     def test_auto_uses_selected_route_output_limit_and_preserves_truncation(self):
@@ -698,7 +764,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
             {
                 "data": [
                     {"id": "other", "max_output_tokens": 30},
-                    {"id": EXAMPLEAPI_MODEL, "context_window": 1000000, "max_output_tokens": 43000},
+                    {"id": SAMPLE_MODEL, "context_window": 1000000, "max_output_tokens": 43000},
                 ]
             }
         ).encode()
@@ -716,7 +782,7 @@ class ExampleAPICredentialTests(unittest.TestCase):
             self.assertEqual(https.call_args.kwargs["timeout"], 600)
             self.assertEqual(result["status"], "output_limit")
             self.assertEqual(result["output_budget"], 43000)
-            self.assertEqual(result["budget_source"], "exampleapi_catalog")
+            self.assertEqual(result["budget_source"], "model_catalog")
 
     def test_auto_falls_back_without_retry_or_guessing_a_budget(self):
         service = dict(self.service, max_tokens="auto")
@@ -734,9 +800,9 @@ class ExampleAPICredentialTests(unittest.TestCase):
                 Mock(status=200, read=Mock(return_value=json.dumps({"data": [entry]}).encode()))
                 for entry in (
                     {"id": "other", "max_output_tokens": 100},
-                    {"id": EXAMPLEAPI_MODEL, "context_window": 1000000},
-                    {"id": EXAMPLEAPI_MODEL, "max_output_tokens": True},
-                    {"id": EXAMPLEAPI_MODEL, "max_output_tokens": -1},
+                    {"id": SAMPLE_MODEL, "context_window": 1000000},
+                    {"id": SAMPLE_MODEL, "max_output_tokens": True},
+                    {"id": SAMPLE_MODEL, "max_output_tokens": -1},
                 )
             ],
         ):
@@ -759,18 +825,18 @@ class ExampleAPICredentialTests(unittest.TestCase):
         ).encode()
         with (
             patch.object(os, "environ", {**os.environ, "SG_TEMP_TEST": "temporary-fixture"}),
-            patch("shadowgauge.provider._exampleapi_output_limit", return_value=65536) as catalog,
+            patch("shadowgauge.provider._catalog_output_limit", return_value=65536) as catalog,
             patch("http.client.HTTPSConnection") as https,
         ):
             https.return_value.getresponse.return_value = reply
             r = request(service, {})
             catalog.assert_called_once_with(
-                "provider.example.invalid", EXAMPLEAPI_MODEL, "temporary-fixture", 10
+                "provider.example.invalid", SAMPLE_MODEL, "temporary-fixture", 10
             )
             self.assertEqual(r["output_budget"], 65536)
             self.assertNotIn("temporary-fixture", json.dumps(r))
 
-    def test_auto_requires_verified_exampleapi_endpoint(self):
+    def test_auto_requires_verified_endpoint(self):
         custom = dict(self.service, max_tokens="auto", url="https://other.invalid/chat/completions")
         with patch("http.client.HTTPSConnection") as https:
             with self.assertRaises(ValueError):

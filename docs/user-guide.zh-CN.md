@@ -19,8 +19,10 @@ python -I ShadowGauge.pyz demo
 
 - 准备以 `/chat/completions` 结尾的完整 HTTPS 地址（仅字面回环地址可用 HTTP）、模型或路由 ID 和 Bearer 令牌。
 - 设置 `SHADOWGAUGE_B_KEY`，或用 `--key-env 变量名` 指定其他变量。客户端及其子进程必须继承它，必要时重启客户端。
+- 如果已有本地服务配置，可用 `--local-profile NAME` 替代 `--url` 和 `--key-env`，保留 `--model`。仅使用自己管理的配置。`~/.config/NAME/setup.json` 中的 `base_url` 接受 HTTPS 主机地址，可带 `/v1`，例如 `{"base_url":"https://api.example.com/v1"}`。单行密钥存放在同目录的 `key` 文件中。每次读取密钥前会核对安装时的端点，更换密钥无需重装。旧版安装脚本中的服务商专用选项请改用这一通用选项，已保存的配置仍可使用。
 - 保持压缩包、解释器和配置路径稳定。默认配置保存在程序包旁的 `.shadowgauge/`。如需另存，请在每条命令的子命令前加 `--data PATH`，并选用被测项目之外的私有目录。
 - `--timeout` 默认每次请求 30 秒。可按服务情况调整。一次对照可能发出多次请求。
+- `--max-output-tokens 0` 默认由服务决定输出预算。正整数会请求相应预算。对 HTTPS 的 `/v1/chat/completions`，选择 `auto` 会携带同一凭据请求同源的 `/v1/models`，若未查到该路由的有效上限则沿用服务默认值。
 - 统一模式下可加 `--judge-model 模型名` 指定复评模型，默认沿用候选服务的地址和凭据。如果另设 `--judge-url`，请通过 `SHADOWGAUGE_JUDGE_KEY` 或 `--judge-key-env 变量名` 提供独立凭据。请先确认评审服务能接收任务、初始源码、双方答案和检查结果。
 
 ## 3. 统一模式 `--unified`
@@ -52,7 +54,7 @@ python -I ShadowGauge.pyz install codex ../my-project --unified \
 
 在远程环境开发时，把 ShadowGauge 安装在代理实际运行的机器上，确认从该环境能够访问候选服务。
 
-Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对 ID。主模型第一次调用 `sg_review` 时，如果两份方案都已就绪，就直接盲评。只有一份时立即继续，不等待另一路。再次查看时保持原来的方案和标签。之后到达的结果仅供后台评测。
+Codex CLI 和 Claude Code 使用统一模式时，原生子代理先返回配对 ID。主模型第一次调用 `sg_review` 时，如果两份方案都已就绪，就直接盲评。只有一份时立即继续，不等待另一路。再次查看时保持原来的方案和标签。之后到达的结果仅供后台评测。需要渲染和检查的生成产物走单独的配对流程，可能等到候选服务超时。
 
 如果某次 CLI 评审没有计入同条件对比，请查看 `shadow.csv` 的 `Input gaps` 列。输入是否一致取决于该子任务的要求和工作上下文。两份方案写法不同，留给质量评审判断。各项含义见 [CLI 证据说明](personal-evaluation.md#cli-evidence)。
 

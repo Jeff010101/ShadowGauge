@@ -19,6 +19,8 @@ Keep `parent_votes`, `file_matches` and quality judgments separate. `verified_ch
 
 `usage` separates native work, planning, boundary checks, candidate calls and judging. `reused` identifies a candidate already counted in a delegation. An interrupted request stays in the denominator. Requests invisible to the client cannot be counted.
 
+When proposals are identical, the run log retains the original choice. New outcome records attribute that vote to `same` so neither worker gets exclusive credit.
+
 A parent can edit a proposal after its first readback. The observer rechecks the proposed files at delivery, including shell writes that produce no editor event. For shell activity, it also checks for changes elsewhere in the observed scope. Compare `file_matches` with `parent_votes`. A switch from A to B keeps the vote for A, records the file match for B and adds no verified vote. If the final edits extend beyond the proposals or no complete match can be verified after adoption, `diverged_delivery` retains the original vote and leaves the delivery unpaired. An unexposed revision can still receive a fresh background comparison. Copilot helper scripts in the session's own `files` directory count as tool activity and stay out of the checkout snapshot.
 
 Read `initial_tests` as counts of the original suite on `base` (starting source), `a` (the native worker's submission) and `b` (the candidate's submission). A unit with two acceptance criteria can yield two judgments from one set of checks. Changes to test files in either submission do not change that suite. Compare each result with the baseline before attributing failures. A passing suite alone cannot turn an unmatched execution environment into a valid pair.

@@ -318,7 +318,7 @@ class AdaptiveTest(unittest.TestCase):
 
         self.assertFalse(blocked({}, "Add retry to the Arduino network driver"))
         self.assertEqual(blocked({}, "No network access"), "opt_out")
-        self.assertEqual(blocked({}, "Do not send to ExampleAPI"), "opt_out")
+        self.assertEqual(blocked({}, "Do not send to candidate service"), "opt_out")
 
     def log_check(self, code, **extra):
         self.log_event(
@@ -457,7 +457,7 @@ class AdaptiveTest(unittest.TestCase):
         from shadowgauge.control import migrate
 
         self.setup_hook(budget=1)
-        session_start(self.folder, dict(self.event, prompt="不要使用 ExampleAPI"), True)
+        session_start(self.folder, dict(self.event, prompt="不要使用 candidate service"), True)
         migrate(self.folder, Path("sg.py"), dict(self.cfg, budget=0), True)
         self.assertFalse(load(self.folder)["continued_sessions"])
         self.assertFalse(self.post())
@@ -512,7 +512,7 @@ class AdaptiveTest(unittest.TestCase):
         session_start(self.folder, dict(self.event, prompt=PROMPT), True)
         self.assertTrue(self.post())
         self.assertFalse(self.post())
-        session_start(self.folder, dict(self.event, prompt="不要使用 ExampleAPI"), True)
+        session_start(self.folder, dict(self.event, prompt="不要使用 candidate service"), True)
         session_start(self.folder, dict(self.event, prompt=PROMPT), True)
         self.assertFalse(self.post("task"))
 
@@ -585,7 +585,9 @@ class AdaptiveTest(unittest.TestCase):
         self.assertTrue(self.post())
         user = json.loads(self.api.script.requests[-1]["messages"][1]["content"])
         self.assertEqual(user["task"], second)
-        session_start(self.folder, dict(self.event, prompt="do not send to ExampleAPI"), True)
+        session_start(
+            self.folder, dict(self.event, prompt="do not send to candidate service"), True
+        )
         self.assertFalse(self.post("task"))
         self.assertEqual(len(self.api.script.requests), 3)
 

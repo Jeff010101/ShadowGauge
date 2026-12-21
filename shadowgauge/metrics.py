@@ -136,18 +136,33 @@ def model_key(value):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._ -]*", token):
         return None
     token = re.sub(r"[._ -]+", "-", token)
-    if token in {"auto", "exampleapi", "default", "unknown", "inherit", "none", "null", "native"}:
+    if token in {
+        "auto",
+        "default",
+        "unknown",
+        "inherit",
+        "none",
+        "null",
+        "native",
+    }:
         return None
     return token
+
+
+def _worker_models(worker):
+    models = worker.get("models", [])
+    if not isinstance(models, list) or worker.get("model_incomplete"):
+        return set()
+    keys = {model_key(m) for m in [worker.get("model"), *models]}
+    return set() if None in keys else keys
 
 
 def judge_match(row, arm, field="judge_model"):
     judge = model_key(row.get(field))
     worker = row.get(arm) or {}
-    models = worker.get("models", [])
-    if not judge or not isinstance(models, list) or worker.get("model_incomplete"):
+    keys = _worker_models(worker)
+    if not judge or not keys:
         return None
-    keys = {model_key(m) for m in [worker.get("model"), *models]}
     if (
         row.get("cli_pair")
         and arm == "a"
@@ -157,7 +172,7 @@ def judge_match(row, arm, field="judge_model"):
         sources = {row.get("judge_model_source"), worker.get("model_source")}
         if sources == {"post_tool_use", "response"} and judge not in keys:
             return None
-    return None if None in keys else judge in keys
+    return judge in keys
 
 
 def judge_group(row, field="judge_model"):
@@ -219,14 +234,18 @@ def worker_experiment(runs, assignments, since=0):
 def _worker_results(group):
     valid = [r for r in group if not exclusion(r)]
     workers = [r.get("a", {}) for r in group]
-    observed = [(model_key(w.get("dispatch_model")), model_key(w.get("model"))) for w in workers]
-    known = [parent != child for parent, child in observed if parent and child]
-    chosen = [
-        (model_key(r.get("worker_choice")), model_key(r.get("a", {}).get("model")))
-        for r in group
-        if not r.get("choice_withdrawn")
-    ]
-    compared = [wanted == actual for wanted, actual in chosen if wanted and actual]
+    # A single dispatch choice cannot be attributed to a mixed or incomplete run.
+    known, compared, executed = [], [], Counter()
+    for row, worker in zip(group, workers):
+        models = _worker_models(worker)
+        if len(models) != 1:
+            continue
+        actual = next(iter(models))
+        executed[actual] += 1
+        if parent := model_key(worker.get("dispatch_model")):
+            known.append(parent != actual)
+        if not row.get("choice_withdrawn") and (wanted := model_key(row.get("worker_choice"))):
+            compared.append(wanted == actual)
     return {
         "started": len(group),
         "catalogs_reported": sum(bool(r.get("worker_options")) for r in group),
@@ -238,7 +257,7 @@ def _worker_results(group):
         "dispatches_observed": sum("task_model" in w for w in workers),
         "explicit_model_requests": sum(bool(w.get("task_model")) for w in workers),
         "requested_models": dict(Counter(w["task_model"] for w in workers if w.get("task_model"))),
-        "executed_models": dict(Counter(w["model"] for w in workers if model_key(w.get("model")))),
+        "executed_models": dict(executed),
         "light_dispatches": sum(w.get("task_agent") == "shadowgauge-light" for w in workers),
         "models_observed": len(known),
         "different_model": sum(known),
@@ -305,7 +324,7 @@ def paired_summary(runs, nudges, *, assignments=None, since=0):
     }
 
 
-def _is_count(value):
+def is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
@@ -332,7 +351,7 @@ def usage_summary(attempts):
 
         tokens_in = attempt.get("input")
         tokens_out = attempt.get("output")
-        if _is_count(tokens_in) and _is_count(tokens_out):
+        if is_count(tokens_in) and is_count(tokens_out):
             with_usage += 1
             input_tokens = (input_tokens or 0) + tokens_in
             output_tokens = (output_tokens or 0) + tokens_out

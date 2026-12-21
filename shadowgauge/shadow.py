@@ -260,7 +260,7 @@ def _find(events, fingerprint, launch_ts, since, bound_session=None):
             yield key, agent, *calls.pop(key)
 
 
-def _observe(events, key, agent, trace, progress):
+def _observe(events, key, agent, trace, progress, cfg=None):
     silent = turns = 0
     visible = None
     for kind, ts, data, child in events:
@@ -269,7 +269,7 @@ def _observe(events, key, agent, trace, progress):
         if not child and kind == "user.message" and data.get("delivery") == "steering":
             from .continuous import _reason
 
-            if _reason(data.get("content") or "") != "eligible":
+            if _reason(data.get("content") or "", cfg) != "eligible":
                 return "cancelled"
         if child != agent:
             continue
@@ -381,7 +381,7 @@ def _evaluate(store, cfg, row, prompt, events, key, child, active):
 
         job = pool.submit(execute)
         with closing(events):
-            native_status = _observe(events, key, child, trace, progress)
+            native_status = _observe(events, key, child, trace, progress, cfg)
             cancelled = native_status != "ok"
         row["a"] = {**trace.metrics, "status": native_status}
         row["native_finished"] = time.time()
@@ -505,7 +505,9 @@ def run(folder, session, fingerprint, launch_ts, *, enrolled=False):
                     row["opportunity"] = unit.get("opportunity", tag)
                 elif enrolled or since > launch_ts:
                     continue  # No proof the earlier dispatch was eligible.
-            reason = delegation_reason(task, frozen=bool(unit and unit.get("source") == "delegate"))
+            reason = delegation_reason(
+                task, cfg=cfg, frozen=bool(unit and unit.get("source") == "delegate")
+            )
             if reason != "eligible" or (
                 cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]
             ):

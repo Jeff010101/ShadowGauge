@@ -65,6 +65,10 @@ class Diagnostics(unittest.TestCase):
 
     def test_unsupported_model_is_distinct_from_parameter_rejection(self):
         self.assertEqual(diagnose("model_not_supported"), {"reason": "unsupported_model"})
+        self.assertEqual(
+            diagnose("unsupported_model: this model cannot be used with tools", 400),
+            {"reason": "unsupported_model", "http": 400},
+        )
         self.assertEqual(diagnose("unsupported_model", 429)["reason"], "rate_limit")
         self.assertEqual(
             diagnose("top_p is not supported for this model", 400),

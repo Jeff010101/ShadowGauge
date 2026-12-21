@@ -471,7 +471,7 @@ class ShadowFlow(unittest.TestCase):
         self.assertEqual(shadow.counts(self.store, 0), observed)
 
     def test_extra_view_allows_replayed_patch_only(self):
-        def replay(events, key, child, trace, progress):
+        def replay(events, key, child, trace, progress, cfg=None):
             trace.feed(
                 "tool.execution_start", {"toolName": "view", "arguments": {"path": "private.txt"}}
             )
@@ -572,7 +572,7 @@ class ShadowFlow(unittest.TestCase):
     def _shell_edit_replay(
         self, command="sed -i s/x=1/x=2/ main.py", output="raw-shell-output-991"
     ):
-        def replay(events, key, child, trace, progress):
+        def replay(events, key, child, trace, progress, cfg=None):
             trace.feed(
                 "tool.execution_start",
                 {"toolName": "bash", "arguments": {"command": command}, "toolCallId": "s"},

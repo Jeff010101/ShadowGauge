@@ -86,7 +86,6 @@ LOCAL_STATE = {
     ".authinfo",
     ".docker/config.json",
     ".config/gh",
-    ".config/exampleapi",
 }
 PRIVATE_NAME = re.compile(
     r"(?i)(?:^|[-_.])(?:secrets?|credentials?|passwords?|tokens?|id_rsa|id_ed25519|private[_-]?key|env)(?:$|[-_.])"
@@ -215,10 +214,22 @@ def all_project_text(cfg):
     return cfg.get("paired") and cfg.get("all_tasks")
 
 
-def _private_path(parts, project_text):
+def local_profiles(cfg):
+    return tuple(
+        name.casefold()
+        for arm in ("a", "b", "judge")
+        if (name := (cfg.get(arm) or {}).get("key_source"))
+    )
+
+
+def _private_path(parts, project_text, profiles=()):
     if project_text:
         path = "/" + "/".join(parts).casefold() + "/"
-        if any(f"/{key}/" in path for key in LOCAL_STATE):
+        if any(f"/{key}/" in path for key in LOCAL_STATE) or re.search(
+            r"/\.config/[^/]+/(?:key|setup\.json)/", path
+        ):
+            return True
+        if any(f"/.config/{profile}/" in path for profile in profiles):
             return True
         # Code about credentials is common. Its contents still get the same scan.
         if Path(parts[-1]).suffix.lower() in EXTENSIONS and not parts[-1].startswith("."):
@@ -226,12 +237,17 @@ def _private_path(parts, project_text):
     return any(PRIVATE_NAME.search(part) for part in parts)
 
 
+def in_git_worktree(root):
+    """An opened workspace can be a subdirectory of a Git checkout."""
+    return any((base / ".git").exists() for base in (root, *root.parents))
+
+
 def _check_ignored(cfg, paths):
     """Scoped and legacy installations retain their original Git exclusions."""
     if all_project_text(cfg):
         return
     root = Path(cfg["root"])
-    if not paths or not (cfg.get("paired") or cfg.get("all_tasks")) or not (root / ".git").exists():
+    if not paths or not (cfg.get("paired") or cfg.get("all_tasks")) or not in_git_worktree(root):
         return
     git = shutil.which("git")
     if not git or Path(git).resolve().is_relative_to(root):
@@ -262,7 +278,7 @@ def workspace_file(cfg, path):
     if (
         not path
         or (not broad and len(path) > 300)
-        or (broad and _private_path(parts, project_text))
+        or (broad and _private_path(parts, project_text, local_profiles(cfg)))
         or any(
             p in ("", ".", "..")
             or (not project_text and p.startswith(".") and not (broad and p in PROJECT_DOTFILES))

@@ -125,7 +125,7 @@ class ContinuousPairingTest(unittest.TestCase):
         ):
             self.assertFalse(session_start(self.folder, {**task, **change}, tool=True))
         self.assertTrue(session_start(self.folder, self.event("main", toolName="view"), tool=True))
-        self.prompt("main", "No ExampleAPI")
+        self.prompt("main", "No candidate service")
         self.assertFalse(session_start(self.folder, task, tool=True))
 
     def test_vscode_defers_only_new_evaluations_during_ordinary_background_tasks(self):
@@ -307,7 +307,7 @@ class ContinuousPairingTest(unittest.TestCase):
         self.assertIn("ticket", self.engine.prepare(kind="answer", task=TASK, opportunity=key))
         self.assertEqual(self.prompt("s", "<system_notification>done"), {})
         self.assertEqual(len(self.engine.store.metrics()[1]), 2)
-        self.assertEqual(self.prompt("s", "No ExampleAPI"), {})
+        self.assertEqual(self.prompt("s", "No candidate service"), {})
         session_start(
             self.folder,
             self.event("s", source="resume", initialPrompt="Review scale.py"),

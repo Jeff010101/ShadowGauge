@@ -2,7 +2,7 @@
 
 ## Before enabling a service
 
-Use an approved project and endpoint. Keep the API key in the environment of the client that starts the hooks. Give an installation assistant the **variable name only**. Never paste a key into chat, a command, a URL or a project file.
+Use an approved project and endpoint. By default, keep the API key in the environment of the client that starts the hooks. Give an installation assistant the **variable name only**. If reusing an existing local profile, protect its directory, verify its HTTPS endpoint and keep both files outside the project and any shared export. Never paste a key into chat, a command, a URL or a project file.
 
 | Operation | Data boundary |
 | --- | --- |

@@ -42,6 +42,19 @@ class EvaluationTests(unittest.TestCase):
         _, scored, wins, adopted = measure([row])
         self.assertEqual((scored, wins["tie"], wins["a"], adopted["a"]), (1, 1, 0, 1))
 
+    def test_report_excludes_missing_durations_without_losing_a_row(self):
+        from shadowgauge.report import section
+
+        for arm in ({"status": "expired"}, {"status": "ok"}, {"status": "ok", "ms": None}):
+            row = dict(sample(), a=arm, service="sample", kind="answer")
+            result = section([row], "native")
+            self.assertIn("Native post-submit wait P50</label><strong>—", result)
+            self.assertIn("sample", result)
+        timed = dict(row, a={"status": "ok", "ms": 1200})
+        mixed = section([timed, row], "native")
+        self.assertIn("1,200 ms", mixed)
+        self.assertIn("Native subagent</td><td>0</td>", mixed)
+
     def test_latency_does_not_change_evaluation_statistics(self):
         valid = sample()
         excluded = sample()
@@ -287,6 +300,14 @@ class UsageSummaryTest(unittest.TestCase):
         self.assertIsNone(result["input_tokens"])
         self.assertIsNone(result["output_tokens"])
 
+    def test_csv_shows_partial_or_invalid_usage_as_unknown(self):
+        from shadowgauge.report import token
+
+        for value in (None, True, -1, "3"):
+            self.assertEqual(token({"input": value, "output": 2}), "—")
+            self.assertEqual(token({"input": 2, "output": value}), "—")
+        self.assertEqual(token({"input": 0, "output": 0}), 0)
+
     def test_zero_usage_is_complete(self):
         result = usage_summary([{"status": "ok", "input": 0, "output": 0}])
         self.assertEqual(result["with_usage"], 1)
@@ -312,8 +333,9 @@ class JudgeComparisonTests(unittest.TestCase):
             (self.row(a="other", b="other"), "neither"),
             (self.row(a=None, requested_worker_model="swift"), "unknown"),
             (self.row(judge=None), "unknown"),
-            (self.row(b="exampleapi/code"), "unknown"),
+            (self.row(b="router/code"), "unknown"),
             (self.row(b="auto"), "unknown"),
+            (self.row(a="autocoder-7b", judge="AutoCoder-7B"), "native_only"),
             (self.row(b=None), "unknown"),
         ]:
             with self.subTest(expected=expected, row=row):
@@ -448,6 +470,23 @@ class JudgeComparisonTests(unittest.TestCase):
         self.assertIn("intent × 1", main)
         self.assertIn("second × 1", main)
         self.assertIn("free_choice", history)
+
+    def test_switching_requires_one_observed_execution_model(self):
+        rows = [
+            self.row(a="worker", worker_choice="worker", worker_strategy="encouraged")
+            for _ in range(4)
+        ]
+        for row in rows:
+            row["a"]["dispatch_model"] = "parent"
+        rows[0]["a"]["models"] = ["worker", "other"]
+        rows[1]["a"]["model_incomplete"] = True
+        rows[2]["a"]["models"] = ["worker", "auto"]
+        rows[3]["a"].update(model="Worker", models=["Worker", "worker"])
+        results = paired_summary(rows, [])["worker_experiment"]["encouraged"]
+        for label in ("models_observed", "different_model", "choices_observed", "choices_matched"):
+            self.assertEqual(results[label], 1)
+        self.assertEqual(results["executed_models"], {"worker": 1})
+        self.assertEqual(results["started"], 4)
 
     def test_assignment_counts_dont_condition_on_winner_or_model_change(self):
         changed = self.row(worker_strategy="encouraged", assignment_ts=100)

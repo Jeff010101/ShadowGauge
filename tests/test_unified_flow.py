@@ -1372,7 +1372,7 @@ class MeasurementTest(unittest.TestCase):
         ]:
             self.assertEqual(handoff._reason(q), "eligible")
         for q in [
-            "Do not share state with ExampleAPI",
+            "Do not share state with candidate service",
             "Do not share this code.",
             "No shared mutable state. No uploads.",
         ]:

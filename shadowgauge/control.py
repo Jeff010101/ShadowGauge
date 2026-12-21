@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import pilot_store as store
 from .integrations import dump, install, load, managed, render, sha, uninstall
-from .provider import api_key
+from .provider import key_available
 
 
 def check(folder, cfg):
@@ -358,7 +358,7 @@ def manage(folder, root, args):
                     "paused": paused.exists(),
                     "scope": cfg["allow"],
                     "entry": cfg.get("entry"),
-                    "key_available": bool(api_key(cfg["b"]))
+                    "key_available": key_available(cfg["b"])
                     if cfg["pilot"] in ("compare", "hybrid")
                     else None,
                     "used_today": used,

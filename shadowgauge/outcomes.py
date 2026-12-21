@@ -204,11 +204,20 @@ def census(events, session, workspace, since=None, prefix=None, *, hook_stats=No
             content = (data.get("content") or "").strip()
             if content.startswith("<system_notification>"):
                 continue
+            attachment = any(
+                not isinstance(a, dict)
+                or "x-vscode-display-kind=workspace" not in (a.get("mimeType") or "")
+                for a in data.get("attachments") or []
+            )
             steering = data.get("delivery") in ("steering", "immediate")
             if steering and not current and since is not None:
                 # A correction to a request outside the observation window is not a new goal.
                 continue
             if current and not current.ended and steering:
+                if current.gap == "interrupted":
+                    current.gap = ""
+                if attachment:
+                    current.gap = "attachment"
                 current.revisions += 1
                 current.interaction = data.get("interactionId") or current.interaction
                 current.task += "\n" + content
@@ -225,10 +234,7 @@ def census(events, session, workspace, since=None, prefix=None, *, hook_stats=No
             high = before.copy()
             current = Work(key, content, stamp, data.get("interactionId"))
             work[key] = current
-            if any(
-                "x-vscode-display-kind=workspace" not in (a.get("mimeType") or "")
-                for a in data.get("attachments") or []
-            ):
+            if attachment:
                 current.gap = "attachment"
             continue
         if not current:
@@ -300,7 +306,7 @@ def census(events, session, workspace, since=None, prefix=None, *, hook_stats=No
                         if k in before and v >= before[k]
                     }
         elif not actor and kind in ("abort", "session.shutdown") and not unit.ended:
-            unit.gap = "interrupted"
+            unit.gap = unit.gap or "interrupted"
     for item in work.values():
         # Copilot may write inspection scripts beside its transcript. They are tool
         # activity, never checkout edits or sources for the competing worker.

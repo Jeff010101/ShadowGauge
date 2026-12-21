@@ -174,7 +174,7 @@ def enroll(folder, cfg, session, args, sid=None):
         task = prompt[: marker.start()].rstrip()
     else:
         return {}
-    if not isinstance(task, str) or delegation_reason(task, frozen=True) != "eligible":
+    if not isinstance(task, str) or delegation_reason(task, frozen=True, cfg=cfg) != "eligible":
         return {}
     alternate = ALT.search(task)
     if alternate and alternate.end() == len(task):
@@ -650,7 +650,7 @@ def sync_steering(folder, cfg, session, sid):
     for stamp, text, message, joined in _instructions(path, sid, current[1]):
         if not message or stamp <= current[1]:
             continue
-        why = _reason(text)
+        why = _reason(text, cfg)
         if joined and why == "eligible":
             continue
         tag = digest(session + "\0" + message)[:16]
@@ -668,7 +668,7 @@ def sync_steering(folder, cfg, session, sid):
             current = (tag, stamp)
 
 
-def _request(path, sid, since):
+def _request(path, sid, since, cfg=None):
     """Exclude history, transformed prompts, tool results and child messages."""
     parts = []
     for _, text, _, joined in _instructions(path, sid, since):
@@ -676,7 +676,7 @@ def _request(path, sid, since):
             parts.clear()
         parts.append(text)
     task = "\n\n".join(parts)
-    return task if task and _reason(task) == "eligible" else None
+    return task if task and _reason(task, cfg) == "eligible" else None
 
 
 def _outputs(unit):
@@ -825,7 +825,7 @@ def _capture(store, trees, session, sid, turn, since, units, tree, paths, *, par
             task = units.get(digest(turn + "-prompt"), {}).get("task")
         else:
             path = _session(Path(cfg["root"]), session, sid)
-            task = _request(path, sid, since) if path else None
+            task = _request(path, sid, since, cfg) if path else None
         if not task or (cfg.get("max_task_bytes") and len(task.encode()) > cfg["max_task_bytes"]):
             return
         if save(
@@ -932,7 +932,7 @@ def checkpoint(folder, cfg, session, sid=None):
         # its instructions, once at delivery. Never replace an input or a worker brief.
         direct = [u for u in units.values() if u["source"] == "parent" and "a" not in u]
         if direct and (path := _session(Path(cfg["root"]), session, sid)):
-            task = _request(path, sid, eligible[1])
+            task = _request(path, sid, eligible[1], cfg)
             limit = cfg.get("max_task_bytes")
             for unit in direct:
                 if task == unit["task"]:
@@ -1076,9 +1076,9 @@ def run_unit(folder, rid, replay=False):
         or unit.get("backup") != cfg["backup"]
         or digest(unit["base"]) != unit["seed"]
         or (
-            delegation_reason(unit["task"], frozen=True)
+            delegation_reason(unit["task"], frozen=True, cfg=cfg)
             if unit["source"] == "delegate"
-            else _reason(unit["task"])
+            else _reason(unit["task"], cfg)
         )
         != "eligible"
     ):
