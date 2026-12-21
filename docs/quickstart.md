@@ -8,9 +8,9 @@ Use your usual coding assistant. ShadowGauge compares delegated work with a seco
 
 Use Python 3.11 or newer and a signed-in client with subagents. Unpack the zip outside the project on the client machine. Keep ShadowGauge.pyz there and run the commands from that directory.
 
-**Upgrading?** Finish active work and close clients using this archive before unpacking. Back up the old `.pyz`, keep the same path and settings, and add `--replace` to both the install preview and the install command.
+**Upgrading?** Finish active work and close clients using this archive before unpacking. Back up the old `.pyz`, keep the same path and settings, and add `--replace` to both the install preview and the install command. To turn on outcome observation for an existing `--unified --all-tasks` install, also add `--outcomes` to both commands. Older installs without it keep working.
 
-The candidate service can receive task text, selected files and proposals. Both workers can incur charges. Use a project approved for that service. The examples use `--all-tasks`, which includes selected hidden and Git-ignored files. To narrow file access, replace it with `'--allow', 'src/*.py'` in PowerShell or `--allow 'src/*.py'` in Bash.
+The candidate service can receive task text, selected files and proposals. Both workers can incur charges. Use a project approved for that service. The examples use `--all-tasks` and `--outcomes`. Together they are an explicit opt-in to the transfers described under Outcome observation below, and `--all-tasks` includes selected hidden and Git-ignored files. `--outcomes` works only with `--unified --all-tasks`. For a narrow scope, remove both flags and use `'--allow', 'src/*.py'` in PowerShell or `--allow 'src/*.py'` in Bash.
 
 Set `SHADOWGAUGE_B_KEY` through your secret manager in the environment that launches the client. Keep keys out of commands and project files. If VS Code was already open, restart it from that environment. Setting the key in an integrated terminal only affects that shell and its children.
 
@@ -23,7 +23,7 @@ python -I ShadowGauge.pyz demo
 $sg = (Resolve-Path ./ShadowGauge.pyz).Path
 $client = 'vscode'
 $project = 'C:\path\to\project'
-$setup = @('install', $client, $project, '--unified', '--all-tasks',
+$setup = @('install', $client, $project, '--unified', '--all-tasks', '--outcomes',
   '--url', 'https://api.example.com/v1/chat/completions',
   '--model', 'your-route', '--timeout', '600')
 python -I $sg @setup --dry-run
@@ -36,7 +36,7 @@ python3 -I ShadowGauge.pyz demo
 sg="$PWD/ShadowGauge.pyz"
 client=codex
 project=/path/to/project
-setup=(install "$client" "$project" --unified --all-tasks
+setup=(install "$client" "$project" --unified --all-tasks --outcomes
   --url https://api.example.com/v1/chat/completions --model your-route --timeout 600)
 python3 -I "$sg" "${setup[@]}" --dry-run
 ```
@@ -60,7 +60,7 @@ python3 -I "$sg" status "$client" "$project"
 - **VS Code Copilot** — Open the exact project folder locally. Session events must be available under `~/.copilot/session-state`. Review trust and hooks, run **Developer: Reload Window** and open a new Copilot Agent chat.
 - **Codex CLI or Claude Code** — Start the client in the project directory. Enable subagents in Codex. Review trust, hooks and MCP tools when prompted and start a new conversation.
 
-Ask for a normal development task. A delegation can trigger a blind comparison. A parent-only task may produce no pair. Repeat the status command to check `hook_seen`. Keep the managed files local.
+Ask for a normal development task across as many sessions as you like. A delegation can trigger a blind comparison. A parent-only task may produce no pair. With `--outcomes`, every new prompt is also observed in the background, including requests handled by the parent alone. You do not run any separate command or reader. Repeat the status command to check `hook_seen`. Keep the managed files local.
 
 ## Optional handoff and controls
 
@@ -72,10 +72,16 @@ Ask for a normal development task. A delegation can trigger a blind comparison. 
 | Resume | `python -I $sg resume $client $project` | `python3 -I "$sg" resume "$client" "$project"` |
 | Uninstall | `python -I $sg uninstall $client $project` | `python3 -I "$sg" uninstall "$client" "$project"` |
 
-After an observed delegation, `contribute` prints the path to a cumulative JSON file. Nothing is uploaded. Share only that file if you choose. It contains counts, client type, a route fingerprint, a random series ID and a revision. Repeated exports are linkable. Keep logs and reports private.
+After an observed delegation or, with `--outcomes`, an observed request, `contribute` prints the path to a cumulative JSON file. Nothing is uploaded. Share only that file if you choose. It contains counts, client type, a route fingerprint, a random series ID and a revision. Version 3 adds cumulative outcome counts, including parent-only requests, with no free text, and can be exported even when nothing was delegated. Version 1 and 2 files remain supported. Repeated exports are linkable. Keep logs and reports private.
 
-For VS Code, the optional next-action reader can also compare decisions made directly by the parent. Run it separately before your next request. It works in open chats without changing editor settings. Live counts can be exported even when no task was delegated. Each candidate request costs extra. Action agreement alone says nothing about which solution worked better.
+## Outcome observation
 
-Use `python -I ShadowGauge.pyz decisions vscode "$project" --task-context --watch` for a local preview. In a project approved for full sharing with `--all-tasks`, append `--send` to compare new tasks and include counts in the export. This shares task text, previous action types, completion flags and eligible relative file names. Stop the reader with Ctrl+C.
+With `--outcomes`, ShadowGauge watches new authorized parent requests in the background, one observation per new prompt. Candidate and judge calls run automatically and each can incur charges. Requests that began before installation, or whose local session records are unavailable, are not observed. Results can arrive after the turn ends, so repeat `contribute` later to refresh the counts.
+
+**Privacy.** By installing with `--outcomes` you consent to send the user task, a relative file inventory, approved file content, the final answer and both proposals to the candidate service and to the judge. The judge uses the candidate service unless you configured another one. Screening cannot recognize every secret. Use only a project approved for this sharing. Exports contain counts only. Logs and local reports stay private.
+
+**Revocation.** Run `pause` to stop new observations, or `uninstall` to remove the managed setup. Requests already in flight can finish. Local metrics remain until you delete them. Data already sent follows the service's own retention policy.
+
+The optional `decisions` reader and older installs without `--outcomes` are still supported, but `--outcomes` does not need them.
 
 Your own assistant can explain the local report if permitted. Separate quality, preference and verified edits. Pairing alone cannot measure savings. Uninstall preserves local metrics. Remove the archive only after uninstalling.

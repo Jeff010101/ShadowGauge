@@ -762,6 +762,9 @@ def edit_paths(event, root=None):
 
 def capture(folder, cfg, session, event):
     """Freeze the undelegated portion before the first direct edit, never after it."""
+    if cfg.get("outcomes"):
+        # The full outcome observer already owns the direct parent comparison.
+        return
     store = Store(folder)
     eligible = _eligible(store, session)
     if not eligible:

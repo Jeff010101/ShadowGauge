@@ -4,7 +4,7 @@
 
 ## M1 · [Paired evaluation](personal-evaluation.md)
 
-The current priority is personal evaluation in VS Code Copilot, Codex CLI and Claude Code.
+The current priority is independent use in VS Code Copilot, Codex CLI and Claude Code. The [trial guide](quickstart.md) covers opt-in observation across sessions and voluntary export. Use the same archive for each client and record any checks still outstanding.
 
 ### Current goal
 

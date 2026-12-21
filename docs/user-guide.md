@@ -199,6 +199,19 @@ The background worker can search the initial snapshot, including eligible files 
 
 A worker can propose a new file inside the observed scope without naming it in advance. The observer compares the initial inventory with the recorded edits. If terminal tools were involved and the edits account for the scoped changes, `artifact_only` reports the file review separately. It adds nothing to matched execution coverage. `verified_choices` counts choices with confirmed readback. `inconclusive_reasons` distinguishes insufficient evidence from malformed or inconsistent reviews.
 
+### Automatic outcome observation (optional)
+
+In a full-project installation, add `--outcomes` to the install command. Each new prompt then starts a detached observer for that session, which runs the same comparison as `outcomes --send`. Review the preview first.
+
+- **Limits.** It observes only requests that start after the prompt hook launches. Earlier history is never replayed. It reads the client's local session records, gives up if they do not appear within about a minute, and exits after about a minute of idle time. It stops when the profile is paused or changed. It cannot apply changes or vote. Requests with attachments, unknown edit targets, unverified tools or a changed checkout appear as gaps. Coverage is measured, not guaranteed.
+- **What is sent.** The planner receives the request and the sorted inventory of eligible file names. The candidate worker receives the request and the selected initial files, plus any frozen files it opens or searches. For a request with several deliverables, an independence check receives the request and the proposed deliverables. The reviewer receives the request, the initial sources, both submissions (the final answer and the changed files) and initial test statuses. It uses the candidate service unless you configured a separate review. Content that looks sensitive is withheld, but screening cannot recognize every secret.
+- **Privacy.** The local database keeps digests, statuses, counts and model IDs, not request or answer text. Your client's own history is separate.
+- **Opt out.** A request that asks for local-only work, no network, or no uploading, sharing or evaluation service is skipped as `opt_out`. `pause` stops new comparisons. Run it before confidential work.
+- **Interruption.** When an observer stops, requests it left registered, planning, planned or reviewing are marked `interrupted`. They are not resumed and stay in the denominator as gaps.
+- **CLI clients.** The prompt hook starts the observer for ordinary prompts without a ticket. These receive a background comparison. A live proposal pair is used only when that request delegated through a ticket.
+
+See [Reading a comparison](personal-evaluation.md#complete-deliverables) for the evidence groups and [shared counts](personal-evaluation.md#combine-voluntary-contributions) for the optional version 3 export.
+
 ### Optional next-action comparison
 
 Use this independent reader to study how a candidate handles a task when the full input trace is unavailable. It uses existing local Copilot session events. It does not enable telemetry or change editor policy. Use it only where sharing the task and progress data is permitted.

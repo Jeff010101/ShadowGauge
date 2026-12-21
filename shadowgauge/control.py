@@ -69,6 +69,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
                 "shadow",
                 "unified",
                 "include_worktrees",
+                "outcomes",
                 "judge",
             )
         )

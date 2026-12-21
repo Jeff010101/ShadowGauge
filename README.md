@@ -1,6 +1,6 @@
 # ShadowGauge
 
-ShadowGauge compares a coding assistant’s native subagent with a model or routing service on the development tasks you already do. It runs locally alongside your assistant. The parent agent plans the work, reviews proposals and controls the workspace.
+ShadowGauge compares work from your coding assistant with an alternative model or routing service on the development tasks you already do. It runs locally alongside your assistant. The parent agent plans the work, reviews proposals and controls the workspace.
 
 **Can a different API deliver work you would accept, and what would change if you used it?** ShadowGauge records which proposals met the requirements, which one the parent preferred, and which edits actually reached disk. Two proposals can be equally good even when only one is used.
 
@@ -22,6 +22,8 @@ For a private trial, check [M1 readiness](docs/roadmap.md#when-to-invite-colleag
 ## Where it fits
 
 The unit of comparison is one independently reviewable task. A change to a library and its tests can travel together. A single chat can produce many comparisons, including follow-ups.
+
+The [trial setup](docs/quickstart.md) enables `--outcomes` for approved projects. It also compares work the parent completes alone. A background observer reads local session records, sends the request and relevant sources to the candidate, then submits both answers for review. The parent can keep working. Run `status` to check `outcomes.total`, `outcomes.paired` and `outcomes.gaps`.
 
 ```text
 Developer → parent agent → task and initial files

@@ -466,6 +466,18 @@ def on_event(folder, cfg, event, followup, tool):
         return {}
     from .core import Store, digest
 
+    if cfg.get("outcomes") and _reason(text) == "eligible":
+        from uuid import UUID
+
+        from .shadow import spawn
+
+        try:
+            spawn(
+                folder, cfg, "outcome-run", str(UUID(sid)), str(time.time()), digest(text.strip())
+            )
+        except (ValueError, OSError):
+            pass  # Observation must never prevent submission.
+
     store = Store(folder)
     with store.db() as db:
         _init(db)
@@ -668,6 +680,19 @@ def manage_paired(folder, cfg, action):
         else {}
     )
     stats["reliability"] = summarize(executions(runs, background, host))
+    if cfg.get("outcomes"):
+        from .contribution import _outcome_counts
+
+        totals = _outcome_counts(folder, since)
+        stats["outcomes"] = {
+            "total": totals.get("outcome_all_total", 0),
+            "paired": totals.get("outcome_all_paired", 0),
+            "gaps": {
+                k.removeprefix("outcome_gap_"): v
+                for k, v in totals.items()
+                if k.startswith("outcome_gap_") and v
+            },
+        }
     latest = [
         {
             **{
@@ -723,6 +748,7 @@ def manage_paired(folder, cfg, action):
                 "daily_limit": cfg["limit"] or "unlimited",
                 "scope": cfg["allow"],
                 "include_worktrees": bool(cfg.get("include_worktrees")),
+                "automatic_outcomes": bool(cfg.get("outcomes")),
                 "since": since,
                 "worker_model": cfg.get("worker_model") or "client default",
                 **stats,

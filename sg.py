@@ -90,6 +90,11 @@ def parser():
     ):
         cmd = actions.add_parser(name, help="Internal MCP or prompt-hook entry point")
         cmd.add_argument("folder", type=Path)
+    observer = actions.add_parser("outcome-run", help="Internal session outcome observer")
+    observer.add_argument("folder", type=Path)
+    observer.add_argument("session")
+    observer.add_argument("launch", type=float)
+    observer.add_argument("prompt")
     unit = actions.add_parser("unit-run", help="Internal scoped parent evaluation")
     unit.add_argument("folder", type=Path)
     unit.add_argument("unit")
@@ -143,6 +148,11 @@ def parser():
                 "--paired",
                 action="store_true",
                 help="Continuous native vs API pairing, including follow-up requests.",
+            )
+            cmd.add_argument(
+                "--outcomes",
+                action="store_true",
+                help="Observe new parent sessions and compare full deliverables in the background.",
             )
             cmd.add_argument(
                 "--unified",
@@ -362,6 +372,10 @@ def main():
         from shadowgauge.cli_pairs import run
 
         return run(args.folder, args.pair, args.review)
+    if args.action == "outcome-run":
+        from shadowgauge.outcome_watch import automatic
+
+        return automatic(args.folder, args.session, args.launch, args.prompt)
     if args.action == "unit-run":
         from shadowgauge.handoff import run_unit
 
@@ -500,6 +514,20 @@ def main():
                 "timeout": args.timeout,
             },
         }
+        if args.outcomes:
+            if (
+                not args.unified
+                or not args.all_tasks
+                or args.client not in ("vscode", "codex", "claude")
+            ):
+                raise ValueError(
+                    "--outcomes needs --unified --all-tasks on VS Code, Codex CLI or Claude Code."
+                )
+            cfg["outcomes"] = True
+            print(
+                "Background comparisons of new parent requests can send task text, file names, "
+                "approved sources, final answers and proposals. They incur additional calls."
+            )
         if args.include_worktrees:
             cfg["include_worktrees"] = True
             print(

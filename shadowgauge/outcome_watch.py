@@ -87,6 +87,10 @@ def freeze(cfg, scope):
 
 def prepare(cfg, task, initial, active, prior=None):
     """Identify the goal before either submission or its score can influence grouping."""
+    from .continuous import _reason
+
+    if _reason(task) == "opt_out":
+        return {"status": "opt_out"}, [], {}
     if not task or not safe(task) or not safe(list(initial)):
         return {"status": "sensitive"}, [], {}
     if not active():
@@ -653,6 +657,94 @@ def collect_usage(row, retiring):
 
 
 def run(args, folder, workspace):
+    """Only a live sender may own unfinished work. Preview readers never mutate it."""
+    from copy import copy
+
+    from .outcome_lock import owner
+
+    if not args.send:
+        return _observe(args, folder, workspace)
+    if not args.watch:
+        raise ValueError("Sending requires a prospective --watch.")
+    launch = getattr(args, "launch", None)
+    for attempt in range(2):
+        with owner(folder, digest(str(UUID(args.session)))) as acquired:
+            if acquired:
+                return _observe(args, folder, workspace)
+            if not launch:
+                args = copy(args)
+                args.send = False
+                return _observe(args, folder, workspace)
+        # The current owner may be retiring after missing this prompt. Retry briefly.
+        if not attempt:
+            time.sleep(1)
+
+
+def automatic(folder, session, launch, prompt):
+    """A prompt hook starts a detached observer. Never replay earlier requests."""
+    from types import SimpleNamespace
+
+    from .integrations import load
+
+    cfg = load(folder)
+    if not cfg.get("outcomes") or (folder / "paused").exists() or launch < cfg["since"]:
+        return
+    args = SimpleNamespace(
+        client=cfg["client"],
+        session=session,
+        launch=launch,
+        prompt=prompt,
+        scope=None,
+        checkout=None,
+        watch=True,
+        send=True,
+        since=None,
+    )
+    return run(args, folder, Path(cfg["root"]))
+
+
+def _started(path):
+    """The first record must be complete before the session origin can be checked."""
+    try:
+        with path.open("rb") as source:
+            return source.readline().endswith(b"\n")
+    except FileNotFoundError:
+        return False
+
+
+def settle_abandoned(folder):
+    """Settle orphaned jobs even if the user never reopens that conversation."""
+    from contextlib import closing
+
+    from .outcome_lock import owner
+
+    path = folder / "outcomes.sqlite"
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='outcomes'").fetchone():
+            return
+        sessions = db.execute(
+            f"SELECT DISTINCT session FROM outcomes WHERE {_IN_FLIGHT}"
+        ).fetchall()
+        for (token,) in sessions:
+            with owner(folder, token) as held:
+                if held:
+                    _interrupt(db, token)
+
+
+_IN_FLIGHT = "json_extract(row,'$.status') IN ('registered','planning','planned','reviewing')"
+
+
+def _interrupt(db, token):
+    with db:
+        db.execute(
+            f"UPDATE outcomes SET row=json_set(row,'$.status','interrupted') WHERE session=? AND {_IN_FLIGHT}",
+            (token,),
+        )
+
+
+def _observe(args, folder, workspace):
     from . import cli_outcomes
     from .outcomes import summary
 
@@ -667,11 +759,29 @@ def run(args, folder, workspace):
         if stamp.tzinfo is None:
             raise ValueError("Include a UTC offset in --since.")
     original = _profile(folder, workspace, client)
-    events = (
-        Path.home() / ".copilot/session-state" / sid / "events.jsonl"
-        if client == "vscode"
-        else cli_outcomes.transcript(client, sid)
-    )
+    launch = getattr(args, "launch", None)
+    if launch and (not original.get("outcomes") or launch < original["since"]):
+        return
+    # CLI transcripts sometimes appear only after the prompt hook returns.
+    while True:
+        error = None
+        try:
+            events = (
+                Path.home() / ".copilot/session-state" / sid / "events.jsonl"
+                if client == "vscode"
+                else cli_outcomes.transcript(client, sid)
+            )
+            if not launch or _started(events):
+                break
+        except ValueError as exc:
+            if not launch:
+                raise
+            error = exc
+        if time.time() - launch > 60 or (folder / "paused").exists():
+            if error is not None:
+                raise error
+            return
+        time.sleep(0.5)
     root = (args.checkout or workspace).resolve(strict=True)
     trees = Checkouts(original)
     tree = next((k for k, v in trees.roots.items() if v == root), None)
@@ -685,7 +795,16 @@ def run(args, folder, workspace):
     token = digest(sid)
 
     def active():
-        return not (folder / "paused").exists() and _profile(folder, workspace, client) == original
+        if (folder / "paused").exists():
+            return False
+        try:
+            current = _profile(folder, workspace, client)
+        except (OSError, ValueError):
+            return False
+        return current == original
+
+    if args.send:
+        _interrupt(db, token)
 
     def save(key, row):
         with db:
@@ -693,9 +812,18 @@ def run(args, folder, workspace):
                 "INSERT OR REPLACE INTO outcomes VALUES (?,?,?)", (token, key, json.dumps(row))
             )
 
-    warm = freeze(cfg, args.scope) if args.send else {}
-    cutoff = time.time()
-    since = stamp.timestamp() if args.since else cutoff if args.watch else None
+    warm = freeze(cfg, args.scope) if args.send and not launch else {}
+    cutoff = launch or time.time()
+    since = (
+        original["since"]
+        if launch
+        else stamp.timestamp()
+        if args.since
+        else cutoff
+        if args.watch
+        else None
+    )
+    last_event = cutoff
     pending, jobs, prefix = {}, {}, {}
     # In-memory acceptance criteria only. Never carry answers, votes or source text forward.
     briefs, retiring = {}, {}
@@ -709,6 +837,8 @@ def run(args, folder, workspace):
     )
     try:
         while True:
+            if launch and not active():
+                return
             stat = events.stat()
             sig = (stat.st_mtime_ns, stat.st_size)
             if sig != signature:
@@ -716,6 +846,19 @@ def run(args, folder, workspace):
                     units = census(events, sid, workspace, since, prefix, hook_stats=hook_stats)
                 else:
                     units = cli_outcomes.census(client, events, sid, workspace, since)
+                if launch:
+                    # Some hosts persist the request before calling UserPromptSubmit.
+                    # Only the matching current request can predate this observer.
+                    if units and since == original["since"]:
+                        latest = units[-1]
+                        if (not latest.ended or latest.ended >= launch) and digest(
+                            latest.task.strip()
+                        ) == args.prompt:
+                            cutoff = min(cutoff, latest.started)
+                        if latest.started >= cutoff:
+                            since = cutoff
+                    units = [u for u in units if u.started >= cutoff]
+                    last_event = time.time()
                 signature = sig
             rows = []
             for unit in units:
@@ -832,7 +975,12 @@ def run(args, folder, workspace):
                 last = state
             if not args.watch:
                 return
+            # Retire idle hook workers. The next prompt starts its own observer.
+            if launch and not jobs and not retiring and time.time() - last_event > 60:
+                return
             time.sleep(1)
     finally:
+        if args.send:
+            _interrupt(db, token)
         db.close()
         pool.shutdown(wait=False, cancel_futures=True)

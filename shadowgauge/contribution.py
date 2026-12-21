@@ -19,6 +19,9 @@ _GAPS = [
     "unobserved",
     "registered",
     "planning",
+    "planned",
+    "opt_out",
+    "service_error",
     "reviewing",
     "revised",
     "paused",
@@ -178,6 +181,10 @@ def contribute(folder, cfg):
         raise ValueError("Run a task in a unified installation before exporting.")
     actions = _action_counts(folder, cfg)
     since = cfg["since"]
+    if cfg.get("outcomes"):
+        from .outcome_watch import settle_abandoned
+
+        settle_abandoned(folder)
     outcomes = _outcome_counts(folder, since)
     metered = (folder / "metrics.sqlite").is_file()
     if not actions and not outcomes and not metered:
