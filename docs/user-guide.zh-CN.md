@@ -1,6 +1,6 @@
 # ShadowGauge 用户指南
 
-英文原文见 [用户指南](user-guide.md)，另有 [概览](../README.md) 与 [指标说明](personal-evaluation.md)。
+[中文项目介绍](overview.zh-CN.md) · [English](user-guide.md) · [指标说明](personal-evaluation.md)
 
 拿到试用压缩包后，可直接按 [试用安装指南](quickstart.zh-CN.md) 配置。之后正常开发即可。需要交接统计时，运行 `python3 -I ShadowGauge.pyz contribute codex /path/to/project`，客户端也可换成 `claude` 或 `vscode`。仅交接打印出的 JSON 文件。汇总方运行 `python3 -I ShadowGauge.pyz pool submissions/contribution-*.json`，同一序列只取最新版本，按客户端和候选路由分组。序列数不代表人数。
 

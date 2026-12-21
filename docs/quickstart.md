@@ -2,7 +2,9 @@
 
 [中文](quickstart.zh-CN.md)
 
-Use your usual coding assistant. ShadowGauge compares work with another API in the background. You can contribute a summary without reading a report or grading answers.
+ShadowGauge helps you decide which coding tasks another model or API could handle. Keep using your usual assistant. On eligible tasks, ShadowGauge compares a deliverable with an alternative from the service you choose. Your assistant controls what goes into the project.
+
+The current pilot measures quality, reliability and coverage. A background review records no choice by your assistant. Paired runs cost extra and cannot establish savings. You can contribute a summary without reading a report or grading answers.
 
 **You need** Python 3.11+, Git for a Git project, a signed-in client and a service that supports non-streaming Chat Completions. Use `vscode` for local VS Code Copilot, `codex` for Codex CLI or `claude` for Claude Code.
 

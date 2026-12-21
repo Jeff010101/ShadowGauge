@@ -1,6 +1,8 @@
 # Roadmap
 
-[ShadowGauge](../README.md) helps developers decide which work to delegate and what that decision costs. The parent stays in charge of delivery. Evidence available during a task stays separate from conclusions drawn later.
+[ShadowGauge](../README.md) helps developers decide which work they could move to another model or API. First compare individual deliverables on real tasks. Then measure what changes when work actually moves. Finally, check whether other teams can reproduce the evaluation.
+
+The parent assistant controls delivery throughout. Track live choices, verified file changes and later quality judgments separately.
 
 ## M1 · [Paired evaluation](personal-evaluation.md)
 

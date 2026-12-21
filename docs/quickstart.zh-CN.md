@@ -2,7 +2,9 @@
 
 [English](quickstart.md)
 
-照常使用你的编程助手。ShadowGauge 在后台对照原生方案和另一项 API 服务的交付结果。你可以只贡献汇总数据，无需阅读报告或逐条打分。
+ShadowGauge 帮你判断哪些开发任务可以交给另一个模型或 API。你照常使用编程助手，ShadowGauge 会把符合条件的交付和候选服务的独立方案进行比较。最终采用什么仍由你的编程助手决定。
+
+当前试用关注交付质量、服务可靠性和评测覆盖率。后台评分无法代表主模型的选择。双路运行会产生额外调用，不能直接证明节省了成本。你可以只贡献汇总数据，无需阅读报告或逐条打分。
 
 **准备环境**　需要 Python 3.11 或以上版本、已登录的客户端，以及支持非流式 Chat Completions 的服务。使用 Git 项目时还需安装 Git。客户端参数分别为本地 VS Code Copilot 的 `vscode`、Codex CLI 的 `codex` 和 Claude Code 的 `claude`。
 

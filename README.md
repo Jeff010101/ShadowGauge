@@ -1,10 +1,60 @@
 # ShadowGauge
 
-**Can another model or API deliver work you would accept on your own coding tasks?**
+**Which coding tasks could you hand to another model or API and still get results you would accept?**
 
-ShadowGauge runs alongside VS Code Copilot, Codex CLI and Claude Code. It gives a second service the same task and starting files, then records what each side delivered. Your coding assistant stays in charge of the workspace.
+ShadowGauge is lightweight evaluation middleware for **VS Code Copilot, Codex CLI and Claude Code**. It runs locally through project hooks and Model Context Protocol (MCP) tools. You keep using your coding assistant. ShadowGauge compares its work with an independent attempt by a service you choose.
 
-[Get started](docs/quickstart.md) · [中文安装指南](docs/quickstart.zh-CN.md) · [User guide](docs/user-guide.md) · [Privacy and security](SECURITY.md)
+[中文项目介绍](docs/overview.zh-CN.md) · [Quickstart](docs/quickstart.md) · [中文安装指南](docs/quickstart.zh-CN.md) · [Privacy and security](SECURITY.md)
+
+## What to check before switching
+
+Developers can evaluate a model, an API provider or a router that chooses a model on each request. Teams can compare results across projects using voluntary summaries. The useful question is which tasks you can delegate with confidence.
+
+| Question | Evidence |
+| --- | --- |
+| Would the result be useful? | Each submission's acceptability, the reviewer's preference and any verified adoption. |
+| Would it arrive reliably? | Completion times, missed comparisons, API errors and retries. A rejected API request counts as a service failure. There is no result to grade. |
+| Would the switch save time or tokens? | Paired runs record available usage and incur extra calls. Measuring savings is a separate, whole-session experiment in M2. |
+
+## How it works
+
+Install ShadowGauge for a project, choose what it may share and work as usual. The unit of comparison is **one independently verifiable deliverable**. A fix and its regression tests can be one unit across several files. One conversation can produce many units.
+
+```text
+            Your assistant plans the work
+                         │
+                  One deliverable
+                 ┌───────┴───────┐
+                 │               │
+              Native          Candidate
+           Your assistant    Another API
+          or its subagent    you configure
+                 │               │
+                 └───────┬───────┘
+                    Comparison
+                         │
+             Local comparison records
+```
+
+- **Delegated work.** ShadowGauge gives both workers the task and starting files. If both proposals are ready, your assistant (the parent) can review them with the service names hidden and use either one. If the candidate is late, the parent can continue immediately. A later review records quality separately.
+- **Work the parent does itself.** The optional [outcome observer](docs/user-guide.md#compare-complete-deliverables-preview) identifies separate goals in a request and obtains a background alternative from the starting sources. A reviewer compares the deliveries afterward. The candidate cannot overwrite your files.
+- **Unequal conditions.** A client may have tools or conversation history the candidate lacks. Known differences are reported. File-only reviews, failed attempts and missing evidence stay outside the matched pair count.
+
+**Both proposals can be acceptable even if the parent picks only one.** ShadowGauge records the judgment, the parent's choice and the files verified on disk separately. A background review supplies no parent choice.
+
+The candidate service reviews background comparisons by default, so a model can judge its own work. These pairs can count toward coverage. For quality analysis, [focus on reviews by a model distinct from both workers](docs/personal-evaluation.md#complete-deliverables). Different route names alone cannot establish that.
+
+## What we are building toward
+
+**M1 is in a private pilot.** The goal is to collect useful comparisons during normal work without making developers wait for a late candidate or score each answer themselves.
+
+| Milestone | Question to answer |
+| --- | --- |
+| **M1 · Paired evaluation** | Can we obtain reviewed, comparable results for about **80% of observed deliverables**, both overall and for work the parent completes alone? Misses count in the denominator. The percentage is a coverage goal. Actual rates vary by project and client. |
+| **M2 · Session experiments** | When work actually moves to another service, how do quality, elapsed time, rework, token use and cost change over a whole session? |
+| **M3 · Reusable evaluation** | Can other teams repeat the evaluation on different projects and interpret the results consistently? |
+
+See the [roadmap and readiness checks](docs/roadmap.md) for the evidence needed at each stage.
 
 ## Try it
 
@@ -17,30 +67,15 @@ python build.py
 python -I ShadowGauge.pyz demo
 ```
 
-Look for two `PASS` lines and open the printed HTML report. The demo uses synthetic responses on loopback. It needs no account, editor or API key. To collect real comparisons, continue with the [same setup guide](docs/quickstart.md).
-
-## What a comparison means
-
-One unit is a deliverable you can evaluate on its own, such as a change and its tests. It can span files. A conversation can produce many units.
-
-| During development | What ShadowGauge can measure |
-| --- | --- |
-| A delegated task has two proposals ready | The parent reviews anonymous proposals. Its preference and verified file changes are recorded separately. |
-| The candidate is late | The parent can continue with the native result. A later review measures quality without inventing a parent choice. |
-| The parent does the work itself | With optional outcome observation, a background worker uses the original request and starting sources. A reviewer compares the submissions after delivery. |
-| The two environments differ | File-only evidence and missed comparisons stay visible outside the matched comparison count. |
-
-The reviewer can find both answers acceptable. A review does not tell you which code was actually used. A different route name does not guarantee a different underlying model. [How to interpret the evidence](docs/personal-evaluation.md)
+Look for two `PASS` lines covering source checks and paired API requests. Open the printed HTML report. The demo uses synthetic responses on loopback. It needs no account, editor or API key. To collect real comparisons, continue with the [same setup guide](docs/quickstart.md).
 
 ## Choose what to share
 
-Live comparison uses additional API calls and may incur charges. Start with approved paths or enable full-project observation. The latter can send task text, a relative file inventory, selected sources including hidden and ignored files, final answers and proposals. Review the [data boundaries](SECURITY.md) first.
+Live comparisons use additional API calls and may incur charges. Both scopes can send task text and proposals. Path patterns restrict files only. The optional full-project observer (`--all-tasks --outcomes`) also covers parent-only work across sessions and can send a relative file inventory, selected sources including hidden and ignored files, and final answers. Review the [data boundaries](SECURITY.md) first.
 
-Participants can develop as usual without reading reports. To participate in a shared trial, optionally [export a cumulative summary](docs/personal-evaluation.md#combine-voluntary-contributions). ShadowGauge does not upload that file. Keep local reports and profiles private.
+Participants can develop as usual without reading reports. To participate in a shared trial, optionally [export a cumulative summary](docs/personal-evaluation.md#combine-voluntary-contributions). ShadowGauge does not upload that file. It contains a route fingerprint, and its revisions are linkable. Keep local reports and profiles private.
 
-## Project status
-
-**M1 is ready for a private pilot.** The current focus is reliable collection on everyday work. Coverage depends on the client, task and available evidence. Running both sides adds work, so paired data alone cannot establish savings.
+## Documentation
 
 | I want to… | Start here |
 | --- | --- |
