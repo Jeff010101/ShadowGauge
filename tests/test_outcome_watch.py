@@ -535,6 +535,9 @@ class FinishTest(unittest.TestCase):
             judge.assert_not_called()
             worker.assert_not_called()
             unit.adopted = False
+            # An explicit vote survives a missing final receipt.
+            self.assertEqual(run()["status"], "diverged_delivery")
+            pair[2].clear()
             with mock.patch.object(ow, "delivery", return_value=("drift", {})) as capture:
                 self.assertEqual(run()["status"], "drift")
                 capture.assert_called_once()

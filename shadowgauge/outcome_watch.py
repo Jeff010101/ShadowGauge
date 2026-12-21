@@ -201,11 +201,16 @@ def delegated(folder, session, tree, work, initial, client="vscode", *, cfg=None
     path = folder / "metrics.sqlite"
     cli = client != "vscode"
     identities = work.receipts if cli else work.delegates
-    if len(identities) != 1 or not path.is_file():
+    if not path.is_file():
         return None
     from contextlib import closing
 
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if _exposed(db, session, work):
+            # The parent saw both proposals. Its result is never an independent arm.
+            work.adopted = True
+        if len(identities) != 1:
+            return None
         if (
             db.execute(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('units',?)",
@@ -252,6 +257,40 @@ def delegated(folder, session, tree, work, initial, client="vscode", *, cfg=None
     return key, item, proof
 
 
+def _exposed(db, session, work):
+    """True if any delegate of this request was presented for review or voted on."""
+    if not work.delegates and not work.receipts:
+        return False
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "units" not in tables:
+        return False
+    rows = db.execute(
+        """SELECT id, json_extract(data,'$.child'),json_extract(data,'$.receipt'),
+                  json_extract(data,'$.handoff'),json_extract(data,'$.order')
+           FROM units WHERE session=? AND ts BETWEEN ? AND ?
+           AND json_extract(data,'$.source')='delegate'""",
+        (session, work.started, work.ended or float("inf")),
+    )
+    for key, child, receipt, handoff, order in rows:
+        if receipt and receipt in work.receipts:
+            return True
+        if child not in work.delegates:
+            continue
+        if handoff in ("review", "recover") or (order and "b" in order):
+            return True
+        if (
+            "shadows" in tables
+            and db.execute(
+                """SELECT 1 FROM shadows WHERE id=? AND
+               (json_extract(data,'$.parent_vote') IS NOT NULL
+                OR json_extract(data,'$.handoff') IN ('review','recover'))""",
+                (key,),
+            ).fetchone()
+        ):
+            return True
+    return False
+
+
 EXECUTION = {"powershell", "read_powershell", "bash", "read_bash", "session_files"}
 
 
@@ -271,6 +310,37 @@ def _scope_matches(cfg, inventory, writes, current, directories=()):
     )
 
 
+def _shell_targets(cfg, work, inventory):
+    """Infer shell writes only for files the user named, with no other worktree change."""
+    root = Path(cfg["root"])
+    if inventory.named:
+        return set()
+    # Excluded content (for example images) is never read or sent. It must simply show
+    # no modification since the request started, otherwise an unrelated write is possible.
+    for p in inventory.present:
+        if inventory.get(p.as_posix()) is None:
+            try:
+                if (root / p).lstat().st_mtime >= work.started:
+                    return set()
+            except OSError:
+                return set()
+    named = {
+        p for p in names(work.task, root) if inventory.get(p) is not None or inventory.allows_new(p)
+    }
+    if not named:
+        return set()
+    try:
+        after = freeze(cfg, inventory.scope)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(after, Inventory) or not (after.present ^ inventory.present) <= {
+        Path(p) for p in named
+    }:
+        return set()
+    changed = {k for k in after.keys() | inventory.keys() if after.get(k) != inventory.get(k)}
+    return changed if changed <= named else set()
+
+
 def delivery(cfg, work, base, inventory=None):
     """Only the actual final answer or an attributable change can represent the native arm."""
     if work.gap or work.adopted:
@@ -281,6 +351,8 @@ def delivery(cfg, work, base, inventory=None):
             {(root / p).relative_to(root).as_posix() for p in paths}
             for paths in (work.reads, work.edits)
         )
+        if not writes and work.tools & {"powershell", "bash"} and isinstance(inventory, Inventory):
+            writes = _shell_targets(cfg, work, inventory)
         available = base if inventory is None else inventory
         directories = set()
         if isinstance(inventory, Inventory):
@@ -429,7 +501,11 @@ def finish(cfg, work, planned, pair, active, inventory=None):
         return dict(row, status=work.gap or ("paused" if not active() else row["status"]))
     delivered = _delivered_arm(cfg, work, pair[1], inventory) if pair else None
     if delivered in ("unmatched", "unchanged"):
-        if work.adopted:
+        if (
+            work.adopted
+            or pair[2].get("parent_vote")
+            or pair[2].get("handoff") in ("review", "recover")
+        ):
             # A vote is still real. The parent has seen both proposals so its
             # combined solution cannot serve as an independent native arm.
             key, _, proof = pair
@@ -449,7 +525,8 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             pair=key,
             parent_vote=proof.get("parent_vote"),
             quality=proof.get("quality"),
-            file_match=selected,
+            file_match=delivered,
+            handoff_match=proof.get("selected"),
             verified=selected in ("a", "b") and selected == proof.get("parent_vote"),
             candidate=worker_stats(proof.get("b") or {}),
             worker_model=(proof.get("a") or {}).get("model"),

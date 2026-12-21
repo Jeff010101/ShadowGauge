@@ -278,12 +278,16 @@ def census(events, session, workspace, since=None, prefix=None, *, hook_stats=No
                 unit.calls.add(data["apiCallId"])
             if actor or unit.ended:
                 continue
+            # Every explicit parent vote is evidence, including intermediate messages.
+            content = data.get("content") or ""
+            found = [m[0] for m in RECEIPT.findall(content)] if isinstance(content, str) else []
+            if found:
+                unit.receipts.update(found)
+                unit.adopted = True
             unit.final, unit.answer = False, ""
             if not data.get("toolRequests") and not unit.children:
                 unit.final = True
                 answer = data.get("content") or ""
-                unit.receipts.update(m[0] for m in RECEIPT.findall(answer))
-                unit.adopted = bool(RECEIPT.search(answer))
                 unit.answer = RECEIPT.sub("", answer).strip()
                 unit.model = data.get("model") or ""
         elif not actor and kind in ("session.usage_checkpoint", "session.idle"):
@@ -578,6 +582,17 @@ def summary(rows, now):
     artifacts, reasons, readback = Counter(), Counter(), Counter()
     relations, choices, accepted = Counter(), Counter(), Counter()
     tests, file_matches = Counter(), Counter()
+    artifact_accepted = Counter()
+    by_judge = {
+        k: dict.fromkeys(("paired", "accepted_a", "accepted_b", "a", "b", "tie", "neither"), 0)
+        for k in ("neither", "native_only", "candidate_only", "both", "unknown")
+    }
+    evidence = {
+        "proposal_only": {"paired": 0, "selection": Counter()},
+        "readback": {"paired": 0, "file_match": Counter(), "selection": Counter()},
+        "background": {"paired": 0},
+        "unknown": {"paired": 0},
+    }
     usage = {
         k: Counter()
         for k in (
@@ -658,6 +673,9 @@ def summary(rows, now):
             valid = status == "paired" and review.get("verdict") in ("a", "b", "neither", "tie")
             if valid and row.get("artifact_only"):
                 artifacts[review["verdict"]] += 1
+                for arm, ok in review.get("accepted", {}).items():
+                    if ok and arm in ("a", "b"):
+                        artifact_accepted[arm] += 1
                 valid, status = False, "execution_unmatched"
             if status == "inconclusive":
                 reasons[review.get("cause", "unspecified")] += 1
@@ -669,18 +687,39 @@ def summary(rows, now):
                 route = row.get("route")
                 by_route[actor][route if route in ("delegate", "background") else "unknown"] += 1
                 votes[review["verdict"]] += 1
-                relations[
-                    judge_group(
-                        {
-                            "judge_model": review.get("judge", {}).get("model"),
-                            "a": {"model": row.get("worker_model", row.get("native_model"))},
-                            "b": row.get("candidate", {}),
-                        }
-                    )
-                ] += 1
+                # Reported reviewer and worker models only, never the requested judge route.
+                group = judge_group(
+                    {
+                        "judge_model": (review.get("judge") or {}).get("model"),
+                        "a": {"model": row.get("worker_model", row.get("native_model"))},
+                        "b": row.get("candidate") or {},
+                    }
+                )
+                relations[group] += 1
+                stratum = by_judge[group]
+                stratum["paired"] += 1
+                stratum[review["verdict"]] += 1
                 for arm, ok in review.get("accepted", {}).items():
                     if ok:
                         accepted[arm] += 1
+                        if arm in ("a", "b"):
+                            stratum["accepted_" + arm] += 1
+                match = row.get("file_match")
+                vote = row.get("parent_vote")
+                if route == "delegate":
+                    # Exact readback is a file match, distinct from the parent's selection.
+                    if match and match not in ("unmatched", "unchanged"):
+                        bucket = evidence["readback"]
+                        bucket["file_match"][match] += 1
+                    else:
+                        bucket = evidence["proposal_only"]
+                    if vote:
+                        bucket["selection"][vote] += 1
+                    bucket["paired"] += 1
+                elif route == "background":
+                    evidence["background"]["paired"] += 1
+                else:
+                    evidence["unknown"]["paired"] += 1
             else:
                 gaps[status] += 1
         if valid_goals and valid_goals == len(row["goals"]):
@@ -705,6 +744,12 @@ def summary(rows, now):
         "verified_choices": dict(readback),
         "file_matches": dict(file_matches),
         "artifact_only": dict(artifacts),
+        "artifact_accepted": dict(artifact_accepted),
+        "by_judge": by_judge,
+        "evidence": {
+            k: {n: dict(v) if isinstance(v, Counter) else v for n, v in b.items()}
+            for k, b in evidence.items()
+        },
         "initial_tests": dict(tests),
         "inconclusive_reasons": dict(reasons),
         "judge_matches": dict(relations),

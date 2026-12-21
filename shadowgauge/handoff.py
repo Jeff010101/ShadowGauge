@@ -546,6 +546,44 @@ def record_readback(store, rid, unit, current):
     return selected
 
 
+def _missed(store, rid, turn, reason):
+    """Record one terminal, content-free outcome for a parent unit that will never run."""
+    row = {
+        "id": rid,
+        "ts": time.time(),
+        "opportunity": turn,
+        "source": "parent",
+        "stage": "skipped",
+        "reason": reason,
+        "reserved": False,
+        "parity": False,
+        "comparable": False,
+    }
+    with store.db() as db:
+        _table(db)
+        db.execute("CREATE TABLE IF NOT EXISTS shadows (id TEXT PRIMARY KEY, ts REAL, data TEXT)")
+        # An existing row (claimed run or earlier diagnostic) is never counted twice.
+        db.execute(
+            "INSERT OR IGNORE INTO shadows VALUES (?,?,?)", (rid, row["ts"], json.dumps(row))
+        )
+        db.execute("UPDATE units SET data=json_set(data,'$.settled',1) WHERE id=?", (rid,))
+
+
+def _abandon(store, session, turn):
+    """Close direct-edit units of earlier turns that never reached a comparison."""
+    with store.db() as db:
+        _table(db)
+        rows = db.execute(
+            """SELECT id,turn FROM units WHERE session=? AND turn!=?
+            AND json_extract(data,'$.source')='parent'
+            AND json_extract(data,'$.a') IS NULL
+            AND json_extract(data,'$.settled') IS NULL""",
+            (session, turn),
+        ).fetchall()
+    for rid, old in rows:
+        _missed(store, rid, old, "abandoned_turn")
+
+
 def _units(store, session, turn):
     with store.db() as db:
         _table(db)
@@ -880,6 +918,7 @@ def checkpoint(folder, cfg, session, sid=None):
     eligible = _eligible(store, session)
     if not eligible:
         return
+    _abandon(store, session, eligible[0])
     units = _units(store, session, eligible[0])
     if units and cfg.get("client") in ("codex", "claude"):
         from .cli_pairs import end_turn
@@ -999,7 +1038,13 @@ def _settle(store, folder, cfg, turn, units):
                         a={"files": edits, "answer": ""},
                         captured=time.time(),
                     )
-                    spawn(folder, cfg, "unit-run", rid)
+                    try:
+                        started = spawn(folder, cfg, "unit-run", rid)
+                    except OSError:
+                        started = False
+                    if not started:
+                        # Never block or resubmit. Leave a terminal diagnostic only.
+                        _missed(store, rid, unit["_turn"], "launch_failed")
         elif unit["base"]:
             result = record_readback(store, rid, unit, current)
             if result in ("a", "b", "same"):
