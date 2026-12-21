@@ -11,6 +11,7 @@ from uuid import UUID
 from .checkouts import Checkouts
 from .core import _private_path, digest, snapshot, workspace_file
 from .decisions import _profile
+from .handoff import match
 from .indexer import _tracked
 from .outcomes import assess, census, charges, structured
 from .provider import timed_request
@@ -209,7 +210,7 @@ def delegated(folder, session, tree, work, initial, client="vscode"):
     return key, item, proof
 
 
-SHELLS = {"powershell", "read_powershell", "bash", "read_bash"}
+EXECUTION = {"powershell", "read_powershell", "bash", "read_bash", "session_files"}
 
 
 def delivery(cfg, work, base, inventory=None):
@@ -246,7 +247,7 @@ def delivery(cfg, work, base, inventory=None):
     if extra:
         # Do not parse or replay terminal commands. A scoped inventory can establish
         # the submitted files, but cannot establish equivalent execution facilities.
-        if extra - SHELLS or not writes or not isinstance(inventory, Inventory):
+        if extra - EXECUTION or not writes or not isinstance(inventory, Inventory):
             return "unverified_tools", {}
         after = freeze(cfg, inventory.scope)
         if any(
@@ -340,20 +341,52 @@ def worker_stats(reply):
     }
 
 
+def _delivered_arm(cfg, work, item):
+    """A readback at handoff can predate a parent's additional edits."""
+    root = Path(cfg["root"])
+    a, b = (item[k].get("files") or {} for k in "ab")
+    paths = a.keys() | b.keys()
+    writes = {root / p for p in work.edits}
+    if not paths <= item["base"].keys() or not writes <= {root / k for k in paths}:
+        return "unmatched"
+    try:
+        current = snapshot(cfg, sorted(paths), verification=True)
+    except (OSError, ValueError):
+        return "unmatched"
+    base = {p: item["base"][p] for p in paths}
+    return match(base, a, b, current, "ab")
+
+
 def finish(cfg, work, planned, pair, active, inventory=None):
     """A complete delegation can already have both arms. Never relabel it as parent work."""
     row, goals, base = planned
     task = {"request": work.task}
     if work.gap or row["status"] != "planned" or not active():
         return dict(row, status=work.gap or ("paused" if not active() else row["status"]))
+    delivered = _delivered_arm(cfg, work, pair[1]) if pair and work.edits else None
+    if delivered in ("unmatched", "unchanged"):
+        if work.adopted:
+            # A vote is still real. The parent has seen both proposals so its
+            # combined solution cannot serve as an independent native arm.
+            key, _, proof = pair
+            return dict(
+                row,
+                status="diverged_delivery",
+                pair=key,
+                parent_vote=proof.get("parent_vote"),
+                file_match=delivered,
+            )
+        pair = None
     if pair:
         key, item, proof = pair
+        selected = delivered or proof.get("selected")
         row.update(
             route="delegate",
             pair=key,
             parent_vote=proof.get("parent_vote"),
             quality=proof.get("quality"),
-            verified=proof.get("verified"),
+            file_match=selected,
+            verified=selected in ("a", "b") and selected == proof.get("parent_vote"),
             candidate=worker_stats(proof.get("b") or {}),
             worker_model=(proof.get("a") or {}).get("model"),
         )
@@ -364,7 +397,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
         gap, native = delivery(cfg, work, base, inventory)
         if gap:
             return dict(row, status=gap)
-        if work.tools & SHELLS:
+        if work.tools & EXECUTION:
             row["artifact_only"] = True
             task["evidence"] = (
                 "Evaluate the submitted files only. Execution environments are unmatched. "

@@ -400,6 +400,56 @@ class FinishTest(unittest.TestCase):
         self.assertIn("unmatched", judge.call_args.args[1]["evidence"])
         self.assertNotIn("artifact_only", judge.call_args.args[3])
 
+    def test_later_edits_cannot_be_scored_as_the_original_pair(self):
+        pair = (
+            "key",
+            {
+                "base": self.base,
+                "task": "fix",
+                "a": {"files": {"src/a.py": "A"}},
+                "b": {"files": {"src/a.py": "B"}},
+            },
+            {"parent_vote": "a", "verified": True},
+        )
+        with (
+            mock.patch.object(ow, "snapshot", return_value={"src/a.py": "A"}) as read,
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as judge,
+            mock.patch.object(ow, "agent") as worker,
+        ):
+            unit = work(adopted=True, edits={"src/a.py"})
+
+            def run():
+                return ow.finish(self.cfg, unit, self.planned(), pair, lambda: True)
+
+            self.assertTrue(run()["verified"])
+            read.return_value = {"src/a.py": "B"}
+            switched = run()
+            self.assertEqual(switched["status"], "reviewed")
+            self.assertEqual(switched["parent_vote"], "a")
+            self.assertEqual(switched["file_match"], "b")
+            self.assertFalse(switched["verified"])
+            from shadowgauge.outcomes import summary
+
+            score = summary([dict(switched, actor="mixed", started=1, ended=2)], 3)
+            self.assertEqual(score["verified_choices"], {})
+            self.assertEqual(score["file_matches"], {"b": 1})
+            judge.reset_mock()
+            read.return_value = {"src/a.py": "parent revision"}
+            row = run()
+            self.assertEqual(row["status"], "diverged_delivery")
+            self.assertEqual(row["parent_vote"], "a")
+            self.assertNotIn("verified", row)
+            unit.edits.add("another.py")
+            read.reset_mock()
+            self.assertEqual(run()["status"], "diverged_delivery")
+            read.assert_not_called()
+            judge.assert_not_called()
+            worker.assert_not_called()
+            unit.adopted = False
+            with mock.patch.object(ow, "delivery", return_value=("drift", {})) as capture:
+                self.assertEqual(run()["status"], "drift")
+                capture.assert_called_once()
+
     def test_delegate_route(self):
         item = {"task": "brief", "base": self.base, "a": {"answer": "x"}, "b": {"answer": "y"}}
         proof = {"quality": 1, "a": {"model": "m"}}

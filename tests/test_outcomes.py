@@ -71,6 +71,25 @@ class Census(unittest.TestCase):
     def run_(self, **kw):
         return census(self.path, SID, self.ws, **kw)
 
+    def test_session_scratch_is_tool_activity_not_a_project_edit(self):
+        self.path = self.root / SID / "events.jsonl"
+        self.path.parent.mkdir()
+        scratch = self.path.parent / "files" / "probe.py"
+        project = self.ws / "files" / "probe.py"
+        self.write(
+            self.start(),
+            self.user(1, "fix"),
+            self.ev("tool.execution_start", 2, toolName="create", arguments={"path": str(scratch)}),
+            self.ev("tool.execution_start", 3, toolName="view", arguments={"path": str(scratch)}),
+            self.ev("tool.execution_start", 4, toolName="edit", arguments={"path": str(project)}),
+            self.asst(5, "done", "id"),
+            self.done(6),
+        )
+        (unit,) = self.run_()
+        self.assertEqual(unit.edits, {project.as_posix()})
+        self.assertFalse(unit.reads)
+        self.assertIn("session_files", unit.tools)
+
     # Happy path
     def test_single_unit(self):
         u = self.user(1, "fix bug")

@@ -4,6 +4,7 @@ import json
 import secrets
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .core import digest
 from .decisions import _timestamp, session_events
@@ -146,6 +147,15 @@ def census(events, session, workspace, since=None, prefix=None):
         elif not actor and kind == "abort" and not unit.ended:
             unit.gap = "interrupted"
     for item in work.values():
+        # Copilot may write inspection scripts beside its transcript. They are tool
+        # activity, never checkout edits or sources for the competing worker.
+        if events.parent.name == session:
+            scratch = events.parent / "files"
+            for paths in (item.edits, item.reads):
+                local = {p for p in paths if Path(p).is_relative_to(scratch)}
+                if local:
+                    paths.difference_update(local)
+                    item.tools.add("session_files")
         if (
             item.delegates
             and item.parent_tools
@@ -348,7 +358,7 @@ def summary(rows, now):
     votes, gaps = Counter(), Counter()
     artifacts, reasons, readback = Counter(), Counter(), Counter()
     relations, choices, accepted = Counter(), Counter(), Counter()
-    tests = Counter()
+    tests, file_matches = Counter(), Counter()
     usage = {
         k: Counter()
         for k in (
@@ -381,6 +391,8 @@ def summary(rows, now):
                 lag["measured"] += 1
                 lag["sum"] += round(1000 * (row["settled"] - row["ended"]))
         revisions += row.get("revisions", 0)
+        if row.get("file_match"):
+            file_matches[row["file_match"]] += 1
         if row.get("parent_vote"):
             choices[row["parent_vote"]] += 1
             if row.get("verified") is True:
@@ -447,6 +459,7 @@ def summary(rows, now):
         "accepted": dict(accepted),
         "parent_votes": dict(choices),
         "verified_choices": dict(readback),
+        "file_matches": dict(file_matches),
         "artifact_only": dict(artifacts),
         "initial_tests": dict(tests),
         "inconclusive_reasons": dict(reasons),
