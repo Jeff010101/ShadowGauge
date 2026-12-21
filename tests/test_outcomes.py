@@ -250,6 +250,116 @@ class Census(unittest.TestCase):
         )
         self.assertEqual([w.task for w in self.run_(since=epoch(5))], ["new"])
 
+    def test_usage_window_verifies_baseline_and_handles_rewrites(self):
+        old = self.ev("session.usage_checkpoint", 2, totalNanoAiu=400, totalPremiumRequests=4)
+        rows = [
+            self.start(),
+            old,
+            self.user(5, "new"),
+            self.asst(6, "done", "c"),
+            self.ev("session.usage_checkpoint", 7, totalNanoAiu=502.0, totalPremiumRequests=4),
+        ]
+        cache = {}
+
+        def delta():
+            self.write(*rows)
+            return self.run_(since=epoch(4), prefix=cache)[0].copilot_usage
+
+        self.assertEqual(delta(), {"nano_aiu": 102, "premium_requests": 0})
+        self.assertEqual(delta(), {"nano_aiu": 102, "premium_requests": 0})
+        old["data"].update(totalNanoAiu=401, totalPremiumRequests=False)
+        self.assertEqual(delta(), {"nano_aiu": 101})
+        rows.insert(2, self.asst(3, "uncounted", "a"))
+        self.assertEqual(delta(), {})
+        rows.pop(2)
+        self.assertEqual(delta(), {"nano_aiu": 101})
+        self.assertEqual(
+            self.run_(since=epoch(1), prefix=cache)[0].copilot_usage, {"nano_aiu": 101}
+        )
+        self.write(*[rows[0], *rows[2:]])
+        self.assertEqual(self.run_(prefix=cache)[0].copilot_usage, {})
+
+    def test_usage_handles_intermediate_reset_without_losing_other_counts(self):
+        self.write(
+            self.start(),
+            self.ev("session.shutdown", 1, totalNanoAiu=30, totalPremiumRequests=4),
+            self.start(kind="session.resume"),
+            self.user(2, "first"),
+            self.ev("session.usage_checkpoint", 3, totalNanoAiu=70, totalPremiumRequests=5),
+            self.user(4, "revised", delivery="steering"),
+            self.ev("session.usage_checkpoint", 5, totalNanoAiu=60, totalPremiumRequests=5),
+            self.ev("session.usage_checkpoint", 6, "child", totalPremiumRequests=1),
+            self.asst(7, "done", "c"),
+            self.ev("session.usage_checkpoint", 8, totalNanoAiu=80, totalPremiumRequests=6),
+            self.user(9, "next"),
+            self.asst(10, "ok", "d"),
+            self.ev("session.usage_checkpoint", 11, totalNanoAiu=79, totalPremiumRequests=6.5),
+        )
+        first, second = self.run_()
+        self.assertEqual(first.copilot_usage, {"premium_requests": 2})
+        self.assertEqual(second.copilot_usage, {})
+
+    def test_late_shutdown_matches_exactly_one_worker_without_adding_snapshots(self):
+        model = {
+            "requests": {"count": 2},
+            "usage": {
+                "inputTokens": 12,
+                "outputTokens": 6,
+                "cacheReadTokens": 8,
+                "cacheWriteTokens": 2,
+                "reasoningTokens": 4,
+            },
+        }
+        agent = {
+            "totalApiDurationMs": 61,
+            "totalNanoAiu": 210.0,
+            "modelMetrics": {"x": model, "y": model},
+        }
+        rows = [
+            self.start(),
+            self.user(1, "run"),
+            self.ev("subagent.started", 2, "s"),
+            self.ev("subagent.completed", 3, "s"),
+            self.asst(4, "done", "c"),
+            self.done(5),
+            self.user(6, "other"),
+            self.asst(7, "ok", "d"),
+            self.done(8),
+        ]
+        self.write(*rows)
+        self.assertEqual(self.run_()[0].delegate_usage, {})
+        snapshots = [
+            self.ev("session.shutdown", t, agentMetrics={"s": agent, "unknown": agent})
+            for t in (9, 10)
+        ]
+        self.write(*rows, *snapshots)
+        first, second = self.run_()
+        self.assertEqual(
+            first.delegate_usage,
+            {
+                "calls": 4,
+                "input": 24,
+                "output": 12,
+                "cache_read": 16,
+                "cache_write": 4,
+                "reasoning": 8,
+                "request_ms": 61,
+                "nano_aiu": 210,
+            },
+        )
+        self.assertEqual(second.delegate_usage, {})
+        self.write(
+            *rows[:3],
+            self.ev("subagent.started", 2, "s2"),
+            self.ev("subagent.completed", 3, "s2"),
+            *rows[3:],
+            *snapshots,
+        )
+        self.assertEqual(self.run_()[0].delegate_usage, {})
+        model["usage"]["inputTokens"] = True
+        self.write(*rows, *snapshots)
+        self.assertEqual(self.run_()[0].delegate_usage, {})
+
     def test_prefix_reuse_and_rewrite(self):
         events = [
             self.start(),
@@ -502,6 +612,57 @@ class AssessTests(unittest.TestCase):
 
 
 class Coverage(unittest.TestCase):
+    def test_matched_usage_requires_complete_delivery_and_usage_on_both_sides(self):
+        vote = {"status": "paired", "verdict": "tie"}
+        row = {
+            "started": 1,
+            "ended": 2,
+            "actor": "mixed",
+            "goals": ["one", "two"],
+            "status": "reviewed",
+            "reviews": [vote, vote],
+            "actual": "a",
+            "alternative": "b",
+            "route": "delegate",
+            "pair": "id",
+            "copilot_usage": {"premium_requests": 1, "nano_aiu": 900},
+            "delivery_ms": 7,
+            "delegate_usage": {
+                "input": 20,
+                "output": 9,
+                "calls": 2,
+                "cache_read": 12,
+                "reasoning": 4,
+            },
+            "candidate": {"status": "ok", "input": 11, "output": 6, "calls": 2, "usage_calls": 2},
+        }
+        rows = [
+            row,
+            dict(row, pair="late", delegate_usage={}),
+            dict(row, pair="partial", candidate=dict(row["candidate"], usage_calls=1)),
+            dict(row, pair="gap", reviews=[vote]),
+            dict(row, pair="files", artifact_only=True),
+            dict(row, route="background", pair=None, delivery_ms=None),
+        ]
+        score = outcomes.summary(rows, now=3)
+        self.assertEqual(
+            score["copilot_usage"],
+            {
+                "nano_aiu": 5400,
+                "nano_aiu_reported": 6,
+                "premium_requests": 6,
+                "premium_requests_reported": 6,
+            },
+        )
+        self.assertEqual(score["handoff_ms"], {"measured": 5, "sum": 35})
+        stats = score["paired_usage"]
+        self.assertEqual((stats["eligible"], stats["metered"], stats["missing"]), (3, 1, 2))
+        self.assertEqual(stats["native"]["input"], 20)
+        self.assertEqual(stats["native"]["output"], 9)
+        self.assertEqual(stats["candidate"]["input"], 11)
+        self.assertEqual(stats["candidate"]["output"], 6)
+        self.assertNotIn("estimated_usd", stats["candidate"])
+
     def test_missed_and_partial_requests_stay_in_both_denominators(self):
         base = {
             "actor": "parent",

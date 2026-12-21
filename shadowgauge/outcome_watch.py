@@ -389,6 +389,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             verified=selected in ("a", "b") and selected == proof.get("parent_vote"),
             candidate=worker_stats(proof.get("b") or {}),
             worker_model=(proof.get("a") or {}).get("model"),
+            delivery_ms=proof.get("delivery_ms"),
         )
         task["delegated_brief"] = item["task"]
         base, native, candidate = item["base"], item["a"], item["b"]
@@ -450,6 +451,8 @@ def record(work):
         "started": work.started,
         "ended": work.ended,
         "actor": work.actor,
+        "copilot_usage": work.copilot_usage,
+        "delegate_usage": work.delegate_usage,
         "revisions": work.revisions,
         "native_model": work.model,
         "calls": [digest(k) for k in sorted(work.calls)],
@@ -658,6 +661,9 @@ def run(args, folder, workspace):
                 score["native_calls"],
                 score["offline"],
                 score["usage"],
+                score["paired_usage"],
+                score["copilot_usage"],
+                score["handoff_ms"],
             )
             if state != last:
                 print(json.dumps(score), flush=True)

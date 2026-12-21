@@ -452,7 +452,7 @@ class FinishTest(unittest.TestCase):
 
     def test_delegate_route(self):
         item = {"task": "brief", "base": self.base, "a": {"answer": "x"}, "b": {"answer": "y"}}
-        proof = {"quality": 1, "a": {"model": "m"}}
+        proof = {"quality": 1, "a": {"model": "m"}, "delivery_ms": 17}
         with (
             mock.patch.object(ow, "agent") as ag,
             mock.patch.object(ow, "delivery") as dv,
@@ -462,6 +462,10 @@ class FinishTest(unittest.TestCase):
         ag.assert_not_called()
         dv.assert_not_called()
         self.assertEqual((row["route"], row["pair"], row["worker_model"]), ("delegate", "u1", "m"))
+        self.assertEqual(row["delivery_ms"], 17)
+        unit = work(copilot_usage={"premium_requests": 1}, delegate_usage={"calls": 2})
+        self.assertEqual(ow.record(unit)["copilot_usage"], unit.copilot_usage)
+        self.assertEqual(ow.record(unit)["delegate_usage"], unit.delegate_usage)
         self.assertEqual(asx.call_args.args[1]["delegated_brief"], "brief")
 
     def test_failures(self):

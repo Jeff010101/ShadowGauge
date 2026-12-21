@@ -48,7 +48,9 @@ def _lines(path, prefix=None, since=None):
                     source.seek(offset)
                     prefix.clear()
                 else:
-                    building = None
+                    # A late pre-window row must be covered by the same digest
+                    # as any counter baseline we derive from it.
+                    building, size = check, prefix["size"]
             elif index:
                 if not isinstance(item, dict) or _timestamp(item) >= since:
                     building = None
@@ -79,11 +81,14 @@ def _matches(first, session, workspace):
     )
 
 
-def session_events(events, session, workspace, since=None, prefix=None):
+def session_events(events, session, workspace, since=None, prefix=None, *, prior_meter=None):
     """Validate origin even for records preceding the observation window."""
+    if prefix is not None and prefix.get("since") != since:
+        prefix.clear()
     stream = _lines(events, prefix, since)
     if not _matches(next(stream, {}), session, workspace):
         raise ValueError("Copilot session does not match this workspace.")
+    in_window = False
     for event in stream:
         data = event.get("data") or {}
         kind = event.get("type")
@@ -96,7 +101,10 @@ def session_events(events, session, workspace, since=None, prefix=None):
             ):
                 raise ValueError("Copilot session changed workspace or identity.")
         if since is not None and _timestamp(event) < since:
+            if not in_window and prior_meter and prefix is not None:
+                prior_meter(prefix, event)
             continue
+        in_window = True
         yield event
 
 

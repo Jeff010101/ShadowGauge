@@ -38,6 +38,8 @@ class Work:
     parent_tools: set = field(default_factory=set)
     counters: dict = field(default_factory=dict)
     counters_incomplete: bool = False
+    copilot_usage: dict = field(default_factory=dict)
+    delegate_usage: dict = field(default_factory=dict)
 
     def observe(self, data):
         name = data.get("toolName")
@@ -57,16 +59,90 @@ class Work:
             self.tools.add(name)
 
 
+def _count(value):
+    if type(value) is float and value.is_integer() and value < 2**53:
+        value = int(value)
+    return type(value) is int and value >= 0
+
+
+def _meter(state, event):
+    """Keep only a numeric baseline across the validated pre-window prefix."""
+    kind = event.get("type")
+    if kind in ("assistant.message", "session.start"):
+        state.pop("meter", None)
+    elif kind in ("session.usage_checkpoint", "session.shutdown") and not event.get("agentId"):
+        data = event.get("data") or {}
+        if not isinstance(data, dict):
+            state.pop("meter", None)
+            return
+        state["meter"] = {
+            key: int(data[name])
+            for key, name in (
+                ("nano_aiu", "totalNanoAiu"),
+                ("premium_requests", "totalPremiumRequests"),
+            )
+            if _count(data.get(name))
+        }
+
+
+def _delegate_usage(agent):
+    """Copilot rolls up requests, including cache reads and writes in inputTokens."""
+    models = agent.get("modelMetrics") if isinstance(agent, dict) else None
+    if not isinstance(models, dict) or not models:
+        return {}
+    counts = Counter()
+    for model in models.values():
+        if not isinstance(model, dict):
+            return {}
+        requests, usage = model.get("requests"), model.get("usage")
+        if not isinstance(requests, dict) or not isinstance(usage, dict):
+            return {}
+        calls = requests.get("count")
+        if not _count(calls) or not calls:
+            return {}
+        counts["calls"] += int(calls)
+        for label, key in (("input", "inputTokens"), ("output", "outputTokens")):
+            if not _count(usage.get(key)):
+                return {}
+            counts[label] += int(usage[key])
+    for label, key in (
+        ("cache_read", "cacheReadTokens"),
+        ("cache_write", "cacheWriteTokens"),
+        ("reasoning", "reasoningTokens"),
+    ):
+        values = [m["usage"].get(key) for m in models.values()]
+        if all(map(_count, values)):
+            counts[label] = sum(map(int, values))
+    for label, key in (("nano_aiu", "totalNanoAiu"), ("request_ms", "totalApiDurationMs")):
+        if _count(agent.get(key)):
+            counts[label] = int(agent[key])
+    return dict(counts)
+
+
 def census(events, session, workspace, since=None, prefix=None):
     """Register requests before looking up any candidate, including missed and aborted work."""
     work = {}
     current = None
     agents = {}
     launches = {}
-    for event in session_events(events, session, workspace, since, prefix):
+    prefix = {} if prefix is None else prefix
+    meter = None
+    before = {}
+    high = {}
+    for event in session_events(events, session, workspace, since, prefix, prior_meter=_meter):
+        if meter is None:
+            meter = {"meter": prefix.get("meter", {})}
+        _meter(meter, event)
         kind, data = event.get("type"), event.get("data") or {}
         actor = event.get("agentId")
         stamp = _timestamp(event)
+        if kind == "session.shutdown" and not actor and isinstance(data, dict):
+            metrics = data.get("agentMetrics")
+            if isinstance(metrics, dict):
+                for child, agent in metrics.items():
+                    owner = agents.get(child)
+                    if owner and owner.ended and owner.delegates == {child}:
+                        owner.delegate_usage = _delegate_usage(agent)
         # The host also assigns parentAgentTaskId to top-level user messages.
         if kind == "user.message" and not actor:
             content = (data.get("content") or "").strip()
@@ -89,6 +165,8 @@ def census(events, session, workspace, since=None, prefix=None):
                 if work[key] is not current:
                     raise ValueError("Replayed request id in another turn.")
                 continue
+            before = dict(meter.get("meter", {})) if current is None or current.ended else {}
+            high = before.copy()
             current = Work(key, content, stamp, data.get("interactionId"))
             work[key] = current
             if any(
@@ -99,8 +177,19 @@ def census(events, session, workspace, since=None, prefix=None):
             continue
         if not current:
             continue
+        if kind == "session.start":
+            before.clear()
+        if not actor and kind in ("session.usage_checkpoint", "session.shutdown"):
+            # Same-session resumes carry counters forward. Reject any visible
+            # reset, including a drop that stays above the original baseline.
+            for k, v in meter.get("meter", {}).items():
+                if v < high.get(k, 0):
+                    before.pop(k, None)
+                high[k] = v
         if kind == "subagent.started":
             current.actor = "mixed"
+            current.copilot_usage.clear()
+            current.delegate_usage.clear()
             child = actor or data.get("toolCallId")
             agents[child] = current
             current.delegates.add(child)
@@ -144,6 +233,12 @@ def census(events, session, workspace, since=None, prefix=None):
         elif not actor and kind in ("session.usage_checkpoint", "session.idle"):
             if unit.final and not unit.children and not unit.ended:
                 unit.ended = stamp
+                if kind == "session.usage_checkpoint":
+                    unit.copilot_usage = {
+                        k: v - before[k]
+                        for k, v in meter.get("meter", {}).items()
+                        if k in before and v >= before[k]
+                    }
         elif not actor and kind == "abort" and not unit.ended:
             unit.gap = "interrupted"
     for item in work.values():
@@ -314,16 +409,57 @@ def assess(cfg, task, base, native, challenger, ask=timed_request, *, checks=Non
     )
 
 
+def _amounts(bucket, meta, fields):
+    for k in fields:
+        value = meta.get(k)
+        if type(value) in (int, float) and value >= 0:
+            bucket[k] += value
+            bucket[k + "_reported"] += 1
+
+
 def _usage(bucket, meta):
     if not meta:
         return
     bucket["calls"] += meta.get("calls", int(meta.get("dispatched") is not False))
     bucket["retries"] += int(bool(meta.get("retry_reason")))
-    for k in ("estimated_usd", "ms", "request_ms", "retry_ms", "input", "output", "usage_calls"):
-        value = meta.get(k)
-        if type(value) in (int, float) and value >= 0:
-            bucket[k] += value
-            bucket[k + "_reported"] += 1
+    _amounts(
+        bucket,
+        meta,
+        ("estimated_usd", "ms", "request_ms", "retry_ms", "input", "output", "usage_calls"),
+    )
+
+
+def _paired_usage(totals, row):
+    """Compare only the two workers for one complete, independently reviewed delegation."""
+    totals["eligible"] += 1
+    a, b = row.get("delegate_usage") or {}, row.get("candidate") or {}
+    if (
+        b.get("status") != "ok"
+        or not _count(b.get("usage_calls"))
+        or b["usage_calls"] != b.get("calls")
+        or not all(_count(m.get(k)) for m in (a, b) for k in ("input", "output", "calls"))
+        or not a["calls"]
+        or not b["calls"]
+    ):
+        totals["missing"] += 1
+        return
+    totals["metered"] += 1
+    for arm, meta in (("native", a), ("candidate", b)):
+        _amounts(
+            totals[arm],
+            meta,
+            (
+                "calls",
+                "input",
+                "output",
+                "request_ms",
+                "estimated_usd",
+                "cache_read",
+                "cache_write",
+                "reasoning",
+                "nano_aiu",
+            ),
+        )
 
 
 def charges(row):
@@ -373,6 +509,14 @@ def summary(rows, now):
     }
     front_ms = 0
     lag = Counter()
+    handoff, copilot = Counter(), Counter()
+    matched = {
+        "eligible": 0,
+        "metered": 0,
+        "missing": 0,
+        "native": Counter(),
+        "candidate": Counter(),
+    }
     unresolved = 0
     revisions = 0
     superseded, missing, failures, recovered = Counter(), Counter(), Counter(), Counter()
@@ -391,6 +535,10 @@ def summary(rows, now):
                 lag["measured"] += 1
                 lag["sum"] += round(1000 * (row["settled"] - row["ended"]))
         revisions += row.get("revisions", 0)
+        _amounts(copilot, row.get("copilot_usage") or {}, ("nano_aiu", "premium_requests"))
+        if _count(row.get("delivery_ms")):
+            handoff["measured"] += 1
+            handoff["sum"] += row["delivery_ms"]
         if row.get("file_match"):
             file_matches[row["file_match"]] += 1
         if row.get("parent_vote"):
@@ -417,6 +565,7 @@ def summary(rows, now):
         actors.clear()
         if sealed:
             tests.update(f"{k}.{v}" for k, v in row.get("initial_tests", {}).items())
+        valid_goals = 0
         for index in range(len(row.get("goals") or [None])):
             review = reviews[index] if index < len(reviews) else {}
             status = review.get("status", row["status"])
@@ -430,6 +579,7 @@ def summary(rows, now):
                 groups[group]["total"] += 1
                 groups[group]["paired"] += int(valid)
             if valid:
+                valid_goals += 1
                 votes[review["verdict"]] += 1
                 relations[
                     judge_group(
@@ -445,6 +595,13 @@ def summary(rows, now):
                         accepted[arm] += 1
             else:
                 gaps[status] += 1
+        if (
+            valid_goals
+            and valid_goals == len(row["goals"])
+            and row.get("route") == "delegate"
+            and row.get("pair")
+        ):
+            _paired_usage(matched, row)
     n = groups["all"]["paired"]
     return {
         "coverage": {
@@ -465,6 +622,9 @@ def summary(rows, now):
         "inconclusive_reasons": dict(reasons),
         "judge_matches": dict(relations),
         "observed_foreground_ms": front_ms,
+        "handoff_ms": dict(handoff),
+        "copilot_usage": dict(copilot),
+        "paired_usage": matched,
         "post_delivery_ms": dict(lag),
         "revisions": revisions,
         "superseded": dict(superseded),
