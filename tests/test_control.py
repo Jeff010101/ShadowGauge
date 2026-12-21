@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from shadowgauge import demo, handoff
+from shadowgauge import demo, handoff, integrations
 from shadowgauge.control import migrate, restore
 from shadowgauge.core import Engine
 from shadowgauge.integrations import install, load, managed, session_start, uninstall
@@ -84,7 +84,7 @@ class ControlTest(unittest.TestCase):
         unit = {"backup": old["backup"], "source": "delegate"}
         handoff.save(engine.store, "rid", "s1", "turn", unit)
         before = self.tree()
-        with patch.object(handoff, "GUIDE", "Current instructions"):
+        with patch.object(integrations, "GUIDE", "Current instructions"):
             migrate(self.folder, ENTRY, target, True, preview=True)
             self.assertEqual(self.tree(), before)
             migrate(self.folder, ENTRY, target, True)
@@ -154,7 +154,7 @@ class ControlTest(unittest.TestCase):
         migrate(self.folder, ENTRY, target, True)
         before, state = self.tree(), load(self.folder)
         with (
-            patch.object(handoff, "GUIDE", "Current instructions"),
+            patch.object(integrations, "GUIDE", "Current instructions"),
             patch.object(Path, "replace", side_effect=OSError("failed swap")),
             self.assertRaisesRegex(OSError, "failed swap"),
         ):

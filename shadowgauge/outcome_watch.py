@@ -557,6 +557,7 @@ def run(args, folder, workspace):
     owned = set()
     pool = ThreadPoolExecutor()
     last = signature = None
+    hook_stats = {}
     print(
         json.dumps({"watch": args.watch, "send": args.send, "baseline_files": len(warm)}),
         flush=True,
@@ -567,7 +568,7 @@ def run(args, folder, workspace):
             sig = (stat.st_mtime_ns, stat.st_size)
             if sig != signature:
                 if client == "vscode":
-                    units = census(events, sid, workspace, since, prefix)
+                    units = census(events, sid, workspace, since, prefix, hook_stats=hook_stats)
                 else:
                     units = cli_outcomes.census(client, events, sid, workspace, since)
                 signature = sig
@@ -665,6 +666,8 @@ def run(args, folder, workspace):
                         save(key, row)
                 rows.append(row)
             score = summary(rows, time.time())
+            if hook_stats:
+                score["client_hooks"] = hook_stats
             state = (
                 score["coverage"],
                 score["gaps"],
@@ -674,6 +677,7 @@ def run(args, folder, workspace):
                 score["paired_usage"],
                 score["copilot_usage"],
                 score["handoff_ms"],
+                hook_stats.get("within_completed_ms"),
             )
             if state != last:
                 print(json.dumps(score), flush=True)

@@ -279,6 +279,56 @@ class Census(unittest.TestCase):
         self.write(*[rows[0], *rows[2:]])
         self.assertEqual(self.run_(prefix=cache)[0].copilot_usage, {})
 
+    def test_client_hook_time_counts_only_measured_overlap(self):
+        def hook(sec, key, stage="start", name="preToolUse", ok=True):
+            return self.ev(
+                "hook." + stage,
+                sec,
+                hookInvocationId=key,
+                hookType=name,
+                success=ok,
+                input={"prompt": "never in timing"},
+            )
+
+        self.write(
+            self.start(),
+            hook(1, "prompt"),
+            self.user(2, "run"),
+            hook(3, "prompt", "end"),
+            hook(4, "one"),
+            hook(5, "two"),
+            hook(6, "one", "end", ok=False),
+            self.asst(7, "ok", "c"),
+            self.done(8),
+            hook(9, "two", "end"),
+            hook(10, "after"),
+            hook(11, "after", "end"),
+            hook(12, "no_end"),
+            hook(13, "other"),
+            hook(14, "other", "end", name="agentStop"),
+            hook(15, None),
+            hook(16, None, "end"),
+        )
+        stats = {}
+        self.assertEqual(self.run_(hook_stats=stats), self.run_())
+        self.assertEqual(
+            stats,
+            {
+                "completed": 4,
+                "unmatched_events": 5,
+                "failed": 1,
+                "observed_ms": 8000,
+                "within_completed_ms": 5000,
+                "completed_request_ms": 6000,
+            },
+        )
+        self.run_(since=epoch(3), hook_stats=stats)
+        self.assertEqual(stats["unmatched_events"], 6)
+        self.assertNotIn("within_completed_ms", stats)
+        self.write(self.start(), self.user(2, "unobserved"))
+        self.run_(hook_stats=stats)
+        self.assertNotIn("observed_ms", stats)
+
     def test_usage_handles_intermediate_reset_without_losing_other_counts(self):
         self.write(
             self.start(),

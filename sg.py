@@ -314,8 +314,12 @@ def parser():
 def main():
     # The host starts a process on each matching tool. Skip constructing
     # unrelated command parsers for the installer's fixed invocation.
-    if len(sys.argv) == 3 and sys.argv[1] == "pair-tool" and not sys.argv[2].startswith("-"):
-        args = argparse.Namespace(action="pair-tool", folder=Path(sys.argv[2]))
+    if (
+        len(sys.argv) == 3
+        and sys.argv[1] in ("pair-tool", "pair-prompt", "session-start")
+        and not sys.argv[2].startswith("-")
+    ):
+        args = argparse.Namespace(action=sys.argv[1], folder=Path(sys.argv[2]))
     else:
         args = parser().parse_args()
     if args.action == "score-pairs":

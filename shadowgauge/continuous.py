@@ -7,9 +7,13 @@ import time
 from contextlib import closing
 
 from .integrations import (
+    ARTIFACT,
+    CHOICE,
     COPILOT_BACKGROUND,
+    EDIT_GUIDE,
     OPT_OUT,
     PARALLEL,
+    WORKTREE_HINT,
     load,
     parent_rules,
     sha,
@@ -454,14 +458,14 @@ def on_event(folder, cfg, event, followup, tool):
             return {}
         return _after_tool(folder, session, name, shadow=cfg.get("shadow"))
 
-    from .core import Store, digest
-
     text = (
         event.get("prompt") if followup else event.get("initialPrompt", event.get("initial_prompt"))
     )
     text = text if isinstance(text, str) else ""
     if text.lstrip().startswith("<system_notification>"):
         return {}
+    from .core import Store, digest
+
     store = Store(folder)
     with store.db() as db:
         _init(db)
@@ -542,8 +546,6 @@ def on_event(folder, cfg, event, followup, tool):
                 return {"additionalContext": _cli_prompt(cfg["client"], handle)}
             return {"additionalContext": _reminder(handle, 1)}
         if followup and reason == "eligible" and cfg.get("unified"):
-            from .handoff import CHOICE, EDIT_GUIDE, WORKTREE_HINT
-
             return {
                 "additionalContext": (
                     "For this follow-up, delegate each new independent task once to sg-developer in parallel "
@@ -559,8 +561,6 @@ def on_event(folder, cfg, event, followup, tool):
         if followup or reason not in ("eligible", "empty"):
             return {}
     if cfg.get("unified"):
-        from .handoff import ARTIFACT
-
         return {"additionalContext": parent_rules(cfg) + "\n" + ARTIFACT.format(handle=handle)}
     if cfg["client"] != "vscode":
         return {

@@ -119,7 +119,45 @@ def _delegate_usage(agent):
     return dict(counts)
 
 
-def census(events, session, workspace, since=None, prefix=None):
+def _elapsed(spans):
+    """Length of the union, so overlapping hooks and requests only count once."""
+    total = 0
+    end = float("-inf")
+    for a, b in sorted(spans):
+        total += max(0, b - max(a, end))
+        end = max(end, b)
+    return total
+
+
+def _hook_timing(events, work):
+    """Only the client knows when it waited. Its hooks may include other extensions."""
+    spans = []
+    unmatched = failed = 0
+    for calls in events.values():
+        unmatched += len(calls)
+        if len(calls) != 2:
+            continue
+        (first, a, name, _), (last, b, other, ok) = calls
+        if first == "hook.start" and last == "hook.end" and name and name == other and a <= b:
+            spans.append((a, b))
+            unmatched -= 2
+            failed += ok is False
+    result = {"completed": len(spans), "unmatched_events": unmatched, "failed": failed}
+    if spans:
+        requests = [(w.started, w.ended) for w in work if w.ended and w.started <= w.ended]
+        hooks = _elapsed(spans)
+        result["observed_ms"] = round(1000 * hooks)
+        if requests:
+            # Intersection = |hooks| + |requests| - |hooks union requests|.
+            turns = _elapsed(requests)
+            result["completed_request_ms"] = round(1000 * turns)
+            result["within_completed_ms"] = round(
+                1000 * (hooks + turns - _elapsed(spans + requests))
+            )
+    return result
+
+
+def census(events, session, workspace, since=None, prefix=None, *, hook_stats=None):
     """Register requests before looking up any candidate, including missed and aborted work."""
     work = {}
     current = None
@@ -129,6 +167,7 @@ def census(events, session, workspace, since=None, prefix=None):
     meter = None
     before = {}
     high = {}
+    hooks = {}
     for event in session_events(events, session, workspace, since, prefix, prior_meter=_meter):
         if meter is None:
             meter = {"meter": prefix.get("meter", {})}
@@ -136,6 +175,15 @@ def census(events, session, workspace, since=None, prefix=None):
         kind, data = event.get("type"), event.get("data") or {}
         actor = event.get("agentId")
         stamp = _timestamp(event)
+        if kind in ("hook.start", "hook.end") and hook_stats is not None:
+            data = data if isinstance(data, dict) else {}
+            key = data.get("hookInvocationId")
+            if not isinstance(key, str) or not key:
+                key = object()  # Each event with no identity remains unmatched.
+            hooks.setdefault(key, []).append(
+                (kind, stamp, data.get("hookType"), data.get("success"))
+            )
+            continue
         if kind == "session.shutdown" and not actor and isinstance(data, dict):
             metrics = data.get("agentMetrics")
             if isinstance(metrics, dict):
@@ -258,6 +306,9 @@ def census(events, session, workspace, since=None, prefix=None):
             <= {"task", "read_agent", "report_intent", "update_todo", "write_todos"}
         ):
             item.actor = "delegated"
+    if hook_stats is not None:
+        hook_stats.clear()
+        hook_stats.update(_hook_timing(hooks, work.values()))
     return list(work.values())
 
 

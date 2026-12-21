@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from shadowgauge import handoff
+from shadowgauge import handoff, integrations
 from shadowgauge.continuous import _init, invalidate, on_event, revoke
 from shadowgauge.core import Store, digest
 
@@ -1039,7 +1039,7 @@ class HandoffFlow(unittest.TestCase):
             return db.execute(sql, args).fetchall()
 
     def test_followup_invites_a_live_model_choice_unless_pinned(self):
-        self.assertIn(handoff.CHOICE, self.prompt(TASK)["additionalContext"])
+        self.assertIn(integrations.CHOICE, self.prompt(TASK)["additionalContext"])
         self.cfg["worker_model"] = "pinned"
         self.assertNotIn("SG_ALT", self.prompt(TASK)["additionalContext"])
         self.assertNotIn("SG_ALT", str(self.prompt("Do not upload this code.")))
