@@ -59,8 +59,17 @@ class StepTests(unittest.TestCase):
 
     def test_finish_returns_files_and_answer(self):
         out = self.run_step({"action": "finish", "files": {"a.py": "x = 2\n"}, "answer": "done"})
-        self.assertEqual(out, {"files": {"a.py": "x = 2\n"}, "answer": ""})
+        self.assertEqual(out, {"files": {"a.py": "x = 2\n"}, "answer": "done"})
         self.assertEqual(self.base, self.frozen)
+
+    def test_staged_patch_keeps_requested_report_without_bypassing_content_checks(self):
+        files = {"a.py": "x = 3\n"}
+        self.run_step({"action": "stage", "files": files})
+        with self.assertRaisesRegex(ValueError, "invalid action"):
+            self.run_step({"action": "finish", "answer": "secret=0123456789"})
+        report = "Covered both paths. Integration checks were not run."
+        proposal = self.run_step({"action": "finish", "answer": report})
+        self.assertEqual(proposal, {"files": files, "answer": report})
 
     def test_finish_advice_with_empty_files(self):
         out = self.run_step({"action": "finish", "files": {}, "answer": "advice"})

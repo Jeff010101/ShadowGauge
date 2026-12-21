@@ -162,7 +162,41 @@ def start(cfg, task, scope, started, warm):
     return current
 
 
-def delegated(folder, session, tree, work, initial, client="vscode"):
+def _matches_start(initial, item, cfg, started):
+    """A delegate may name an ignored document absent from the original request."""
+    for name, text in item["base"].items():
+        if name in initial:
+            if initial[name] != text:
+                return False
+            continue
+        if not isinstance(initial, Inventory) or not initial.allows_new(name):
+            return False
+        if text is None:
+            if not any(name in (item[arm].get("files") or {}) for arm in ("a", "b")):
+                return False
+            continue
+        if not cfg or not all_project_text(cfg) or not isinstance(text, str):
+            return False
+        try:
+            path = workspace_file(cfg, name)
+            if path is None:
+                return False
+            before = path.stat()
+            if before.st_mtime > started or snapshot(cfg, name, verification=True) != text:
+                return False
+            after = path.stat()
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (
+                after.st_ino,
+                after.st_size,
+                after.st_mtime_ns,
+            ):
+                return False
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def delegated(folder, session, tree, work, initial, client="vscode", *, cfg=None):
     """Look up a genuine two-arm proposal, never a selected patch or a post-edit fragment."""
     path = folder / "metrics.sqlite"
     cli = client != "vscode"
@@ -212,17 +246,7 @@ def delegated(folder, session, tree, work, initial, client="vscode"):
         or proof.get("input_gaps")
         or proof.get("attribution_uncertain")
         or (not cli and work.receipts and item.get("receipt") not in work.receipts)
-        or not all(
-            initial[k] == v
-            if k in initial
-            else (
-                v is None
-                and isinstance(initial, Inventory)
-                and initial.allows_new(k)
-                and any(k in (item[arm].get("files") or {}) for arm in ("a", "b"))
-            )
-            for k, v in item["base"].items()
-        )
+        or not _matches_start(initial, item, cfg, work.started)
     ):
         return None
     return key, item, proof
@@ -675,7 +699,9 @@ def run(args, folder, workspace):
                                 del pending[key], jobs[key]
                             elif unit.ended:
                                 inventory = pending.pop(key)
-                                pair = delegated(folder, token, tree, unit, inventory, client)
+                                pair = delegated(
+                                    folder, token, tree, unit, inventory, client, cfg=cfg
+                                )
                                 if row.get("revises") in briefs:
                                     criterion = briefs[row["revises"]]
                                     unit = replace(

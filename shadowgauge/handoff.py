@@ -427,6 +427,9 @@ def evaluate(cfg, row, unit, active):
         row["tests"] = paired_checks(unit["base"], a["files"], b["files"])
     if row.get("handoff") == "review":
         row["stage"] = "offered"
+    if "outputs" in unit:
+        # A post-edit capture asks both sides for files alone.
+        a, b = dict(a, answer=""), dict(b, answer="")
     judge_pair(cfg, row, unit["task"], unit["base"], a, b, active)
 
 

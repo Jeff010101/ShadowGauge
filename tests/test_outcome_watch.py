@@ -59,6 +59,28 @@ class DelegatedTest(Base):
     def unit(self, **kw):
         return work(delegates={"c1"}, started=100.0, ended=200.0, **kw)
 
+    def test_delegate_names_a_preexisting_document_outside_git_inventory(self):
+        path = self.dir / ".planning" / "design.md"
+        path.parent.mkdir()
+        path.write_text("original", encoding="utf-8")
+        name = ".planning/design.md"
+        cfg = {"root": str(self.dir), "paired": True, "all_tasks": True, "allow": ["*"]}
+        self.make_db([("u1", 150.0, self.item(base={name: "original"}), self.proof())])
+
+        def lookup(scope=None, listed=(), profile=cfg):
+            inventory = ow.Inventory({}, listed, scope)
+            return ow.delegated(self.dir, "tok", "", self.unit(), inventory, cfg=profile)
+
+        self.assertIsNone(lookup())  # The live file is newer than the request.
+        os.utime(path, (90, 90))
+        self.assertIsNotNone(lookup())
+        self.assertIsNone(lookup(scope="src"))
+        self.assertIsNone(lookup(listed=[name]))
+        self.assertIsNone(lookup(profile=dict(cfg, all_tasks=False)))
+        path.write_text("different", encoding="utf-8")
+        os.utime(path, (90, 90))
+        self.assertIsNone(lookup())
+
     def test_genuine_pair(self):
         self.make_db([("u1", 150.0, self.item(), self.proof())])
         got = ow.delegated(self.dir, "tok", "", self.unit(receipts={"r1"}), {"src/a.py": "old"})

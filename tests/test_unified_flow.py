@@ -247,6 +247,23 @@ class HandoffFlow(unittest.TestCase):
     def test_unstructured_native_advice_still_passes_through_without_a_backup(self):
         self.assertEqual(self.deliver(response="Review the import before editing."), {})
 
+    def test_only_file_scoped_captures_omit_narration_in_review(self):
+        unit = {
+            "task": "Fix and explain",
+            "base": {"a.txt": "old"},
+            "a": {"files": {"a.txt": "first"}, "answer": "First explanation"},
+            "b": {"files": {"a.txt": "second"}, "answer": "Second explanation"},
+        }
+        with patch("shadowgauge.shadow_review.judge_pair") as judge:
+            handoff.evaluate(self.cfg, {}, dict(unit, outputs=["a.txt"]), lambda: True)
+            a, b = judge.call_args.args[4:6]
+            self.assertEqual((a["answer"], b["answer"]), ("", ""))
+            handoff.evaluate(self.cfg, {}, unit, lambda: True)
+            a, b = judge.call_args.args[4:6]
+            self.assertEqual(
+                (a["answer"], b["answer"]), ("First explanation", "Second explanation")
+            )
+
     def test_rejected_native_is_distinct_from_no_response(self):
         self.publish_b()
         self.deliver(response=json.dumps({"action": "finish", "files": {"other.py": "x"}}))
@@ -925,6 +942,18 @@ class HandoffFlow(unittest.TestCase):
         self.assertEqual(unit["handoff"], "review")
         self.assertTrue(unit["ready"])
         self.assertEqual(self.deliver(), {})  # one decision per delegation
+
+    def test_handoff_keeps_reports_with_the_corresponding_patches(self):
+        submitted = {"files": {"a.py": "x=3"}, "answer": "Three paths checked."}
+        handoff.publish(self.store, self.rid, {"status": "ok", "content": submitted})
+        action = {"action": "finish", "files": {"a.py": "x=2"}, "answer": "Two paths checked."}
+        out = self.deliver(response=json.dumps(action), ts=(time.time() + 5) * 1000)
+        body = out["modifiedResponse"]
+        choices = json.loads(body[body.index("{") :])
+        self.assertEqual(
+            {c["files"]["a.py"]: c["answer"] for c in choices.values()},
+            {"x=2": "Two paths checked.", "x=3": "Three paths checked."},
+        )
 
     def test_late_b_delivers_native_only(self):
         hook = (time.time() - 100) * 1000

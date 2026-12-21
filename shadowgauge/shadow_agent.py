@@ -511,7 +511,9 @@ def brief(task, base, state, *, post_edit=False):
             "If the full proposal may not fit in one reply, save complete files privately with "
             '{"action":"stage","files":{"path":"complete text"}}. No tests run. '
             "Finish with only the remaining files. Earlier changes are included automatically. "
-            "Read and edit only exact keys from sources. Keep the answer outside files. "
+            "Read and edit only exact keys from sources. When a patch also needs an explanation "
+            "or verification report, include it in the same finish action's answer field. "
+            "Omit worker identity and only report checks actually run. "
             "This replaces code fences and edit blocks requested as a delivery format. "
             "Virtual tests use in-memory Python unittest with no project filesystem, writable "
             "temp directory or installed project dependencies. Leave integration runs to the parent. "
@@ -643,7 +645,7 @@ def step(base, state, action, *, task="", feedback=False, search_sources=None):
         if label == "finish":
             if not (overlay or answer.strip()):
                 raise ValueError("empty proposal")
-            return {"files": dict(overlay), "answer": "" if overlay else answer}
+            return {"files": dict(overlay), "answer": answer}
         # Repeating a stage or test after its own edits adds no evidence.
         if (applied := _action_key(action, overlay)) != key:
             seen.append(applied)
