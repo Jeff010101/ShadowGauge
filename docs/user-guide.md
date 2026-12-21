@@ -163,13 +163,19 @@ Check `Parent decision`, `Parent choice` and `Readback` separately. If both work
 
 To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. Compare parent and total usage separately for blocks that passed all independent checks, had a failure or lacked checks. The overall comparison keeps all assignments, including sessions with no offload.
 
-### Compare complete Copilot deliverables (preview)
+### Compare complete deliverables (preview)
 
-For an authorized full-project profile, start the observer before the next request in an existing Copilot Agent Host session. Use the UUID of the matching local session under `~/.copilot/session-state`. The workspace must match the session root. For a linked checkout add `--checkout /path/to/worktree`. An optional `--scope tests/framework` narrows the source inventory to a checkout-relative directory.
+Start the observer before sending the next request in an existing session. Use the installed full-project profile and the same session root and operating system account as the client. Choose one command.
 
 ```sh
 python -I ShadowGauge.pyz outcomes vscode ../my-project --session SESSION_UUID --watch
+python -I ShadowGauge.pyz outcomes codex ../my-project --session SESSION_UUID --watch
+python -I ShadowGauge.pyz outcomes claude ../my-project --session SESSION_UUID --watch
 ```
+
+Use the parent session UUID. Copilot Agent Host stores sessions under `~/.copilot/session-state`. For Codex, use the UUID at the end of the rollout filename under `$CODEX_HOME/sessions` (default `~/.codex/sessions`). Claude Code uses the transcript filename without `.jsonl` under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). CLI formats vary. Check the first observed task locally before relying on the totals. A missing transcript or mismatched workspace prevents observation.
+
+Use `--checkout /path/to/worktree` for a linked checkout. An optional `--scope tests/framework` narrows the file inventory to a checkout-relative directory. It does not filter requests or final answers.
 
 The default is local observation. Add `--send` to authorize paid comparisons for new requests. The planner receives the user request and eligible file names. The candidate works from initial files. A separate review receives the original task, evidence and both submissions, including the actual final answer or changed files. Use this only where sharing those materials is allowed. No editor settings change. Stop with Ctrl+C. The observer cannot apply changes or vote in the editor.
 

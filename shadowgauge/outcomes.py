@@ -35,6 +35,8 @@ class Work:
     final: bool = False
     adopted: bool = False
     parent_tools: set = field(default_factory=set)
+    counters: dict = field(default_factory=dict)
+    counters_incomplete: bool = False
 
     def observe(self, data):
         name = data.get("toolName")
@@ -289,9 +291,18 @@ def summary(rows, now):
     relations, choices, accepted = Counter(), Counter(), Counter()
     usage = {
         k: Counter()
-        for k in ("planner", "boundary_check", "candidate", "reused", "judge", "redundant")
+        for k in (
+            "native",
+            "planner",
+            "boundary_check",
+            "candidate",
+            "reused",
+            "judge",
+            "redundant",
+        )
     }
     front_ms = 0
+    lag = Counter()
     unresolved = 0
     revisions = 0
     calls = set()
@@ -302,11 +313,15 @@ def summary(rows, now):
         end = max(row.get("ended") or now, end or 0, row.get("settled", 0))
         if row.get("ended"):
             front_ms += round(1000 * (row["ended"] - row["started"]))
+            if row.get("settled", 0) >= row["ended"]:
+                lag["measured"] += 1
+                lag["sum"] += round(1000 * (row["settled"] - row["ended"]))
         revisions += row.get("revisions", 0)
         if row.get("parent_vote"):
             choices[row["parent_vote"]] += 1
             if row.get("verified") is True:
                 readback[row["parent_vote"]] += 1
+        _usage(usage["native"], row.get("native_usage"))
         _usage(usage["planner"], row.get("planner"))
         _usage(usage["boundary_check"], row.get("boundary_check"))
         _usage(usage["redundant"], row.get("redundant"))
@@ -363,6 +378,7 @@ def summary(rows, now):
         "inconclusive_reasons": dict(reasons),
         "judge_matches": dict(relations),
         "observed_foreground_ms": front_ms,
+        "post_delivery_ms": dict(lag),
         "revisions": revisions,
         "provisional_requests": unresolved,
         "usage": {k: dict(v) for k, v in usage.items() if v},

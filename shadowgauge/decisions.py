@@ -327,14 +327,14 @@ def compare(brief, native, service, judge=None, *, ask=timed_request, active=lam
     return result
 
 
-def _profile(folder, workspace):
+def _profile(folder, workspace, client="vscode"):
     cfg = load(folder)
     if (
-        cfg.get("client") != "vscode"
+        cfg.get("client") != client
         or Path(cfg["root"]).resolve() != workspace.resolve()
         or not cfg.get("all_tasks")
     ):
-        raise ValueError("Use an installed, authorized full-project profile for decision replay.")
+        raise ValueError("Use an installed, authorized full-project profile for this client.")
     return cfg
 
 

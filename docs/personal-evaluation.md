@@ -4,6 +4,13 @@
 
 Run `python -I ShadowGauge.pyz report vscode ../my-project --days 30`. Open the printed HTML file. Use `shadow.csv` beside it for unified comparisons, and `pairs.csv` for the explicit MCP workflow. Regenerating reports reads the local database. Use column names when importing CSV files. Older exports used different headers.
 
+## Complete deliverables
+
+The [outcome observer](user-guide.md#compare-complete-deliverables-preview) reports a separate JSON summary. For each cohort, divide valid paired judgments by all identified goals, including misses. Check `provisional_requests` and audit follow-ups before publishing a rate. Report parent-only work separately. A file-only assessment cannot establish equivalent execution. Keep controlled trials out of the live cohort.
+
+- `native_calls` counts visible response IDs. Streaming fragments sharing an ID count once. `usage.native` covers CLI parent requests with complete counters, including reported Claude cache reads and writes. Missing counters are unknown. Do not add reused pairs to worker totals.
+- `observed_foreground_ms` sums user request durations. `post_delivery_ms` measures elapsed time from native delivery to the background judgment for the reported sample. Neither establishes how much time the observer added to development. Measure that with a separate baseline.
+
 ## Recompute a saved comparison
 
 ```sh

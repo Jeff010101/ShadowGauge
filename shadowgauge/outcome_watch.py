@@ -127,30 +127,43 @@ def start(cfg, task, scope, started, warm):
     return current
 
 
-def delegated(folder, session, tree, work, initial):
+def delegated(folder, session, tree, work, initial, client="vscode"):
     """Look up a genuine two-arm proposal, never a selected patch or a post-edit fragment."""
     path = folder / "metrics.sqlite"
-    if len(work.delegates) != 1 or not path.is_file():
+    cli = client != "vscode"
+    identities = work.receipts if cli else work.delegates
+    if len(identities) != 1 or not path.is_file():
         return None
     from contextlib import closing
 
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if (
             db.execute(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('units','shadows')"
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('units',?)",
+                ("runs" if cli else "shadows",),
             ).fetchone()[0]
             != 2
         ):
             return None
+        query = (
+            """SELECT u.id,u.data,r.data FROM units u JOIN runs r ON u.id=r.id
+            WHERE u.session=? AND u.ts BETWEEN ? AND ? AND u.id=?
+            AND json_extract(r.data,'$.cli_pair')=1"""
+            if cli
+            else """SELECT u.id,u.data,s.data FROM units u JOIN shadows s ON u.id=s.id
+            WHERE u.session=? AND u.ts BETWEEN ? AND ? AND json_extract(u.data,'$.child')=?"""
+        )
         hits = db.execute(
-            """SELECT u.id,u.data,s.data FROM units u JOIN shadows s ON u.id=s.id
-            WHERE u.session=? AND u.ts BETWEEN ? AND ? AND json_extract(u.data,'$.child')=?""",
-            (session, work.started, work.ended, next(iter(work.delegates))),
+            query, (session, work.started, work.ended, next(iter(identities)))
         ).fetchall()
     if len(hits) != 1:
         return None
     key, raw, meta = hits[0]
     item, proof = json.loads(raw), json.loads(meta)
+    if cli:
+        from .cli_pairs import observation
+
+        proof = observation(proof)
     if (
         item.get("source") != "delegate"
         or not isinstance(item.get("base"), dict)
@@ -159,10 +172,11 @@ def delegated(folder, session, tree, work, initial):
         or not item.get("a")
         or not item.get("b")
         or (not item["base"] and any(item[k].get("files") for k in ("a", "b")))
-        or not proof.get("comparable")
-        or not proof.get("parity")
+        or proof.get("comparable") is not True
+        or proof.get("parity") is not True
+        or proof.get("input_gaps")
         or proof.get("attribution_uncertain")
-        or (work.receipts and item.get("receipt") not in work.receipts)
+        or (not cli and work.receipts and item.get("receipt") not in work.receipts)
         or not all(
             initial[k] == v
             if k in initial
@@ -375,7 +389,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
 
 
 def record(work):
-    return {
+    row = {
         "started": work.started,
         "ended": work.ended,
         "actor": work.actor,
@@ -384,13 +398,22 @@ def record(work):
         "calls": [digest(k) for k in sorted(work.calls)],
         "version": digest(work.task),
     }
+    if work.counters and not work.counters_incomplete and work.counters.keys() == work.calls:
+        row["native_usage"] = {
+            "calls": len(work.calls),
+            "usage_calls": len(work.counters),
+            "input": sum(v[0] for v in work.counters.values()),
+            "output": sum(v[1] for v in work.counters.values()),
+        }
+    return row
 
 
 def run(args, folder, workspace):
+    from . import cli_outcomes
     from .outcomes import summary
 
     sid = str(UUID(args.session))
-    events = Path.home() / ".copilot/session-state" / sid / "events.jsonl"
+    client = getattr(args, "client", "vscode")
     if args.send and not args.watch:
         raise ValueError("Sending requires a prospective --watch.")
     if args.since:
@@ -399,7 +422,12 @@ def run(args, folder, workspace):
         stamp = datetime.fromisoformat(args.since.replace("Z", "+00:00"))
         if stamp.tzinfo is None:
             raise ValueError("Include a UTC offset in --since.")
-    original = _profile(folder, workspace)
+    original = _profile(folder, workspace, client)
+    events = (
+        Path.home() / ".copilot/session-state" / sid / "events.jsonl"
+        if client == "vscode"
+        else cli_outcomes.transcript(client, sid)
+    )
     root = (args.checkout or workspace).resolve(strict=True)
     trees = Checkouts(original)
     tree = next((k for k, v in trees.roots.items() if v == root), None)
@@ -413,7 +441,7 @@ def run(args, folder, workspace):
     token = digest(sid)
 
     def active():
-        return not (folder / "paused").exists() and _profile(folder, workspace) == original
+        return not (folder / "paused").exists() and _profile(folder, workspace, client) == original
 
     def save(key, row):
         with db:
@@ -437,7 +465,10 @@ def run(args, folder, workspace):
             stat = events.stat()
             sig = (stat.st_mtime_ns, stat.st_size)
             if sig != signature:
-                units = census(events, sid, workspace, since, prefix)
+                if client == "vscode":
+                    units = census(events, sid, workspace, since, prefix)
+                else:
+                    units = cli_outcomes.census(client, events, sid, workspace, since)
                 signature = sig
             rows = []
             for unit in units:
@@ -489,7 +520,7 @@ def run(args, folder, workspace):
                                 del pending[key], jobs[key]
                             elif unit.ended:
                                 inventory = pending.pop(key)
-                                pair = delegated(folder, token, tree, unit, inventory)
+                                pair = delegated(folder, token, tree, unit, inventory, client)
                                 jobs[key] = pool.submit(
                                     finish, cfg, unit, planned, pair, active, inventory
                                 )

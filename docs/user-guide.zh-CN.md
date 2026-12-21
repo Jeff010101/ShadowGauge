@@ -74,13 +74,19 @@ CLI 子任务可以并行执行。如果两项修改涉及同一文件，主模�
 
 在 **Native worker model selection** 中对比默认组和鼓励组。分别看主模型是否提名、是否请求指定型号，以及子代理实际报告的型号是否与主模型不同。每一项都按有证据的任务数统计。VS Code 对未指定型号的合格子任务逐项随机抽取，概率为 50%。主模型自行选择合适的内置型号，未提名时沿用客户端选择。
 
-### 观察 Copilot 完整交付（试用）
+### 对照完整交付（试用）
 
-已授权全项目的工作区可在下一条请求前启动观察器。使用 `~/.copilot/session-state` 中对应会话的 UUID。工作区必须匹配会话根目录。关联工作树可加 `--checkout 工作树路径`，用 `--scope tests/framework` 可缩小源码范围。
+全项目授权后，在现有会话的下一条请求前启动观察器。使用与客户端相同的本机账号和会话根目录，按客户端选一条命令。
 
 ```sh
 python -I ShadowGauge.pyz outcomes vscode ../my-project --session SESSION_UUID --watch
+python -I ShadowGauge.pyz outcomes codex ../my-project --session SESSION_UUID --watch
+python -I ShadowGauge.pyz outcomes claude ../my-project --session SESSION_UUID --watch
 ```
+
+使用主会话 UUID。Copilot 在 `~/.copilot/session-state` 中查找。Codex 取 `$CODEX_HOME/sessions` 下 rollout 文件名末尾的 UUID，默认目录是 `~/.codex/sessions`。Claude Code 取 `$CLAUDE_CONFIG_DIR/projects` 下会话文件名去掉 `.jsonl` 的部分，默认目录是 `~/.claude/projects`。CLI 日志格式可能随版本变化，先检查首条任务。日志缺失或工作区不匹配时无法观察。
+
+关联工作树可加 `--checkout 工作树路径`。`--scope tests/framework` 限定文件范围，用户请求和最终答复仍会参与评审。
 
 默认只在本机观察。加 `--send` 后对新请求发起付费测评。规划服务接收用户请求和允许的文件名，候选从起点源码独立完成工作，另一次评审会收到任务、证据和两份交付，包括实际最终答复或文件变更。仅在允许共享这些材料的项目使用。观察器不改编辑器配置、不应用补丁、不替主模型投票。按 Ctrl+C 停止。
 

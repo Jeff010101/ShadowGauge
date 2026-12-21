@@ -6,17 +6,18 @@
 
 The current priority is personal evaluation in VS Code Copilot, Codex CLI and Claude Code.
 
-### Current goal for VS Code Copilot
+### Current goal
 
-Measure decisions the parent makes directly alongside task outcomes and live delegation choices. Keep the developer's normal model, tools and workspace unchanged.
+Aim for effective pairs on about 80% of independently verifiable deliverables, both overall and separately for work done by the parent alone. Keep development moving when no comparison is available.
 
 | Step | Evidence to collect |
 |---|---|
-| Capture | Check actual OpenTelemetry exports against unique client calls. Account for missing inputs, tool schemas, retries and compaction. |
-| Compare | Give the candidate only the information available before that call. Evaluate proposed actions off the critical path. Report limited task context separately from full trace replay. Never run a proposed command in the developer's workspace. |
-| Validate | Use ongoing framework plugin development. Check useful work independently and keep decisions, task outcomes, background reviews and actual adoption separate. |
-| Iterate | Use the candidate service for implementation and independent review where practical. Record development usage separately from experimental calls. |
-| Finish | Aim for about 80% of observable native calls to launch a comparable alternative. Report usable decisions and distinct validated tasks per 100 calls, added latency, errors and cost. Review gaps on fresh work. If one input source fails, test an authorized alternative and report evidence separately. Stop after validation. |
+| Count | Identify acceptance goals before scoring. Include misses, failures and unresolved requests. Audit revisions and parent–child overlap so one outcome counts once. |
+| Compare | Preserve the starting files, request and acceptance criteria. Compare actual delivery with an independent alternative. Separate unmatched execution conditions and controlled reruns. |
+| Validate | Use ongoing development on real projects. Report valid pairs per hour and per 100 visible calls, foreground impact, usage, errors, rework and costs. A proposed action or a dispatch does not qualify. |
+| Review | Check both rates on fresh work. Audit missing boundaries, review quality and interference before declaring readiness. Track implementation and experiment costs separately. |
+
+### Client checks
 
 - Real client trials covering multiple units per request and recovery after interruption.
 - No-wait delivery, so a late or missing candidate never holds up the parent. Late and missing results are tracked.
