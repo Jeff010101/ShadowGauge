@@ -213,6 +213,14 @@ def delegated(folder, session, tree, work, initial, client="vscode"):
 EXECUTION = {"powershell", "read_powershell", "bash", "read_bash", "session_files"}
 
 
+def _scope_matches(cfg, inventory, writes, current):
+    """Check shell edits against the frozen checkout without replaying commands."""
+    after = freeze(cfg, inventory.scope)
+    return all(after.get(k) == current[k] for k in writes) and all(
+        after.get(k) == inventory.get(k) for k in (after.keys() | inventory.keys()) - writes
+    )
+
+
 def delivery(cfg, work, base, inventory=None):
     """Only the actual final answer or an attributable change can represent the native arm."""
     if work.gap or work.adopted:
@@ -249,12 +257,7 @@ def delivery(cfg, work, base, inventory=None):
         # the submitted files, but cannot establish equivalent execution facilities.
         if extra - EXECUTION or not writes or not isinstance(inventory, Inventory):
             return "unverified_tools", {}
-        after = freeze(cfg, inventory.scope)
-        if any(
-            after.get(k) != inventory.get(k) for k in (after.keys() | inventory.keys()) - writes
-        ):
-            return "drift", {}
-        if any(after.get(k) != current[k] for k in writes):
+        if not _scope_matches(cfg, inventory, writes, current):
             return "drift", {}
     changes = {k: v for k, v in current.items() if v != evidence[k]}
     if changes.keys() != writes or any(
@@ -341,16 +344,23 @@ def worker_stats(reply):
     }
 
 
-def _delivered_arm(cfg, work, item):
+def _delivered_arm(cfg, work, item, inventory):
     """A readback at handoff can predate a parent's additional edits."""
     root = Path(cfg["root"])
     a, b = (item[k].get("files") or {} for k in "ab")
     paths = a.keys() | b.keys()
     writes = {root / p for p in work.edits}
+    shell = work.tools & EXECUTION
+    if not writes and not (shell and paths):
+        return None
     if not paths <= item["base"].keys() or not writes <= {root / k for k in paths}:
         return "unmatched"
     try:
         current = snapshot(cfg, sorted(paths), verification=True)
+        if shell and not (
+            isinstance(inventory, Inventory) and _scope_matches(cfg, inventory, paths, current)
+        ):
+            return "unmatched"
     except (OSError, ValueError):
         return "unmatched"
     base = {p: item["base"][p] for p in paths}
@@ -363,7 +373,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
     task = {"request": work.task}
     if work.gap or row["status"] != "planned" or not active():
         return dict(row, status=work.gap or ("paused" if not active() else row["status"]))
-    delivered = _delivered_arm(cfg, work, pair[1]) if pair and work.edits else None
+    delivered = _delivered_arm(cfg, work, pair[1], inventory) if pair else None
     if delivered in ("unmatched", "unchanged"):
         if work.adopted:
             # A vote is still real. The parent has seen both proposals so its

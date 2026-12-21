@@ -450,6 +450,40 @@ class FinishTest(unittest.TestCase):
                 self.assertEqual(run()["status"], "drift")
                 capture.assert_called_once()
 
+    def test_shell_writes_recheck_the_complete_proposal_after_early_readback(self):
+        pair = (
+            "key",
+            {
+                "base": self.base,
+                "task": "fix",
+                "a": {"files": {"src/a.py": "A"}},
+                "b": {"files": {"src/a.py": "B"}},
+            },
+            {"parent_vote": "a", "verified": True, "selected": "a"},
+        )
+        initial = ow.Inventory(self.base, self.base, Path("src"))
+        unit = work(adopted=True, tools={"powershell"})
+        with (
+            mock.patch.object(ow, "snapshot", return_value={"src/a.py": "B"}) as read,
+            mock.patch.object(ow, "freeze", return_value={"src/a.py": "B"}) as freeze,
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as judge,
+            mock.patch.object(ow, "agent") as worker,
+        ):
+
+            def run():
+                return ow.finish(self.cfg, unit, self.planned(), pair, lambda: True, initial)
+
+            switched = run()
+            self.assertEqual((switched["parent_vote"], switched["file_match"]), ("a", "b"))
+            self.assertFalse(switched["verified"])
+            read.assert_called_once_with(self.cfg, ["src/a.py"], verification=True)
+            judge.reset_mock()
+            for change in ({"src/b.py": "new"}, {"src/a.py": "later"}):
+                freeze.return_value = {"src/a.py": "B", **change}
+                self.assertEqual(run()["status"], "diverged_delivery")
+            judge.assert_not_called()
+            worker.assert_not_called()
+
     def test_delegate_route(self):
         item = {"task": "brief", "base": self.base, "a": {"answer": "x"}, "b": {"answer": "y"}}
         proof = {"quality": 1, "a": {"model": "m"}, "delivery_ms": 17}
