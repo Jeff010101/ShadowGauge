@@ -157,7 +157,7 @@ def _readback(trees, unit, *, verification=False):
     return current
 
 
-def _replay_scope(store, session, sources):
+def _replay_scope(store, session, sources, trees):
     """An expanded prompt has lost its checkout prefixes. Recover only a unique local mapping."""
     with store.db() as db:
         _table(db)
@@ -177,6 +177,23 @@ def _replay_scope(store, session, sources):
                 target.add((tree or "", mounts))
     if not scopes or all(v is None for v in sources.values()):
         scopes.update(new_files)
+    if not scopes:
+        # A copied worker brief can name a new subset or outlive the old unit.
+        # Only test presence of existing inputs. Read fresh contents once from
+        # the uniquely identified authorized checkout, never from the envelope.
+        from .core import workspace_file
+
+        inputs = [name for name, text in sources.items() if text is not None]
+        if inputs:
+            for key in trees.roots:
+                try:
+                    scope = trees.scope(key)
+                    if all(workspace_file(scope, name) is not None for name in inputs):
+                        scopes.add((key, None))
+                except (OSError, ValueError):
+                    continue
+            if not scopes:
+                raise FileNotFoundError("Missing input from expanded delegation.")
     if len(scopes) > 1:
         raise ValueError("Ambiguous checkout for replayed paths.")
     tree, mounts = next(iter(scopes), ("", None))
@@ -256,7 +273,7 @@ def enroll(folder, cfg, session, args, sid=None):
             and cfg.get("include_worktrees")
             and set(paths) == doc["sources"].keys()
         ):
-            scope = _replay_scope(store, session, doc["sources"])
+            scope = _replay_scope(store, session, doc["sources"], trees)
     base = _readback(trees, {**scope, "base": dict.fromkeys(paths)})
     if replayed and any(
         text is None and doc["sources"].get(p) is not None for p, text in base.items()

@@ -257,6 +257,33 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(Checkouts(self.cfg).scope(unit["tree"])["root"], str(self.link))
         self.assertNotIn("before", replay)
 
+    def test_new_subset_identifies_only_the_complete_linked_checkout(self):
+        exclusive = self.link / "only.py"
+        exclusive.write_text("fresh", encoding="utf8")
+        self.enroll([self.other, exclusive, self.link / "extra.py"])
+        doc = handoff.brief(
+            "Update the module", {"a.py": "old", "only.py": "copy", "new.py": None}, {}
+        )
+        replay = self.replay(CONTRACT + "\n" + json.dumps(doc))["modifiedArgs"]["prompt"]
+        self.assertEqual(
+            json.loads(replay[len(CONTRACT) :])["sources"],
+            {"a.py": "linked", "only.py": "fresh", "new.py": None},
+        )
+
+    def test_new_set_rejects_ambiguity_even_if_copied_text_matches(self):
+        doc = handoff.brief("Edit module", {"a.py": "linked"}, {})
+        with self.assertRaisesRegex(ValueError, "Ambiguous checkout"):
+            self.replay(CONTRACT + "\n" + json.dumps(doc))
+        self.spawn.assert_not_called()
+
+    def test_missing_source_cannot_cross_unapproved_worktree(self):
+        (self.link / "only.py").write_text("only in linked checkout", encoding="utf8")
+        doc = handoff.brief("Edit module", {"only.py": "copy"}, {})
+        self.cfg["include_worktrees"] = False
+        with self.assertRaises(FileNotFoundError):
+            self.replay(CONTRACT + "\n" + json.dumps(doc))
+        self.spawn.assert_not_called()
+
     def test_replayed_mixed_checkout_preserves_original_mounts(self):
         prompt = self.enroll([self.main, self.other])["modifiedArgs"]["prompt"]
         self.other.write_text("updated", encoding="utf8")

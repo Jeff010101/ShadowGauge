@@ -139,6 +139,17 @@ The **Delegation coverage** table distinguishes launches from reviews. `shadow.l
 - **Review agreement.** `shadow.handoff.audits` compares a [second opinion](user-guide.md#optional-second-opinion) with the parent's quality rating. Agreement requires matching conditions, a reported model distinct from both workers and the parent, and a comparable outcome on both sides. A verdict of neither does not establish equality. The CSV distinguishes a different endpoint from a different model. Late results get a background verdict only. They never become live votes.
 - **Follow-up.** After a verified match, ShadowGauge keeps local hashes of changed paths, original and adopted text. At later eligible turn boundaries it checks observed editor writes against the latest adoption per path. A change to any tracked file can flag a revision or a restoration of that file. A recognized validation command with an exit code in the same chat is associated with the latest adopted turn. A failing check could concern unrelated work. Manual edits, changes made solely through the shell and missing events may go unseen. Missing observations are unknown, even if the original proposal passed every test.
 
+## Next-action agreement
+
+The [task context reader](user-guide.md#optional-next-action-comparison) predicts a next step with a smaller information set than the native model. It freezes each actor's progress before exposing its decision. Compression of the native context does not erase the separate action history. Agent prompts are counted separately from parent prompts.
+
+For `context=task`, `observed` counts distinct native response IDs. `sent` counts dispatched alternatives, including those that failed after dispatch. `usable` counts structured suggestions with an action class and a nonempty description. `distinct_inputs` counts unique projected states among usable pairs. Each metric answers a different question. Coverage alone cannot establish comparable quality.
+
+- Divide `action_matches` by `usable` for first-action agreement. A response with parallel tools contributes just its first tool. The other tools still inform later decisions.
+- Compare `candidate_matches_with_baseline` to `baseline_matches` over the same `baseline_observed` calls. The baseline repeats the preceding action. First steps have no baseline.
+- `target_matches` requires both class and file to match. Its denominator is `targeted`, the native first actions with a recognized project file.
+- Tool completion indicates a client event. It cannot prove that a test suite passed. Multiple reasonable actions can differ. Read task-level outcomes before concluding that one provider is better.
+
 ## Copilot decisions
 
 The [optional reader](user-guide.md#optional-copilot-decision-replay) prints a cumulative JSON summary for each chat. Use the **latest line per session**. Keep call, task and delegation counts separate. Ten tool decisions may all contribute to one task.

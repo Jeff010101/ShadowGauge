@@ -32,7 +32,16 @@ def parser():
     )
     decisions.add_argument("client", choices=["vscode"])
     decisions.add_argument("workspace", type=Path)
-    decisions.add_argument("--trace", type=Path, required=True)
+    inputs = decisions.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--trace", type=Path)
+    inputs.add_argument(
+        "--task-context",
+        action="store_true",
+        help="Compare action classes from shared tasks and progress markers, separately from full trace replay.",
+    )
+    decisions.add_argument(
+        "--since", help="ISO timestamp with UTC offset. Start with tasks after this time."
+    )
     decisions.add_argument(
         "--session", help="Existing Copilot session UUID. Otherwise watch new chats."
     )

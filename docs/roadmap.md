@@ -13,10 +13,10 @@ Measure decisions the parent makes directly alongside task outcomes and live del
 | Step | Evidence to collect |
 |---|---|
 | Capture | Check actual OpenTelemetry exports against unique client calls. Account for missing inputs, tool schemas, retries and compaction. |
-| Compare | Give the candidate only the information available before that call. Evaluate proposed actions off the critical path. Never run a proposed command in the developer's workspace. |
+| Compare | Give the candidate only the information available before that call. Evaluate proposed actions off the critical path. Report limited task context separately from full trace replay. Never run a proposed command in the developer's workspace. |
 | Validate | Use ongoing framework plugin development. Check useful work independently and keep decisions, task outcomes, background reviews and actual adoption separate. |
 | Iterate | Use the candidate service for implementation and independent review where practical. Record development usage separately from experimental calls. |
-| Finish | Aim for about 80% of observable native calls to launch a comparable alternative. Report usable decisions and distinct validated tasks per 100 calls, added latency, errors and cost. Repeat on fresh work, then stop or document a reproducible client limitation and the remaining gap. |
+| Finish | Aim for about 80% of observable native calls to launch a comparable alternative. Report usable decisions and distinct validated tasks per 100 calls, added latency, errors and cost. Review gaps on fresh work. If one input source fails, test an authorized alternative and report evidence separately. Stop after validation. |
 
 - Real client trials covering multiple units per request and recovery after interruption.
 - No-wait delivery, so a late or missing candidate never holds up the parent. Late and missing results are tracked.

@@ -1,4 +1,4 @@
-"""Local Copilot file-export reader. Propose next actions, never execute them."""
+"""Local Copilot decision readers. Propose next actions, never execute them."""
 
 import json
 import sqlite3
@@ -45,7 +45,7 @@ def _matches(first, session, workspace):
     )
 
 
-def native_calls(events, session, workspace, *, parents=None):
+def native_calls(events, session, workspace, *, parents=None, context=None, since=None):
     """Use independent response IDs, including calls with no matching trace."""
     stream = _lines(events)
     if not _matches(next(stream, {}), session, workspace):
@@ -64,6 +64,18 @@ def native_calls(events, session, workspace, *, parents=None):
                 or data.get("sessionId", session) != session
             ):
                 raise ValueError("Copilot session changed workspace or identity.")
+        if (
+            since is not None
+            and datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+            < since
+        ):
+            continue
+        if context is not None and kind in (
+            "user.message",
+            "assistant.message",
+            "tool.execution_complete",
+        ):
+            context.append(event)
         if kind == "session.truncation" or (
             kind == "session.compaction_complete" and data.get("success") is not False
         ):
@@ -287,15 +299,41 @@ def _profile(folder, workspace):
 
 
 def measure(
-    folder, workspace, session, trace, *, send=False, judge=False, events=None, ask=timed_request
+    folder,
+    workspace,
+    session,
+    trace,
+    *,
+    send=False,
+    judge=False,
+    events=None,
+    ask=timed_request,
+    since=None,
 ):
     """Inspect a single session, or claim new observations before sending them once."""
     if str(UUID(session)) != session:
         raise ValueError("Expected a Copilot session UUID.")
     events = events or Path.home() / ".copilot/session-state" / session / "events.jsonl"
     parents = set()
-    calls = native_calls(events, session, workspace, parents=parents)
-    spans = chat_spans(trace, session) if trace.exists() else {}
+    limited = trace is None
+    if limited and judge:
+        raise ValueError(
+            "Use --judge only with full trace replay. Task context measures action agreement."
+        )
+    if since is not None and not limited:
+        raise ValueError(
+            "--since applies only to --task-context. Full replay requires the entire prefix."
+        )
+    context = [] if limited else None
+    calls = native_calls(events, session, workspace, parents=parents, context=context, since=since)
+    spans = chat_spans(trace, session) if trace and trace.exists() else {}
+    if limited:
+        from .action_context import briefs, compare_action
+        from .observe import _linked_worktrees
+
+        stream = briefs(context, workspace, _linked_worktrees(workspace))
+    else:
+        stream = reconstruct(calls, spans)
     results = []
     ready = 0
     gaps = Counter()
@@ -316,7 +354,7 @@ def measure(
     with closing(sqlite3.connect(db_path, uri=not send)) as db:
         if send:
             db.execute("CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY, result TEXT)")
-        for key, reason, brief, native in reconstruct(calls, spans):
+        for key, reason, brief, native in stream:
             if reason == "ready":
                 ready += 1
             else:
@@ -324,7 +362,10 @@ def measure(
             # A rotated trace cannot erase the outcome of an earlier replay.
             if not send and not read_cache:
                 continue
-            uid = digest(json.dumps([session, key, cfg["b"]["model"], cfg["b"]["url"]]))
+            identity = [session, key, cfg["b"]["model"], cfg["b"]["url"]]
+            if limited:
+                identity.append("task-context")
+            uid = digest(json.dumps(identity))
             found = db.execute("SELECT result FROM decisions WHERE id=?", (uid,)).fetchone()
             if found:
                 if found[0]:
@@ -345,8 +386,11 @@ def measure(
                 gaps["unfinished"] += 1
                 continue
             review = (cfg.get("judge") or cfg["b"]) if judge else None
-            result = compare(brief, native, cfg["b"], review, ask=ask, active=active)
-            result["native_model"] = model_key(spans[key].get("gen_ai.response.model"))
+            if limited:
+                result = compare_action(brief, native, cfg["b"], ask)
+            else:
+                result = compare(brief, native, cfg["b"], review, ask=ask, active=active)
+                result["native_model"] = model_key(spans[key].get("gen_ai.response.model"))
             with db:
                 db.execute("UPDATE decisions SET result=? WHERE id=?", (json.dumps(result), uid))
             results.append(result)
@@ -360,6 +404,41 @@ def measure(
     measured = observed and (send or results)
     sent = sum(bool(r.get("dispatched")) for r in results)
     usable = [r for r in results if r["status"] == "ok" and r.get("dispatched")]
+    worker_tokens = [
+        r["input"] + r["output"]
+        for r in results
+        if type(r.get("input")) is int and type(r.get("output")) is int
+    ]
+    output = {
+        "context": "task" if limited else "trace",
+        "observed": observed,
+        "parent": len(parents),
+        "ready": ready,
+        "sent": sent,
+        "coverage": sent / observed if measured else None,
+        "usable": len(usable),
+        "usable_rate": len(usable) / observed if measured else None,
+        "reasons": dict(gaps),
+        "status": dict(Counter(r["status"] for r in results)),
+        "worker_ms": sum(r.get("ms", 0) for r in results),
+        "metered_workers": len(worker_tokens),
+        "known_worker_tokens": sum(worker_tokens),
+    }
+
+    if limited:
+        repeated = [r for r in usable if "repeat_match" in r]
+        output.update(
+            distinct_inputs=len({r["state"] for r in usable}),
+            action_matches=sum(r["kind_match"] for r in usable),
+            targeted=sum("target_match" in r for r in usable),
+            target_matches=sum(bool(r.get("target_match")) for r in usable),
+            baseline_observed=len(repeated),
+            baseline_matches=sum(r["repeat_match"] for r in repeated),
+            candidate_matches_with_baseline=sum(r["kind_match"] for r in repeated),
+            native_actions=dict(Counter(r["native_kind"] for r in usable)),
+            candidate_actions=dict(Counter(r["candidate_kind"] for r in usable)),
+        )
+        return output
     votes = [r for r in usable if r.get("verdict")]
     distinct = [
         r
@@ -367,33 +446,17 @@ def measure(
         if all(model_key(r.get(k)) for k in ("judge_model", "native_model", "model"))
         and model_key(r["judge_model"]) not in (model_key(r["native_model"]), model_key(r["model"]))
     ]
-    worker_tokens = [
-        r["input"] + r["output"]
-        for r in results
-        if type(r.get("input")) is int and type(r.get("output")) is int
-    ]
     return {
-        "observed": observed,
-        "parent": len(parents),
+        **output,
         "metered_native": len(usage),
         "known_native_tokens": sum(usage),
         "matched": sum(bool(spans.get(k)) for k, _ in calls),
-        "ready": ready,
         "trace_available": trace.is_file(),
-        "sent": sent,
-        "coverage": sent / observed if measured else None,
-        "usable": len(usable),
-        "usable_rate": len(usable) / observed if measured else None,
         "review_status": dict(Counter(r["judge_status"] for r in usable if r.get("judge_status"))),
         "exact_proposals": sum(r["same"] for r in usable),
         "offline_verdicts": dict(Counter(r["verdict"] for r in votes)),
         "distinct_reviewer": dict(Counter(r["verdict"] for r in distinct)),
-        "reasons": dict(gaps),
-        "status": dict(Counter(r["status"] for r in results)),
-        "worker_ms": sum(r.get("ms", 0) for r in results),
         "review_ms": sum((r.get("judge_ms") or 0) for r in results),
-        "metered_workers": len(worker_tokens),
-        "known_worker_tokens": sum(worker_tokens),
         "review_calls": sum(r.get("judge_calls", 0) for r in results),
         "metered_reviews": sum(r.get("judge_usage_calls", 0) for r in results),
         "known_review_tokens": sum((r.get("judge_known_tokens") or 0) for r in results),
@@ -424,6 +487,16 @@ def run(args, folder, workspace):
         raise ValueError("Use --send with --judge.")
     root = Path.home() / ".copilot/session-state"
     start = time.time()
+    since = None
+    if args.since:
+        when = datetime.fromisoformat(args.since.replace("Z", "+00:00"))
+        if when.tzinfo is None or not args.task_context:
+            raise ValueError("Use --since with a UTC offset and --task-context.")
+        since = when.timestamp()
+    elif args.task_context and args.watch:
+        since = start
+    if args.task_context and args.judge:
+        raise ValueError("--task-context measures action agreement, not quality votes.")
     original = _profile(folder, workspace) if args.send and args.watch else None
     last = {}
     sessions = {str(UUID(args.session))} if args.session else set()
@@ -436,7 +509,7 @@ def run(args, folder, workspace):
             events = root / session / "events.jsonl"
             try:
                 signature = tuple(
-                    p.stat().st_mtime_ns if p.exists() else None
+                    p.stat().st_mtime_ns if p and p.exists() else None
                     for p in (events, args.trace, folder / "paused")
                 )
                 if signature == last.get(session) or (args.watch and not events.exists()):
@@ -449,6 +522,7 @@ def run(args, folder, workspace):
                     send=args.send,
                     judge=args.judge,
                     events=events,
+                    since=since,
                 )
             except (OSError, ValueError, sqlite3.Error) as exc:
                 if not args.watch:
