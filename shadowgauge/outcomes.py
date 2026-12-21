@@ -573,6 +573,7 @@ def _superseded(row, following):
 def summary(rows, now):
     """Per-request calls can support more than one independent deliverable."""
     groups = {k: Counter() for k in ("all", "parent", "mixed", "delegated")}
+    by_route = {k: Counter() for k in groups if k != "all"}
     votes, gaps = Counter(), Counter()
     artifacts, reasons, readback = Counter(), Counter(), Counter()
     relations, choices, accepted = Counter(), Counter(), Counter()
@@ -665,6 +666,8 @@ def summary(rows, now):
                 groups[group]["paired"] += int(valid)
             if valid:
                 valid_goals += 1
+                route = row.get("route")
+                by_route[actor][route if route in ("delegate", "background") else "unknown"] += 1
                 votes[review["verdict"]] += 1
                 relations[
                     judge_group(
@@ -695,6 +698,7 @@ def summary(rows, now):
             }
             for k, v in groups.items()
         },
+        "paired_by_route": {k: dict(v) for k, v in by_route.items()},
         "offline": dict(votes),
         "accepted": dict(accepted),
         "parent_votes": dict(choices),

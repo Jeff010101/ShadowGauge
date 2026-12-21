@@ -94,6 +94,8 @@ python -I ShadowGauge.pyz outcomes claude ../my-project --session SESSION_UUID -
 
 后台候选可以在任务开始时的快照中搜索文本，包括尚未打开的合规文件。搜索只返回命中路径和行号。读取内容需要另行打开文件，沿用现有源码预算。搜索能看到候选自己的暂存修改，不读取工作区中的后续改动。
 
+用 `paired_by_route` 查看各组的对照对象。`delegate` 比较两份子任务提案，`background` 将已记录的交付与后台独立生成的候选比较。混合任务可能走其中任一路，无法识别的来源记作 `unknown`。各组的计数之和等于该组有效配对数。主模型实际采纳了哪一路需另看采纳记录。
+
 主模型自己完成的工作单独统计。先看 `parent_usage.tokens.measured` 有多少项具备两路完整的 token 数据。`parent_usage.copilot` 并列展示同一批任务的 Copilot 计费增量和候选用量。两者单位不同，无法直接计算节省了多少 token。
 
 比较两路用量时，先看 `paired_usage.metered` 有多少项，再比较这些委派的 `native` 和 `candidate`。Copilot 可能在会话关闭后才报告子代理用量。用相同的 `--since` 去掉 `--send` 和 `--watch` 即可复查。缺少用量的任务仍保留质量判定。`copilot_usage` 包含主模型和子代理，不能和两路用量相加。详见[统计口径](personal-evaluation.md#complete-deliverables)。

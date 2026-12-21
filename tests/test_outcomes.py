@@ -724,6 +724,8 @@ class ParentUsage(unittest.TestCase):
         )
         score = outcomes.summary([base, following], 5)
         self.assertEqual(score["parent_usage"]["eligible"], 0)
+        self.assertEqual(score["paired_by_route"]["mixed"], {"background": 1})
+        self.assertEqual(score["paired_by_route"]["parent"], {})
         base["actor"] = "parent"
         score = outcomes.summary([base, following], 5)
         self.assertEqual(score["parent_usage"]["tokens"]["native"]["input"], 10)
@@ -836,6 +838,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(score["native_calls"], 3)
         self.assertEqual(score["per_hour"], 720)
         self.assertEqual(score["provisional_requests"], 1)
+        self.assertEqual(
+            score["paired_by_route"],
+            {"parent": {"unknown": 1}, "mixed": {"delegate": 1}, "delegated": {}},
+        )
         self.assertEqual(score["judge_matches"], {"neither": 1, "unknown": 1})
         self.assertEqual(score["usage"]["judge"]["input"], 24)
         self.assertEqual(score["usage"]["candidate"]["input"], 31)
@@ -946,6 +952,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual(report["coverage"]["all"]["paired"], 0)
         self.assertEqual(report["offline"], {})
         self.assertEqual(report["artifact_only"], {"b": 1})
+        self.assertFalse(any(report["paired_by_route"].values()))
         self.assertEqual(report["verified_choices"], {"a": 1})
         self.assertEqual(report["inconclusive_reasons"], {"insufficient": 1})
         self.assertEqual(report["gaps"], {"execution_unmatched": 1, "inconclusive": 1})
