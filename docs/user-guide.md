@@ -171,7 +171,7 @@ Use this independent reader to study how a candidate handles a task when the ful
 python -I ShadowGauge.pyz decisions vscode ../my-project --task-context --watch
 ```
 
-Start the reader before a new chat. For a new request in an **existing** chat add `--session UUID` from `~/.copilot/session-state`. The reader watches from startup. To review a specific earlier window use `--session UUID --since 2026-01-01T09:00:00+08:00` with the appropriate time and offset. A single pass with a session and no time filter includes its whole local history.
+Start the reader before the next request. It follows new tasks in both open and new chats rooted in this project. To follow just one chat, add `--session UUID` from `~/.copilot/session-state`. To review an earlier window use `--session UUID --since 2026-01-01T09:00:00+08:00` with the appropriate time and offset. A single pass with a session and no time filter includes its whole local history.
 
 - The default is a local inspection. Add `--send` to submit each new eligible decision to the installed `--all-tasks` candidate. Each submission incurs its own cost. This is separate from automatic task pairing and its sampling budget.
 - The shared data includes the current user or delegated task, prior action types, tool completion flags and eligible relative file names. Task descriptions themselves can contain sensitive data. The reader excludes tool argument bodies, command output, assistant replies, private reasoning and the current action. Candidate suggestions never execute.

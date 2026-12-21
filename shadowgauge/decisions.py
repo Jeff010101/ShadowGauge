@@ -1,5 +1,6 @@
 """Local Copilot decision readers. Propose next actions, never execute them."""
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -18,10 +19,12 @@ from .shadow_agent import safe
 from .shadow_review import blind
 
 
-def _lines(path):
+def _lines(path, prefix=None, since=None):
     # A writer can be midway through its last line. Retry it on the next change.
     with path.open("rb") as source:
-        for line in source:
+        building = hashlib.sha256() if prefix is not None and since is not None else None
+        size = 0
+        for index, line in enumerate(source):
             if not line.endswith(b"\n"):
                 break
             try:
@@ -30,6 +33,37 @@ def _lines(path):
                 raise ValueError("Invalid JSONL record in local trace or event stream.") from None
             if isinstance(item, dict):
                 yield item
+            if building is None:
+                continue
+            if index == 0 and prefix.get("since") == since:
+                # Reuse only validated pre-window events. Check the bytes on every
+                # pass so a rotation, rewrite or changed workspace cannot hide.
+                offset = source.tell()
+                remaining = prefix["size"]
+                check = hashlib.sha256()
+                while remaining and (part := source.read(min(remaining, 1024 * 1024))):
+                    check.update(part)
+                    remaining -= len(part)
+                if remaining or check.digest() != prefix["digest"]:
+                    source.seek(offset)
+                    prefix.clear()
+                else:
+                    building = None
+            elif index:
+                if not isinstance(item, dict) or _timestamp(item) >= since:
+                    building = None
+                else:
+                    # The caller consumed this row and checked its workspace.
+                    building.update(line)
+                    size += len(line)
+                    prefix.update(since=since, size=size, digest=building.digest())
+
+
+def _timestamp(event):
+    try:
+        return datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError("Missing or invalid session timestamp.") from exc
 
 
 def _matches(first, session, workspace):
@@ -45,9 +79,11 @@ def _matches(first, session, workspace):
     )
 
 
-def native_calls(events, session, workspace, *, parents=None, context=None, since=None):
+def native_calls(
+    events, session, workspace, *, parents=None, context=None, since=None, prefix=None
+):
     """Use independent response IDs, including calls with no matching trace."""
-    stream = _lines(events)
+    stream = _lines(events, prefix, since)
     if not _matches(next(stream, {}), session, workspace):
         raise ValueError("Copilot session does not match this workspace.")
     seen = {}
@@ -64,11 +100,7 @@ def native_calls(events, session, workspace, *, parents=None, context=None, sinc
                 or data.get("sessionId", session) != session
             ):
                 raise ValueError("Copilot session changed workspace or identity.")
-        if (
-            since is not None
-            and datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
-            < since
-        ):
+        if since is not None and _timestamp(event) < since:
             continue
         if context is not None and kind in (
             "user.message",
@@ -309,6 +341,8 @@ def measure(
     events=None,
     ask=timed_request,
     since=None,
+    prefix=None,
+    live=False,
 ):
     """Inspect a single session, or claim new observations before sending them once."""
     if str(UUID(session)) != session:
@@ -325,21 +359,24 @@ def measure(
             "--since applies only to --task-context. Full replay requires the entire prefix."
         )
     context = [] if limited else None
-    calls = native_calls(events, session, workspace, parents=parents, context=context, since=since)
+    calls = native_calls(
+        events, session, workspace, parents=parents, context=context, since=since, prefix=prefix
+    )
     spans = chat_spans(trace, session) if trace and trace.exists() else {}
+    cache = folder / "decisions.sqlite"
+    read_cache = cache.is_file() and (folder / "settings.json").is_file()
+    cfg = _profile(folder, workspace) if send else load(folder) if read_cache else {}
     if limited:
         from .action_context import briefs, compare_action
         from .observe import _linked_worktrees
 
-        stream = briefs(context, workspace, _linked_worktrees(workspace))
+        linked = _linked_worktrees(workspace) if cfg.get("include_worktrees") else ()
+        stream = briefs(context, workspace, linked, require_parent=since is not None)
     else:
         stream = reconstruct(calls, spans)
     results = []
     ready = 0
     gaps = Counter()
-    cache = folder / "decisions.sqlite"
-    read_cache = cache.is_file() and (folder / "settings.json").is_file()
-    cfg = _profile(folder, workspace) if send else load(folder) if read_cache else {}
     if judge and not send:
         raise ValueError("Use --send with --judge.")
 
@@ -351,9 +388,31 @@ def measure(
         )
 
     db_path = cache if send else cache.resolve().as_uri() + "?mode=ro" if read_cache else ":memory:"
+
+    def decision_id(key):
+        identity = [session, key, cfg["b"]["model"], cfg["b"]["url"]]
+        if limited:
+            identity.append("task-context")
+        return digest(json.dumps(identity))
+
     with closing(sqlite3.connect(db_path, uri=not send)) as db:
         if send:
             db.execute("CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY, result TEXT)")
+        if limited and live and send and active():
+            from .contribution import action_series
+
+            series = action_series(cfg)
+            # Register the entire denominator before any requests, including
+            # missed calls. Results use the same anonymous key on restart.
+            with db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS action_observations "
+                    "(series TEXT, id TEXT, parent INTEGER, PRIMARY KEY(series, id))"
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO action_observations VALUES (?,?,?)",
+                    ((series, decision_id(k), int(k in parents)) for k, _ in calls),
+                )
         for key, reason, brief, native in stream:
             if reason == "ready":
                 ready += 1
@@ -362,10 +421,7 @@ def measure(
             # A rotated trace cannot erase the outcome of an earlier replay.
             if not send and not read_cache:
                 continue
-            identity = [session, key, cfg["b"]["model"], cfg["b"]["url"]]
-            if limited:
-                identity.append("task-context")
-            uid = digest(json.dumps(identity))
+            uid = decision_id(key)
             found = db.execute("SELECT result FROM decisions WHERE id=?", (uid,)).fetchone()
             if found:
                 if found[0]:
@@ -463,7 +519,7 @@ def measure(
     }
 
 
-def _new_sessions(root, workspace, start):
+def _new_sessions(root, workspace, start, *, existing=False):
     for path in root.glob("*/events.jsonl"):
         key = path.parent.name
         try:
@@ -471,7 +527,8 @@ def _new_sessions(root, workspace, start):
                 continue
             event = next(_lines(path), {})
             if _matches(event, key, workspace) and (
-                datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+                existing
+                or datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
                 >= start
             ):
                 yield key
@@ -480,7 +537,7 @@ def _new_sessions(root, workspace, start):
 
 
 def run(args, folder, workspace):
-    """Run separately from the hook. Follow only fresh sessions unless one was selected."""
+    """Watch new tasks in this workspace. Full replay starts only in new sessions."""
     if not args.session and not args.watch:
         raise ValueError("Specify --session or start --watch before a new Copilot chat.")
     if args.judge and not args.send:
@@ -489,6 +546,8 @@ def run(args, folder, workspace):
     start = time.time()
     since = None
     if args.since:
+        if not args.session:
+            raise ValueError("Select one --session when specifying --since.")
         when = datetime.fromisoformat(args.since.replace("Z", "+00:00"))
         if when.tzinfo is None or not args.task_context:
             raise ValueError("Use --since with a UTC offset and --task-context.")
@@ -499,12 +558,13 @@ def run(args, folder, workspace):
         raise ValueError("--task-context measures action agreement, not quality votes.")
     original = _profile(folder, workspace) if args.send and args.watch else None
     last = {}
+    prefixes = {}
     sessions = {str(UUID(args.session))} if args.session else set()
     while True:
         if original is not None and load(folder) != original:
             raise ValueError("Profile changed. Restart the watcher to confirm the new settings.")
         if not args.session:
-            sessions.update(_new_sessions(root, workspace, start))
+            sessions.update(_new_sessions(root, workspace, start, existing=args.task_context))
         for session in sorted(sessions):
             events = root / session / "events.jsonl"
             try:
@@ -523,6 +583,8 @@ def run(args, folder, workspace):
                     judge=args.judge,
                     events=events,
                     since=since,
+                    prefix=prefixes.setdefault(session, {}) if since is not None else None,
+                    live=args.watch and not args.since,
                 )
             except (OSError, ValueError, sqlite3.Error) as exc:
                 if not args.watch:

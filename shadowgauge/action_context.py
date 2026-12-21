@@ -51,7 +51,7 @@ def _action(tool, roots):
     raw = args.get("path") or args.get("filePath")
     if isinstance(raw, str) and raw and "\0" not in raw:
         path = roots[0] / raw
-        for root in roots:
+        for root in sorted(roots, key=lambda p: len(p.parts), reverse=True):
             if ".." in path.parts or not path.is_relative_to(root):
                 continue
             target = path.relative_to(root).as_posix()
@@ -84,7 +84,7 @@ def _task(data):
     return text
 
 
-def briefs(events, workspace, linked=()):
+def briefs(events, workspace, linked=(), *, require_parent=False):
     """Project only the user's current task and the actor's prior action metadata."""
     roots = (Path(workspace), *linked)
     tasks, steps, pending, seen = {}, {}, {}, set()
@@ -95,6 +95,8 @@ def briefs(events, workspace, linked=()):
         if kind == "user.message":
             text = _task(data)
             reason = _reason(text) if isinstance(text, str) else "missing_task"
+            if actor and require_parent and "" not in tasks:
+                reason = "missing_parent_task"
             if reason == "eligible" and not safe(text):
                 reason = "sensitive"
             if not actor and reason != "eligible":

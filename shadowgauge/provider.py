@@ -386,7 +386,11 @@ def _request(s, brief, trace):
             "Preserve unrelated behavior. Return one JSON object without Markdown or explanations. "
             + contract
         )
-    if brief.get("mode") == "unit":
+    if brief.get("mode") == "post_edit":
+        from .shadow_agent import POST_EDIT as system
+
+        brief = {**brief, "mode": "unit"}
+    elif brief.get("mode") == "unit":
         from .shadow_agent import CONTRACT as system
     elif brief.get("mode") == "shadow":
         from .shadow_agent import SYSTEM as system
@@ -639,7 +643,9 @@ def timed_request(s, brief):
     start = time.monotonic()
     # An action can parse successfully and still fail against the frozen workspace.
     data = request(
-        s, brief, pending_action=brief.get("mode") in ("unit", "shadow", "work", "decision")
+        s,
+        brief,
+        pending_action=brief.get("mode") in ("unit", "post_edit", "shadow", "work", "decision"),
     )
     if "price" in s and "input" in data and "output" in data:
         pin, pout = s["price"]

@@ -1,13 +1,21 @@
 import json
+import os
 import sqlite3
 import unittest
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
 
 from shadowgauge.core import digest
-from shadowgauge.decisions import _new_sessions, compare, measure, reconstruct
+from shadowgauge.decisions import (
+    _new_sessions,
+    compare,
+    measure,
+    native_calls,
+    reconstruct,
+)
 
 
 def txt(role, s):
@@ -403,6 +411,48 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(list(_new_sessions(self.root, self.root, 0)), [self.session])
         self.assertFalse(list(_new_sessions(self.root, self.root.parent, 0)))
         self.assertFalse(list(_new_sessions(self.root, self.root, 9999999999)))
+        cutoff = datetime.fromisoformat("2026-01-02T00:00:00Z").timestamp()
+        os.utime(d / "events.jsonl", (cutoff + 1, cutoff + 1))
+        self.assertFalse(list(_new_sessions(self.root, self.root, cutoff)))
+        self.assertEqual(
+            list(_new_sessions(self.root, self.root, cutoff, existing=True)), [self.session]
+        )
+        self.assertFalse(list(_new_sessions(self.root, self.root.parent, cutoff, existing=True)))
+
+    def test_watch_validates_history_before_reusing_a_window(self):
+        rows = [json.loads(x) for x in self.events.read_text().splitlines()]
+        before, after = "2025-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+        resume = dict(rows[0], type="session.resume", timestamp=before)
+        early = dict(rows[1], timestamp=before)
+        late = dict(rows[-1], timestamp=after)
+        prefix = {}
+
+        def read():
+            return native_calls(
+                self.events,
+                self.session,
+                self.root,
+                since=datetime.fromisoformat(after).timestamp(),
+                prefix=prefix,
+            )
+
+        self.write(self.events, [rows[0], resume, early])
+        self.assertEqual(read(), [])
+        self.assertGreater(prefix["size"], 0)
+        self.assertNotIn("apiCallId", str(prefix))
+        self.write(self.events, [rows[0], resume, early, late])
+        self.assertEqual(read(), [("c2", "")])
+        # Rewrites can change scope or move calls across the time boundary.
+        early["timestamp"] = after
+        self.write(self.events, [rows[0], resume, early, late])
+        self.assertEqual(read(), [("c1", ""), ("c2", "")])
+        resume["data"] = {"context": {"cwd": str(self.root.parent)}}
+        self.write(self.events, [rows[0], resume, early, late])
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "changed workspace"):
+                read()
+        self.write(self.events, [rows[0], late])
+        self.assertEqual(read(), [("c2", "")])
 
     def test_native_usage_and_cache_are_readable_without_new_requests(self):
         self.attrs[0].update({"gen_ai.usage.input_tokens": 500, "gen_ai.usage.output_tokens": 20})

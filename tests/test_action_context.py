@@ -176,6 +176,32 @@ class BriefsContractTest(unittest.TestCase):
         it = briefs(iter([assistant("a1")]), self.ws)
         self.assertIs(iter(it), it)
 
+    def test_only_new_tasks_in_an_already_open_chat(self):
+        rows = list(
+            briefs(
+                [
+                    user("started earlier", agent="old"),
+                    user("new request"),
+                    assistant("1", agent="old"),
+                    user("new subtask", agent="new"),
+                    assistant("2", agent="new"),
+                ],
+                self.ws,
+                require_parent=True,
+            )
+        )
+        self.assertEqual([row[1] for row in rows], ["missing_parent_task", "ready"])
+
+    def test_nested_checkout_uses_most_specific_root(self):
+        nested = self.ws / "another-checkout"
+        nested.mkdir()
+        msg = assistant("1", ["t1"])
+        msg["data"]["toolRequests"][0]["arguments"] = {"path": str(nested / "x.py")}
+        rows = list(briefs([user("go"), msg, assistant("2")], self.ws, (nested,)))
+        sent = json.dumps(rows[1][2])
+        self.assertIn("x.py", sent)
+        self.assertNotIn("another-checkout", sent)
+
 
 B = {"model": "candidate", "url": "https://example.invalid"}
 
@@ -249,6 +275,17 @@ class TaskContextTests(unittest.TestCase):
         self.assertEqual(first, self.score(False))
         self.assertEqual(self.calls, ["decision"] * 3)
 
+    def test_worktree_discovery_requires_installed_permission(self):
+        with patch("shadowgauge.observe._linked_worktrees", return_value=()) as discover:
+            self.score()
+            discover.assert_not_called()
+            settings = self.root / "settings.json"
+            settings.write_text(
+                json.dumps(dict(json.loads(settings.read_text()), include_worktrees=True))
+            )
+            self.score(False)
+            discover.assert_called_once_with(self.root)
+
     def test_reduced_and_exact_are_separate(self):
         report = self.score()
         self.assertEqual(report["context"], "task")
@@ -272,6 +309,46 @@ class TaskContextTests(unittest.TestCase):
         self.assertEqual(r["candidate_matches_with_baseline"], 1)
         self.assertEqual(r["native_actions"], {"inspect": 2, "answer": 1})
         self.assertEqual(r["candidate_actions"], {"inspect": 3})
+
+    def test_live_counts_export_distinct_calls_without_any_delegation(self):
+        from shadowgauge.contribution import contribute, pool
+
+        path = self.root / "settings.json"
+        cfg = dict(json.loads(path.read_text()), unified=True, since=1)
+        path.write_text(json.dumps(cfg))
+        self.score(False)
+        with self.assertRaises(ValueError):
+            contribute(self.root, cfg)
+        with self.events.open("a") as f:
+            f.write(json.dumps(user("local only")) + "\n")
+            f.write(json.dumps(assistant("blocked")) + "\n")
+        self.score(live=True)
+        old = contribute(self.root, cfg)
+        self.score(live=True)
+        new = contribute(self.root, cfg)
+        for value in (self.session, B["url"], "app.py", "Fix the parser", "blocked"):
+            self.assertNotIn(value, new.read_text())
+        self.assertEqual(self.calls, ["decision"] * 3)
+        self.assertEqual(json.loads(new.read_text())["version"], 2)
+        counts = pool([old, new, old])[0]["counts"]
+        self.assertEqual(counts["observed"], 0)
+        self.assertEqual((counts["action_observed"], counts["action_parent"]), (4, 4))
+        self.assertEqual(
+            (counts["action_sent"], counts["action_usable"], counts["action_agreed"]), (3, 3, 2)
+        )
+        with self.assertRaises(ValueError):
+            contribute(self.root, dict(cfg, since=2))
+
+    def test_replay_and_paused_observers_do_not_create_live_contributions(self):
+        from shadowgauge.contribution import _action_counts
+
+        path = self.root / "settings.json"
+        cfg = dict(json.loads(path.read_text()), unified=True, since=1)
+        path.write_text(json.dumps(cfg))
+        self.score()
+        (self.root / "paused").touch()
+        self.score(live=True)
+        self.assertEqual(_action_counts(self.root, cfg), {})
 
     def test_failed_send(self):
         self.reply = {"status": "missing_key"}

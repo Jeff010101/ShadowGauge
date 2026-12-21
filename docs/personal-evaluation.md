@@ -31,6 +31,11 @@ python3 -I ShadowGauge.pyz contribute codex /path/to/project
 
 Only the printed JSON file is intended for handoff. Nothing is uploaded. The export contains fixed counts, client type, a fingerprint of the configured endpoint and model, a random series ID and a revision. The fingerprint can reveal a match to a known route. Revisions of a series are linkable. Keep logs, local reports, configuration and CSVs private.
 
+VS Code participants who opt into `decisions --task-context --watch --send` without an explicit time window can also export live decision counts. Version 2 adds five counters. Older exports remain readable. Repeated reads of a call count once. Local previews, historical runs and full trace replays stay out of these counters.
+
+- Divide `action_sent` and `action_usable` by `action_observed` for dispatch and usable proposal rates. The denominator includes misses. `action_parent` is the subset of observed calls made by the parent.
+- Divide `action_agreed` by `action_usable` for first action agreement. It measures similarity in planning with limited context. Keep this separate from task quality and adoption. Sum counts before computing rates and leave rates with a zero denominator unknown.
+
 The analyst can place the submitted files in one directory and run
 
 ```sh

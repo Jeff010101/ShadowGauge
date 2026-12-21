@@ -397,6 +397,24 @@ class ExampleAPICredentialTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertNotIn("format_reason", result)
 
+    def test_post_edit_requests_plain_data_and_never_accepts_simulated_calls(self):
+        from shadowgauge.shadow_agent import POST_EDIT, brief
+
+        sent = brief("Fix", {"a.py": "x = 1"}, {}, post_edit=True)
+        action = '{"action":"finish","files":{"a.py":"x = 2"}}'
+        with patch("http.client.HTTPSConnection") as https:
+            for reply in ("<invoke>" + action + "</invoke>", action + "\n" + action):
+                self.unit_reply(https, reply)
+                result = request(self.service, sent)
+                self.assertEqual(result["status"], "invalid")
+                self.assertNotIn("content", result)
+            self.unit_reply(https, action)
+            self.assertEqual(request(self.service, sent)["status"], "ok")
+            body = json.loads(https.return_value.request.call_args.args[2])
+        self.assertEqual(body["messages"][0]["content"], POST_EDIT)
+        self.assertEqual(json.loads(body["messages"][1]["content"]), dict(sent, mode="unit"))
+        self.assertNotIn("response_format", body)
+
     def test_review_prose_is_inert_and_labelled(self):
         from shadowgauge.shadow_agent import brief
 

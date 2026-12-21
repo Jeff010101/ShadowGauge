@@ -74,4 +74,8 @@ Ask for a normal development task. A delegation can trigger a blind comparison. 
 
 After an observed delegation, `contribute` prints the path to a cumulative JSON file. Nothing is uploaded. Share only that file if you choose. It contains counts, client type, a route fingerprint, a random series ID and a revision. Repeated exports are linkable. Keep logs and reports private.
 
+For VS Code, the optional next-action reader can also compare decisions made directly by the parent. Run it separately before your next request. It works in open chats without changing editor settings. Live counts can be exported even when no task was delegated. Each candidate request costs extra. Action agreement alone says nothing about which solution worked better.
+
+Use `python -I ShadowGauge.pyz decisions vscode "$project" --task-context --watch` for a local preview. In a project approved for full sharing with `--all-tasks`, append `--send` to compare new tasks and include counts in the export. This shares task text, previous action types, completion flags and eligible relative file names. Stop the reader with Ctrl+C.
+
 Your own assistant can explain the local report if permitted. Separate quality, preference and verified edits. Pairing alone cannot measure savings. Uninstall preserves local metrics. Remove the archive only after uninstalling.
