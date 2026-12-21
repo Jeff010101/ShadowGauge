@@ -163,6 +163,18 @@ Check `Parent decision`, `Parent choice` and `Readback` separately. If both work
 
 To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. Compare parent and total usage separately for blocks that passed all independent checks, had a failure or lacked checks. The overall comparison keeps all assignments, including sessions with no offload.
 
+### Compare complete Copilot deliverables (preview)
+
+For an authorized full-project profile, start the observer before the next request in an existing Copilot Agent Host session. Use the UUID of the matching local session under `~/.copilot/session-state`. The workspace must match the session root. For a linked checkout add `--checkout /path/to/worktree`. An optional `--scope tests/framework` narrows the source inventory to a checkout-relative directory.
+
+```sh
+python -I ShadowGauge.pyz outcomes vscode ../my-project --session SESSION_UUID --watch
+```
+
+The default is local observation. Add `--send` to authorize paid comparisons for new requests. The planner receives the user request and eligible file names. The candidate works from initial files. A separate review receives the original task, evidence and both submissions, including the actual final answer or changed files. Use this only where sharing those materials is allowed. No editor settings change. Stop with Ctrl+C. The observer cannot apply changes or vote in the editor.
+
+Read the latest JSON line. `coverage.all` and `coverage.parent` give separate ratios for all work and work without subagents. A request starts as one provisional unit. Planning can split distinct deliverables. Review boundaries before drawing conclusions, especially follow-ups across turns. Misses stay in `gaps`. A missing denominator gives a null rate. `offline` counts background reviews, `parent_votes` counts explicit choices and `judge_matches` shows potential model overlap. A vote alone cannot establish adoption. Reused worker usage is already in the underlying pair. To inspect a past window without dispatching, omit `--watch` and supply `--since` with an ISO timestamp and UTC offset.
+
 ### Optional next-action comparison
 
 Use this independent reader to study how a candidate handles a task when the full input trace is unavailable. It uses existing local Copilot session events. It does not enable telemetry or change editor policy. Use it only where sharing the task and progress data is permitted.

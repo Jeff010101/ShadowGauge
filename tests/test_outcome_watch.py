@@ -1,0 +1,431 @@
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from shadowgauge import outcome_watch as ow
+from shadowgauge.outcomes import Work
+
+
+def work(**kw):
+    w = Work("k1", "fix bug in src/a.py", 100.0)
+    for k, v in kw.items():
+        setattr(w, k, v)
+    return w
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+
+class DelegatedTest(Base):
+    def make_db(self, rows, tables=("units", "shadows")):
+        db = sqlite3.connect(self.dir / "metrics.sqlite")
+        if "units" in tables:
+            db.execute("CREATE TABLE units(id TEXT, session TEXT, ts REAL, data TEXT)")
+        if "shadows" in tables:
+            db.execute("CREATE TABLE shadows(id TEXT, data TEXT)")
+        for key, ts, item, proof in rows:
+            db.execute("INSERT INTO units VALUES (?,?,?,?)", (key, "tok", ts, json.dumps(item)))
+            db.execute("INSERT INTO shadows VALUES (?,?)", (key, json.dumps(proof)))
+        db.commit()
+        db.close()
+
+    def item(self, **kw):
+        d = {
+            "source": "delegate",
+            "child": "c1",
+            "tree": "",
+            "a": {"answer": "x"},
+            "b": {"answer": "y"},
+            "base": {"src/a.py": "old"},
+            "receipt": "r1",
+        }
+        d.update(kw)
+        return d
+
+    def proof(self, **kw):
+        d = {"comparable": True, "parity": True}
+        d.update(kw)
+        return d
+
+    def unit(self, **kw):
+        return work(delegates={"c1"}, started=100.0, ended=200.0, **kw)
+
+    def test_genuine_pair(self):
+        self.make_db([("u1", 150.0, self.item(), self.proof())])
+        got = ow.delegated(self.dir, "tok", "", self.unit(receipts={"r1"}), {"src/a.py": "old"})
+        self.assertEqual(got[0], "u1")
+        self.assertEqual(got[1]["child"], "c1")
+
+    def test_missing_file_or_tables(self):
+        self.assertIsNone(ow.delegated(self.dir, "tok", "", self.unit(), {}))
+        self.make_db([], tables=("units",))
+        self.assertIsNone(ow.delegated(self.dir, "tok", "", self.unit(), {}))
+
+    def test_rejections(self):
+        cases = [
+            (self.item(source="parent"), self.proof()),
+            (self.item(mounts=["m"]), self.proof()),
+            (self.item(base={"src/a.py": "edited"}), self.proof()),
+            (self.item(), self.proof(parity=False)),
+            (self.item(), self.proof(attribution_uncertain=True)),
+            (self.item(receipt="other"), self.proof()),
+        ]
+        for item, proof in cases:
+            with self.subTest(item=item, proof=proof):
+                (self.dir / "metrics.sqlite").unlink(missing_ok=True)
+                self.make_db([("u1", 150.0, item, proof)])
+                self.assertIsNone(
+                    ow.delegated(
+                        self.dir, "tok", "", self.unit(receipts={"r1"}), {"src/a.py": "old"}
+                    )
+                )
+
+    def test_outside_window_or_ambiguous(self):
+        self.make_db([("u1", 50.0, self.item(), self.proof())])
+        self.assertIsNone(ow.delegated(self.dir, "tok", "", self.unit(), {"src/a.py": "old"}))
+        (self.dir / "metrics.sqlite").unlink()
+        self.make_db(
+            [("u1", 150.0, self.item(), self.proof()), ("u2", 160.0, self.item(), self.proof())]
+        )
+        self.assertIsNone(ow.delegated(self.dir, "tok", "", self.unit(), {"src/a.py": "old"}))
+
+    def test_requires_single_delegate(self):
+        self.make_db([("u1", 150.0, self.item(), self.proof())])
+        w = work(delegates={"c1", "c2"}, ended=200.0)
+        self.assertIsNone(ow.delegated(self.dir, "tok", "", w, {"src/a.py": "old"}))
+
+
+class PrepareTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {"b": {"url": "http://planner.invalid", "model": "m"}}
+        self.initial = {"src/a.py": "print(1)\n", "src/b.py": "x = 2\n"}
+
+    def call(self, plan, task="fix src/a.py", active=lambda: True, cfg=None):
+        with (
+            mock.patch.object(ow, "structured", return_value=(plan, {"status": "ok"})) as s,
+            mock.patch.object(ow, "safe", return_value=True),
+        ):
+            return ow.prepare(cfg or self.cfg, task, self.initial, active), s
+
+    def test_planned_includes_named_files(self):
+        (row, goals, base), s = self.call(
+            {"goals": [" works ", "works"], "paths": ["src/b.py"], "context_missing": False}
+        )
+        self.assertEqual(row["status"], "planned")
+        self.assertEqual(goals, ["works"])
+        self.assertEqual(set(base), {"src/a.py", "src/b.py"})
+        self.assertEqual(s.call_args.args[2]["inventory"], ["src/a.py", "src/b.py"])
+
+    def test_invalid_plan(self):
+        for plan in (
+            {},
+            {"goals": [], "paths": [], "context_missing": False},
+            {"goals": ["g"], "paths": ["nope.py"], "context_missing": False},
+            {"goals": ["g"], "paths": [], "context_missing": "no"},
+        ):
+            with self.subTest(plan=plan):
+                (row, goals, base), _ = self.call(plan)
+                self.assertEqual((row["status"], goals, base), ("unresolved_plan", [], {}))
+
+    def test_context_missing_and_budget(self):
+        plan = {"goals": ["g"], "paths": [], "context_missing": True}
+        self.assertEqual(self.call(plan)[0][0]["status"], "context_missing")
+        plan["context_missing"] = False
+        row = self.call(plan, cfg={**self.cfg, "max_source_bytes": 3})[0][0]
+        self.assertEqual(row["status"], "source_budget")
+
+    def test_paused_and_sensitive_skip_network(self):
+        (row, _, _), s = self.call({}, active=lambda: False)
+        self.assertEqual(row["status"], "paused")
+        s.assert_not_called()
+        (row, _, _), s = self.call({}, task="")
+        self.assertEqual(row["status"], "sensitive")
+        s.assert_not_called()
+
+
+class DeliveryTest(Base):
+    def setUp(self):
+        super().setUp()
+        (self.dir / "src").mkdir()
+        self.file = self.dir / "src" / "a.py"
+        self.file.write_text("old\n")
+        self.cfg = {"root": str(self.dir)}
+        self.base = {"src/a.py": "old\n"}
+
+    def snap(self, cfg, paths, partial=False):
+        return {p: (self.dir / p).read_text() if (self.dir / p).exists() else None for p in paths}
+
+    def edit(self, text, mtime):
+        self.file.write_text(text)
+        os.utime(self.file, (mtime, mtime))
+
+    def test_actual_change(self):
+        now = time.time()
+        self.edit("new\n", now)
+        w = work(started=now - 10, ended=now + 10, edits={"src/a.py"}, answer="done")
+        with mock.patch.object(ow, "snapshot", side_effect=self.snap):
+            gap, native = ow.delivery(self.cfg, w, self.base)
+        self.assertEqual(gap, "")
+        self.assertEqual(native, {"answer": "", "files": {"src/a.py": "new\n"}})
+
+    def test_answer_only(self):
+        w = work(ended=time.time(), answer="explanation")
+        with mock.patch.object(ow, "snapshot", side_effect=self.snap):
+            self.assertEqual(
+                ow.delivery(self.cfg, w, self.base), ("", {"answer": "explanation", "files": {}})
+            )
+
+    def test_drift_outside_window_or_unlisted(self):
+        now = time.time()
+        self.edit("new\n", now - 1000)
+        w = work(started=now - 10, ended=now + 10, edits={"src/a.py"})
+        with mock.patch.object(ow, "snapshot", side_effect=self.snap):
+            self.assertEqual(ow.delivery(self.cfg, w, self.base)[0], "drift")
+            self.edit("new\n", now)
+            self.assertEqual(
+                ow.delivery(self.cfg, work(started=now - 10, ended=now + 10), self.base)[0], "drift"
+            )
+
+    def test_gaps(self):
+        with mock.patch.object(ow, "snapshot", side_effect=self.snap):
+            self.assertEqual(
+                ow.delivery(self.cfg, work(gap="attachment"), self.base)[0], "attachment"
+            )
+            self.assertEqual(
+                ow.delivery(self.cfg, work(adopted=True), self.base)[0], "existing_pair"
+            )
+            self.assertEqual(
+                ow.delivery(self.cfg, work(reads={"src/z.py"}), self.base)[0], "missing_source"
+            )
+            self.assertEqual(
+                ow.delivery(self.cfg, work(tools={"bash"}), self.base)[0], "unverified_tools"
+            )
+            self.assertEqual(ow.delivery(self.cfg, work(answer="x"), self.base)[0], "no_delivery")
+
+
+class FinishTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {"root": "/nonexistent", "b": {"url": "http://b.invalid"}}
+        self.base = {"src/a.py": "old\n"}
+
+    def planned(self, status="planned"):
+        return {"status": status, "planner": {}}, ["g1", "g2"], dict(self.base)
+
+    def test_background_route(self):
+        native = {"answer": "", "files": {"src/a.py": "new\n"}}
+        reply = {"status": "ok", "content": {"answer": "", "files": {"src/a.py": "alt\n"}}}
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", native)),
+            mock.patch.object(ow, "agent", return_value=reply) as ag,
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as asx,
+        ):
+            row = ow.finish(self.cfg, work(ended=1.0), self.planned(), None, lambda: True)
+        self.assertEqual(row["status"], "reviewed")
+        self.assertEqual(row["route"], "background")
+        self.assertEqual(len(row["reviews"]), 2)
+        self.assertEqual(ag.call_args.args[1], "fix bug in src/a.py")
+        self.assertTrue(ag.call_args.args[0]["unified"])
+        self.assertEqual(asx.call_args_list[0].args[1]["criterion"], "g1")
+
+    def test_delegate_route(self):
+        item = {"task": "brief", "base": self.base, "a": {"answer": "x"}, "b": {"answer": "y"}}
+        proof = {"quality": 1, "a": {"model": "m"}}
+        with (
+            mock.patch.object(ow, "agent") as ag,
+            mock.patch.object(ow, "delivery") as dv,
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as asx,
+        ):
+            row = ow.finish(self.cfg, work(), self.planned(), ("u1", item, proof), lambda: True)
+        ag.assert_not_called()
+        dv.assert_not_called()
+        self.assertEqual((row["route"], row["pair"], row["worker_model"]), ("delegate", "u1", "m"))
+        self.assertEqual(asx.call_args.args[1]["delegated_brief"], "brief")
+
+    def test_failures(self):
+        with (
+            mock.patch.object(ow, "delivery", return_value=("drift", {})),
+            mock.patch.object(ow, "agent") as ag,
+        ):
+            self.assertEqual(
+                ow.finish(self.cfg, work(), self.planned(), None, lambda: True)["status"], "drift"
+            )
+            ag.assert_not_called()
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", {"answer": "a", "files": {}})),
+            mock.patch.object(ow, "agent", return_value={"status": "timeout"}),
+        ):
+            self.assertEqual(
+                ow.finish(self.cfg, work(), self.planned(), None, lambda: True)["status"],
+                "candidate_failed",
+            )
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", {"files": {"x": "1"}})),
+            mock.patch.object(
+                ow, "agent", return_value={"status": "ok", "content": {"answer": "a"}}
+            ),
+            mock.patch.object(ow, "assess") as asx,
+        ):
+            self.assertEqual(
+                ow.finish(self.cfg, work(), self.planned(), None, lambda: True)["status"],
+                "missing_artifact",
+            )
+            asx.assert_not_called()
+
+    def test_paused_and_unplanned(self):
+        self.assertEqual(
+            ow.finish(self.cfg, work(), self.planned(), None, lambda: False)["status"], "paused"
+        )
+        self.assertEqual(
+            ow.finish(self.cfg, work(), self.planned("source_budget"), None, lambda: True)[
+                "status"
+            ],
+            "source_budget",
+        )
+        self.assertEqual(
+            ow.finish(self.cfg, work(gap="interrupted"), self.planned(), None, lambda: True)[
+                "status"
+            ],
+            "interrupted",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ObserverTest(Base):
+    def test_enrollment_does_not_reuse_stale_bytes_from_a_previous_turn(self):
+        (self.dir / "file.py").write_text("later", encoding="utf8")
+        with mock.patch.object(ow, "freeze", return_value={"file.py": "later"}):
+            initial = ow.start(
+                {"root": str(self.dir)}, "read file.py", None, 1, {"file.py": "earlier turn"}
+            )
+        self.assertEqual(initial, {})
+
+    def test_shares_only_frozen_sources_and_deduplicates_restarts(self):
+        import io
+        from concurrent.futures import Future
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        class Pool:
+            def submit(self, fn, *args):
+                result = Future()
+                result.set_result(fn(*args))
+                return result
+
+            def shutdown(self, **kwargs):
+                pass
+
+        root = self.dir / "project"
+        root.mkdir()
+        folder = self.dir / "profile"
+        folder.mkdir()
+        sid = "21003234-8d30-4bb8-bcc8-c56c86fb2646"
+        events = self.dir / ".copilot/session-state" / sid / "events.jsonl"
+        events.parent.mkdir(parents=True)
+
+        def emit(kind, sec, **data):
+            with events.open("a", encoding="utf8") as out:
+                out.write(
+                    json.dumps(
+                        {
+                            "type": kind,
+                            "data": data,
+                            "id": str(sec),
+                            "timestamp": f"2025-01-01T00:00:{sec:02d}Z",
+                        }
+                    )
+                    + "\n"
+                )
+
+        emit("session.start", 1, sessionId=sid, context={"cwd": str(root)})
+        emit(
+            "user.message",
+            2,
+            delivery="idle",
+            content="Review a.py",
+            parentAgentTaskId="also-on-parent",
+        )
+        hidden = "NEVER-SHARE-REASONING"
+        actual = "ACTUAL-FINAL-DELIVERY"
+        step = 0
+
+        def tick(_):
+            nonlocal step
+            step += 1
+            if step == 1:
+                emit(
+                    "assistant.message", 3, content=actual, apiCallId="native", reasoningText=hidden
+                )
+                emit("session.usage_checkpoint", 4)
+            if step >= 3:
+                raise KeyboardInterrupt
+
+        args = SimpleNamespace(
+            session=sid, watch=True, send=True, since=None, checkout=root, scope=None
+        )
+        cfg = {"root": str(root), "allow": ["*"], "b": {"model": "b"}}
+        src = {"a.py": "original"}
+        (root / "a.py").write_text("original", encoding="utf8")
+        out = io.StringIO()
+        with (
+            mock.patch.object(Path, "home", return_value=self.dir),
+            mock.patch.object(ow, "_profile", return_value=cfg),
+            mock.patch.object(ow, "ThreadPoolExecutor", Pool),
+            mock.patch.object(ow, "freeze", return_value=src),
+            mock.patch.object(ow, "start", return_value=src),
+            mock.patch.object(ow, "time", SimpleNamespace(time=lambda: 100, sleep=tick)),
+            mock.patch.object(
+                ow,
+                "structured",
+                return_value=(
+                    {"goals": ["review"], "paths": ["a.py"], "context_missing": False},
+                    {"status": "ok"},
+                ),
+            ) as planner,
+            mock.patch.object(
+                ow,
+                "agent",
+                return_value={"status": "ok", "content": {"answer": "OTHER-DELIVERY", "files": {}}},
+            ) as candidate,
+            mock.patch.object(
+                ow, "assess", return_value={"status": "paired", "verdict": "b"}
+            ) as judge,
+            redirect_stdout(out),
+        ):
+            for _ in range(2):
+                with self.assertRaises(KeyboardInterrupt):
+                    ow.run(args, folder, root)
+        db = sqlite3.connect(folder / "outcomes.sqlite")
+        self.addCleanup(db.close)
+        [(raw,)] = db.execute("SELECT row FROM outcomes")
+        self.assertEqual(json.loads(raw)["status"], "reviewed")
+        candidate.assert_called_once()
+        judge.assert_called_once()
+        self.assertEqual(candidate.call_args.args[1:3], ("Review a.py", src))
+        self.assertNotIn(actual, repr((candidate.call_args, planner.call_args)))
+        self.assertNotIn(hidden, repr(judge.call_args))
+        for value in (actual, hidden, "OTHER-DELIVERY", "original", "Review a.py"):
+            self.assertNotIn(value, raw + out.getvalue())
+        self.assertEqual((root / "a.py").read_bytes(), b"original")
+
+    def test_reader_can_only_open_frozen_inventory(self):
+        base = {"one.py": "start"}
+
+        def ask(service, payload):
+            self.assertEqual(payload["available_paths"], ["two.py"])
+            return {"content": {"action": "read", "paths": ["two.py"]}}
+
+        reader = ow.reader({}, base, dict(base, **{"two.py": "old bytes"}), ask)
+        reader({}, {"response_contract": "test"})
+        self.assertEqual(base["two.py"], "old bytes")

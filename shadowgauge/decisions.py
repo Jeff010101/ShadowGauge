@@ -79,18 +79,13 @@ def _matches(first, session, workspace):
     )
 
 
-def native_calls(
-    events, session, workspace, *, parents=None, context=None, since=None, prefix=None
-):
-    """Use independent response IDs, including calls with no matching trace."""
+def session_events(events, session, workspace, since=None, prefix=None):
+    """Validate origin even for records preceding the observation window."""
     stream = _lines(events, prefix, since)
     if not _matches(next(stream, {}), session, workspace):
         raise ValueError("Copilot session does not match this workspace.")
-    seen = {}
-    changed = set()
     for event in stream:
         data = event.get("data") or {}
-        actor = event.get("agentId") or ""
         kind = event.get("type")
         if kind in ("session.start", "session.resume"):
             cwd = (data.get("context") or {}).get("cwd")
@@ -102,6 +97,19 @@ def native_calls(
                 raise ValueError("Copilot session changed workspace or identity.")
         if since is not None and _timestamp(event) < since:
             continue
+        yield event
+
+
+def native_calls(
+    events, session, workspace, *, parents=None, context=None, since=None, prefix=None
+):
+    """Use independent response IDs, including calls with no matching trace."""
+    seen = {}
+    changed = set()
+    for event in session_events(events, session, workspace, since, prefix):
+        data = event.get("data") or {}
+        actor = event.get("agentId") or ""
+        kind = event.get("type")
         if context is not None and kind in (
             "user.message",
             "assistant.message",

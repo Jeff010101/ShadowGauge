@@ -27,6 +27,17 @@ def parser():
     actions = p.add_subparsers(dest="action", required=True)
     verify = actions.add_parser("verify-report", help="Recompute saved pilot.json metrics offline")
     verify.add_argument("report", type=Path)
+    outcomes = actions.add_parser("outcomes", help="Observe complete Copilot deliverables")
+    outcomes.add_argument("client", choices=["vscode"])
+    outcomes.add_argument("workspace", type=Path)
+    outcomes.add_argument("--session", required=True)
+    outcomes.add_argument("--checkout", type=Path)
+    outcomes.add_argument("--scope", type=Path, help="Directory relative to the checkout")
+    outcomes.add_argument("--watch", action="store_true")
+    outcomes.add_argument("--since", help="Include previous requests from this ISO timestamp")
+    outcomes.add_argument(
+        "--send", action="store_true", help="Run background comparisons for new requests"
+    )
     decisions = actions.add_parser(
         "decisions", help="Inspect or replay a scoped Copilot Agent Host trace"
     )
@@ -412,6 +423,13 @@ def main():
         return run(args.data.resolve(), entry, args.codex)
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
+    if args.action == "outcomes":
+        from shadowgauge.outcome_watch import run
+
+        try:
+            return run(args, folder, workspace)
+        except KeyboardInterrupt:
+            return
     if args.action == "decisions":
         from shadowgauge.decisions import run as run_decisions
 

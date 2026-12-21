@@ -88,7 +88,7 @@ def _bump(stats, key, n=1):
         stats[key] = stats.get(key, 0) + n
 
 
-def _tracked(root, deadline):
+def _tracked(root, deadline, *, untracked=False):
     git = shutil.which("git")
     if not git or Path(git).resolve().is_relative_to(root) or not (root / ".git").exists():
         return None
@@ -97,7 +97,13 @@ def _tracked(root, deadline):
         return None
     try:
         raw = subprocess.check_output(
-            [git, "ls-files", "-z", "--cached"],
+            [
+                git,
+                "ls-files",
+                "-z",
+                "--cached",
+                *(["--others", "--exclude-standard"] if untracked else []),
+            ],
             cwd=root,
             timeout=wait,
             stderr=subprocess.DEVNULL,
