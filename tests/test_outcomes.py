@@ -327,8 +327,15 @@ class AssessTests(unittest.TestCase):
             with self.subTest(x=x, y=y):
                 result, _ = self.run_assess(ok(verdict(x, y, "insufficient")))
                 self.assertEqual(result["status"], "inconclusive")
+                self.assertEqual(result["cause"], "insufficient")
                 self.assertNotIn("verdict", result)
                 self.assertNotIn("accepted", result)
+
+    def test_inconclusive_codes_never_echo_review_text(self):
+        for choice, cause in (("Y", "inconsistent_vote"), (SECRET, "malformed_vote")):
+            result, _ = self.run_assess(ok(verdict("pass", "fail", choice, basis=SECRET)))
+            self.assertEqual(result["cause"], cause)
+            self.assertNotIn(SECRET, json.dumps(result))
 
     def test_inconsistent_or_missing_fields_are_inconclusive(self):
         bad = [
@@ -496,6 +503,34 @@ class Coverage(unittest.TestCase):
         self.assertEqual(report["per_hour"], 0)
         self.assertEqual(report["usage"]["boundary_check"]["input"], 40)
         self.assertEqual(report["usage"]["planner"]["calls"], 0)
+
+    def test_artifact_review_and_online_readback_do_not_fill_execution_gaps(self):
+        base = {
+            "started": 5,
+            "ended": 10,
+            "actor": "parent",
+            "status": "reviewed",
+            "goals": ["one"],
+            "actual": "x",
+            "alternative": "y",
+        }
+        rows = [
+            dict(base, artifact_only=True, reviews=[{"status": "paired", "verdict": "b"}]),
+            dict(
+                base,
+                actor="mixed",
+                parent_vote="a",
+                verified=True,
+                reviews=[{"status": "inconclusive", "cause": "insufficient"}],
+            ),
+        ]
+        report = outcomes.summary(rows, 12)
+        self.assertEqual(report["coverage"]["all"]["paired"], 0)
+        self.assertEqual(report["offline"], {})
+        self.assertEqual(report["artifact_only"], {"b": 1})
+        self.assertEqual(report["verified_choices"], {"a": 1})
+        self.assertEqual(report["inconclusive_reasons"], {"insufficient": 1})
+        self.assertEqual(report["gaps"], {"execution_unmatched": 1, "inconclusive": 1})
 
     def test_empty_window_is_unknown(self):
         report = outcomes.summary([], 0)

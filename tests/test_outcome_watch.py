@@ -75,6 +75,21 @@ class DelegatedTest(Base):
         hit = ow.delegated(self.dir, "tok", "linked", self.unit(), {})
         self.assertEqual(hit[0], "u1")
 
+    def test_worker_can_name_a_new_file_after_the_start(self):
+        path = "src/new.py"
+        item = self.item(base={path: None}, a={"files": {path: "x"}}, b={"files": {path: "y"}})
+        self.make_db([("u1", 150.0, item, self.proof())])
+        for inventory, expected in (
+            (ow.Inventory({}, [], Path("src")), True),
+            (ow.Inventory({}, [path], Path("src")), False),
+            (ow.Inventory({}, [], Path("other")), False),
+            ({}, False),
+        ):
+            hit = ow.delegated(self.dir, "tok", "", self.unit(), inventory)
+            self.assertEqual(bool(hit), expected)
+        for name in ("src/../other.py", "/src/new.py", "src//a.py", "src/./a.py"):
+            self.assertFalse(ow.Inventory({}, [], Path("src")).allows_new(name))
+
     def test_rejections(self):
         cases = [
             (self.item(source="parent"), self.proof()),
@@ -205,11 +220,63 @@ class DeliveryTest(Base):
         self.assertEqual(gap, "")
         self.assertEqual(native, {"answer": "", "files": {"src/a.py": "new\n"}})
 
+    def test_fresh_paths_can_be_created_independently(self):
+        inventory = ow.Inventory(self.base, self.base, Path("src"))
+        now = time.time()
+        (self.dir / "src/new.py").write_text("native")
+        w = work(started=now - 1, ended=now + 1, edits={"src/new.py"})
+        with mock.patch.object(ow, "snapshot", side_effect=self.snap):
+            gap, native = ow.delivery(self.cfg, w, {}, inventory)
+        self.assertFalse(gap)
+        self.assertEqual(native["files"], {"src/new.py": "native"})
+        base = {}
+
+        def generate(service, payload):
+            self.assertNotIn("new.py", json.dumps(payload))
+            self.assertEqual(payload["available_paths"], ["src/a.py"])
+            return {
+                "content": {
+                    "action": "finish",
+                    "files": {
+                        "src/b.py": "other",
+                        "src/a.py": "unread",
+                        "../bad": "bad",
+                        ".env": "private",
+                    },
+                }
+            }
+
+        ow.reader(self.cfg, base, inventory, generate)({}, {"response_contract": ""})
+        self.assertEqual(base, {"src/b.py": None})
+        self.assertEqual(inventory, self.base)
+
     def test_answer_only(self):
         w = work(ended=time.time(), answer="explanation")
         with mock.patch.object(ow, "snapshot", side_effect=self.snap):
             self.assertEqual(
                 ow.delivery(self.cfg, w, self.base), ("", {"answer": "explanation", "files": {}})
+            )
+
+    def test_shell_requires_an_attributed_edit_and_a_full_inventory_check(self):
+        now = time.time()
+        self.edit("new\n", now)
+        active = work(started=now - 1, ended=now + 1, edits={"src/a.py"}, tools={"powershell"})
+        after = {"src/a.py": "new\n"}
+        scope = Path("src")
+        inventory = ow.Inventory(self.base, self.base, scope)
+        with (
+            mock.patch.object(ow, "snapshot", side_effect=self.snap),
+            mock.patch.object(ow, "freeze", return_value=after) as freeze,
+        ):
+            gap, content = ow.delivery(self.cfg, active, self.base, inventory)
+            self.assertEqual((gap, content["files"]), ("", after))
+            freeze.assert_called_once_with(self.cfg, scope)
+            for change in ({"src/a.py": "later"}, {"src/hide.py": "untracked"}):
+                freeze.return_value = after | change
+                self.assertEqual(ow.delivery(self.cfg, active, self.base, inventory)[0], "drift")
+            active.edits.clear()
+            self.assertEqual(
+                ow.delivery(self.cfg, active, self.base, inventory)[0], "unverified_tools"
             )
 
     def test_drift_outside_window_or_unlisted(self):
@@ -263,6 +330,19 @@ class FinishTest(unittest.TestCase):
         self.assertEqual(ag.call_args.args[1], "fix bug in src/a.py")
         self.assertTrue(ag.call_args.args[0]["unified"])
         self.assertEqual(asx.call_args_list[0].args[1]["criterion"], "g1")
+
+    def test_shell_artifact_is_labelled_without_disclosing_the_arm(self):
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", {"files": {"x": "1"}})),
+            mock.patch.object(
+                ow, "agent", return_value={"status": "ok", "content": {"files": {"x": "2"}}}
+            ),
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as judge,
+        ):
+            row = ow.finish(self.cfg, work(tools={"bash"}), self.planned(), None, lambda: True)
+        self.assertTrue(row["artifact_only"])
+        self.assertIn("unmatched", judge.call_args.args[1]["evidence"])
+        self.assertNotIn("artifact_only", judge.call_args.args[3])
 
     def test_delegate_route(self):
         item = {"task": "brief", "base": self.base, "a": {"answer": "x"}, "b": {"answer": "y"}}

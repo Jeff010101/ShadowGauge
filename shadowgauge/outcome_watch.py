@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .checkouts import Checkouts
-from .core import digest, snapshot, workspace_file
+from .core import _private_path, digest, snapshot, workspace_file
 from .decisions import _profile
 from .indexer import _tracked
 from .outcomes import assess, census, structured
@@ -32,6 +32,30 @@ interprets, verifies, tests, summarizes or explains another, return {"independen
 Different questions about the same deliverable stay together. Do not solve the task."""
 
 
+class Inventory(dict):
+    """Remember present paths even if their content was excluded or raced a write."""
+
+    def __init__(self, sources, listed, scope):
+        super().__init__(sources)
+        self.present = {Path(p) for p in listed}
+        self.scope = scope
+
+    def allows_new(self, name):
+        path = Path(name)
+        return (
+            bool(path.parts)
+            and not path.anchor
+            and ":" not in name
+            and "\0" not in name
+            and ".." not in path.parts
+            and not _private_path(path.parts, True)
+            and path.as_posix() == name
+            and "\\" not in name
+            and (self.scope is None or path.is_relative_to(self.scope))
+            and path not in self.present
+        )
+
+
 def freeze(cfg, scope):
     """Keep a local baseline. Include dirty and untracked work before any model acts."""
     root = Path(cfg["root"])
@@ -40,7 +64,8 @@ def freeze(cfg, scope):
         raise ValueError("Cannot establish the project baseline.")
     selected = [p for p in files if not scope or Path(p).is_relative_to(scope)]
     # The project budget applies to the actual selected request, not the local inventory.
-    return snapshot({**cfg, "max_source_bytes": 0}, selected, partial=True)
+    sources = snapshot({**cfg, "max_source_bytes": 0}, selected, partial=True)
+    return Inventory(sources, selected, scope)
 
 
 def prepare(cfg, task, initial, active):
@@ -138,10 +163,23 @@ def delegated(folder, session, tree, work, initial):
         or not proof.get("parity")
         or proof.get("attribution_uncertain")
         or (work.receipts and item.get("receipt") not in work.receipts)
-        or not all(k in initial and initial[k] == v for k, v in item["base"].items())
+        or not all(
+            initial[k] == v
+            if k in initial
+            else (
+                v is None
+                and isinstance(initial, Inventory)
+                and initial.allows_new(k)
+                and any(k in (item[arm].get("files") or {}) for arm in ("a", "b"))
+            )
+            for k, v in item["base"].items()
+        )
     ):
         return None
     return key, item, proof
+
+
+SHELLS = {"powershell", "read_powershell", "bash", "read_bash"}
 
 
 def delivery(cfg, work, base, inventory=None):
@@ -155,13 +193,18 @@ def delivery(cfg, work, base, inventory=None):
             for paths in (work.reads, work.edits)
         )
         available = base if inventory is None else inventory
-        if (reads | writes) - available.keys():
+        missing = (reads | writes) - available.keys()
+        if missing and not (
+            isinstance(inventory, Inventory)
+            and missing <= writes
+            and all(inventory.allows_new(k) for k in missing)
+        ):
             return "missing_source", {}
-        evidence = {k: available[k] for k in reads | writes | base.keys()}
+        evidence = {k: available.get(k) for k in reads | writes | base.keys()}
         current = snapshot(cfg, list(evidence))
     except (OSError, ValueError):
         return "unverified_checkout", {}
-    if work.tools - {
+    extra = work.tools - {
         "read_agent",
         "task",
         "report_intent",
@@ -169,8 +212,19 @@ def delivery(cfg, work, base, inventory=None):
         "write_todos",
         "grep",
         "glob",
-    }:
-        return "unverified_tools", {}
+    }
+    if extra:
+        # Do not parse or replay terminal commands. A scoped inventory can establish
+        # the submitted files, but cannot establish equivalent execution facilities.
+        if extra - SHELLS or not writes or not isinstance(inventory, Inventory):
+            return "unverified_tools", {}
+        after = freeze(cfg, inventory.scope)
+        if any(
+            after.get(k) != inventory.get(k) for k in (after.keys() | inventory.keys()) - writes
+        ):
+            return "drift", {}
+        if any(after.get(k) != current[k] for k in writes):
+            return "drift", {}
     changes = {k: v for k, v in current.items() if v != evidence[k]}
     if changes.keys() != writes or any(
         current[p] is None or not work.started <= (root / p).stat().st_mtime <= work.ended
@@ -190,8 +244,23 @@ def reader(cfg, base, inventory, ask=timed_request):
         payload["response_contract"] += (
             ' To open more files return {"action":"read","paths":["path from available_paths"]}.'
         )
+        if isinstance(inventory, Inventory):
+            payload["response_contract"] += (
+                " To add a new file, include its complete content under its checkout-relative "
+                "path in files. Existing files must be opened first."
+            )
         reply = ask(service, payload)
         action = reply.get("content")
+        if (
+            isinstance(inventory, Inventory)
+            and isinstance(action, dict)
+            and action.get("action") in ("stage", "finish")
+            and isinstance(action.get("files"), dict)
+        ):
+            # Virtual files only. Do not reveal which paths the native worker used.
+            for path in action["files"].keys() - base.keys():
+                if isinstance(path, str) and inventory.allows_new(path):
+                    base[path] = None
         if isinstance(action, dict) and action.get("action") == "read":
             paths = action.get("paths")
             if isinstance(paths, list) and all(
@@ -265,6 +334,12 @@ def finish(cfg, work, planned, pair, active, inventory=None):
         gap, native = delivery(cfg, work, base, inventory)
         if gap:
             return dict(row, status=gap)
+        if work.tools & SHELLS:
+            row["artifact_only"] = True
+            task["evidence"] = (
+                "Evaluate the submitted files only. Execution environments are unmatched. "
+                "No claims of runtime or integration success are verified."
+            )
         # This worker gets the original request and frozen sources only, even on late evaluation.
         base = dict(base)
         reply = agent(
@@ -273,7 +348,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             base,
             work.started,
             active,
-            ask=reader(cfg, base, inventory or base),
+            ask=reader(cfg, base, inventory if inventory is not None else base),
             correct_prose=True,
         )
         candidate = reply.pop("content", {})
@@ -281,12 +356,12 @@ def finish(cfg, work, planned, pair, active, inventory=None):
         if reply["status"] != "ok":
             return dict(row, status="candidate_failed")
         row["baseline"] = digest(base)
-        if inventory:
+        if inventory is not None:
             # Only the judge sees the union of evidence, after both arms are sealed.
             root = Path(cfg["root"])
             for p in work.reads | work.edits:
                 key = (root / p).relative_to(root).as_posix()
-                base[key] = inventory[key]
+                base[key] = inventory.get(key)
     if bool(native.get("files")) != bool(candidate.get("files")):
         return dict(row, status="missing_artifact")
     row["actual"], row["alternative"] = digest(native), digest(candidate)

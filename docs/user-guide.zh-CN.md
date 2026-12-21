@@ -86,6 +86,8 @@ python -I ShadowGauge.pyz outcomes vscode ../my-project --session SESSION_UUID -
 
 看最后一行 JSON。`coverage.all` 和 `coverage.parent` 分别统计总体和无子代理的任务。每条请求先暂计一项，若规划建议拆为多项，会再复核各项能否独立验收，相关用量记在 `usage.boundary_check`。只有双方交付均已记录且完成有效评审才计入覆盖率。跨轮返工仍需核账。漏测保留在 `gaps`，没有样本的覆盖率为空。`offline` 是后台判定，`parent_votes` 是主模型明确选择，`judge_matches` 显示评审型号重合情况。选择和实际落盘分开核实。复用委派的用量不重复加总。去掉 `--watch` 并加 `--since` 和带时区的 ISO 时间可查看历史窗口。
 
+两路可以自行决定在观察范围内新建文件。原生一侧调用终端时，若已记录的编辑与范围内全部文件变更一致，仍可单独评审交付文件。`artifact_only` 列出这类结果，不计入执行环境匹配的覆盖率。`verified_choices` 记录已回读确认的采纳，`inconclusive_reasons` 区分证据不足、格式错误和判定矛盾。
+
 ### 没有完整日志时的下一步对照
 
 在获准共享任务及进度的项目中，可直接使用本机已有的 Copilot 会话事件。无需开启 OTel 或更改企业设置。

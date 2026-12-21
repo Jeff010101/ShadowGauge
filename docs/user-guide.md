@@ -175,6 +175,8 @@ The default is local observation. Add `--send` to authorize paid comparisons for
 
 Read the latest JSON line. `coverage.all` and `coverage.parent` give separate ratios for all work and work without subagents. A request starts as one provisional unit. When planning proposes several deliverables, a second check keeps dependent criteria together. Its cost appears under `usage.boundary_check`. Only completed reviews of two recorded submissions count toward coverage. Review boundaries before drawing conclusions, especially follow-ups across turns. Misses stay in `gaps`. A missing denominator gives a null rate. `offline` counts background reviews, `parent_votes` counts explicit choices and `judge_matches` shows potential model overlap. A vote alone cannot establish adoption. Reused worker usage is already in the underlying pair. To inspect a past window without dispatching, omit `--watch` and supply `--since` with an ISO timestamp and UTC offset.
 
+A worker can propose a new file inside the observed scope without naming it in advance. The observer compares the initial inventory with the recorded edits. If terminal tools were involved and the edits account for the scoped changes, `artifact_only` reports the file review separately. It adds nothing to matched execution coverage. `verified_choices` counts choices with confirmed readback. `inconclusive_reasons` distinguishes insufficient evidence from malformed or inconsistent reviews.
+
 ### Optional next-action comparison
 
 Use this independent reader to study how a candidate handles a task when the full input trace is unavailable. It uses existing local Copilot session events. It does not enable telemetry or change editor policy. Use it only where sharing the task and progress data is permitted.

@@ -246,7 +246,20 @@ def assess(cfg, task, base, native, challenger, ask=timed_request):
         or not isinstance(reason, str)
         or not reason.strip()
     ):
-        return dict(row, status="inconclusive")
+        labels = ("pass", "fail", "unknown")
+        if (
+            a not in labels
+            or b not in labels
+            or choice not in ("X", "Y", "equal", "neither", "insufficient")
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            cause = "malformed_vote"
+        elif choice == "insufficient":
+            cause = "insufficient"
+        else:
+            cause = "inconsistent_vote"
+        return dict(row, status="inconclusive", cause=cause)
     return dict(
         row,
         status="paired",
@@ -272,6 +285,7 @@ def summary(rows, now):
     """Per-request calls can support more than one independent deliverable."""
     groups = {k: Counter() for k in ("all", "parent", "mixed", "delegated")}
     votes, gaps = Counter(), Counter()
+    artifacts, reasons, readback = Counter(), Counter(), Counter()
     relations, choices, accepted = Counter(), Counter(), Counter()
     usage = {
         k: Counter()
@@ -291,6 +305,8 @@ def summary(rows, now):
         revisions += row.get("revisions", 0)
         if row.get("parent_vote"):
             choices[row["parent_vote"]] += 1
+            if row.get("verified") is True:
+                readback[row["parent_vote"]] += 1
         _usage(usage["planner"], row.get("planner"))
         _usage(usage["boundary_check"], row.get("boundary_check"))
         _usage(usage["redundant"], row.get("redundant"))
@@ -305,6 +321,11 @@ def summary(rows, now):
             _usage(usage["judge"], review.get("judge"))
             status = review.get("status", row["status"])
             valid = status == "paired" and review.get("verdict") in ("a", "b", "neither", "tie")
+            if valid and row.get("artifact_only"):
+                artifacts[review["verdict"]] += 1
+                valid, status = False, "execution_unmatched"
+            if status == "inconclusive":
+                reasons[review.get("cause", "unspecified")] += 1
             for group in ("all", row["actor"]):
                 groups[group]["total"] += 1
                 groups[group]["paired"] += int(valid)
@@ -337,6 +358,9 @@ def summary(rows, now):
         "offline": dict(votes),
         "accepted": dict(accepted),
         "parent_votes": dict(choices),
+        "verified_choices": dict(readback),
+        "artifact_only": dict(artifacts),
+        "inconclusive_reasons": dict(reasons),
         "judge_matches": dict(relations),
         "observed_foreground_ms": front_ms,
         "revisions": revisions,
