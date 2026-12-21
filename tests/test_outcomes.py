@@ -329,6 +329,24 @@ class Census(unittest.TestCase):
         self.run_(hook_stats=stats)
         self.assertNotIn("observed_ms", stats)
 
+    def test_shutdown_after_rejected_tool_does_not_leave_a_planned_job(self):
+        self.write(
+            self.start(),
+            self.user(1, "first"),
+            self.asst(2, "answer", "c1"),
+            self.done(3),
+            self.user(4, "create a new file"),
+            self.asst(5, "writing", "c2", tools=["create"]),
+            self.ev("tool.execution_complete", 6, success=False, error={"code": "rejected"}),
+            self.done(7),
+            self.ev("session.shutdown", 8),
+        )
+        first, stopped = self.run_()
+        self.assertTrue(first.ended)
+        self.assertFalse(first.gap)
+        self.assertEqual(stopped.gap, "interrupted")
+        self.assertFalse(stopped.answer)
+
     def test_usage_handles_intermediate_reset_without_losing_other_counts(self):
         self.write(
             self.start(),

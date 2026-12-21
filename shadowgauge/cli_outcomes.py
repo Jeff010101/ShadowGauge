@@ -155,9 +155,12 @@ def _codex(rows, session, workspace, since):
 
 def _claude(rows, session, workspace, since):
     work = final_id = None
+    prepare = "mcp__shadowgauge__sg_prepare"
+    attempts = set()
     for row in rows:
         kind = row.get("type")
-        if kind not in ("user", "assistant") or row.get("isMeta"):
+        # Automatic context compaction also writes a user-shaped summary.
+        if kind not in ("user", "assistant") or row.get("isMeta") or row.get("isCompactSummary"):
             continue
         if row.get("sessionId") != session or row.get("agentId") or row.get("isSidechain"):
             raise ValueError("Expected a Claude Code parent session.")
@@ -166,7 +169,22 @@ def _claude(rows, session, workspace, since):
         blocks = message.get("content", [])
         if kind == "user":
             if isinstance(blocks, list) and any(b.get("type") == "tool_result" for b in blocks):
+                # A permission refusal before dispatch supplies no evidence or proposal.
+                for b in blocks:
+                    if (
+                        work
+                        and b.get("type") == "tool_result"
+                        and b.get("is_error")
+                        and b.get("tool_use_id") in attempts
+                        and str(b.get("content")).startswith(
+                            f"Claude requested permissions to use {prepare},"
+                        )
+                    ):
+                        attempts.remove(b["tool_use_id"])
+                        if not attempts:
+                            work.tools.discard(prepare)
                 continue
+            attempts.clear()
             final_id = None
             work = _new(row.get("uuid"), blocks, row, since)
             if work:
@@ -182,7 +200,12 @@ def _claude(rows, session, workspace, since):
             _usage(work, key, message.get("model"), message.get("usage"), claude=True)
             for block in blocks:
                 if block.get("type") == "tool_use":
-                    _tool(work, block.get("name"), block.get("input") or {})
+                    name = block.get("name")
+                    if name == "ToolSearch":
+                        continue  # Tool metadata only.
+                    if name == prepare:
+                        attempts.add(block.get("id") or object())
+                    _tool(work, name, block.get("input") or {})
                 if block.get("type") == "text" and message.get("stop_reason") in (
                     "end_turn",
                     "stop_sequence",

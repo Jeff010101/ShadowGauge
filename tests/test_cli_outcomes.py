@@ -155,6 +155,53 @@ class Codex(Base):
 
 
 class Claude(Base):
+    def test_only_an_explicit_pre_dispatch_denial_clears_prepare(self):
+        name = "mcp__shadowgauge__sg_prepare"
+        denied = f"Claude requested permissions to use {name}, but you haven't granted it yet."
+        for result_id, content, retained in (
+            ("p", denied, False),
+            ("q", denied, True),
+            ("p", "error", True),
+        ):
+            with self.subTest(result_id=result_id, content=content):
+                (work,) = self.run_rows(
+                    "claude",
+                    [
+                        self.user("calculate a rate"),
+                        self.asst(
+                            [
+                                {"type": "tool_use", "name": "ToolSearch", "id": "t"},
+                                {"type": "tool_use", "name": name, "id": "p"},
+                            ],
+                            stop="tool_use",
+                        ),
+                        self.user(
+                            [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": result_id,
+                                    "is_error": True,
+                                    "content": content,
+                                }
+                            ]
+                        ),
+                        self.asst([{"type": "text", "text": "42%"}]),
+                    ],
+                )
+                self.assertEqual(work.tools, {name} if retained else set())
+                self.assertEqual(work.answer, "42%")
+
+    def test_compaction_summary_is_not_a_second_request(self):
+        (unit,) = self.run_rows(
+            "claude",
+            [
+                self.user("fix one bug"),
+                dict(self.user("summarized session history", "u2"), isCompactSummary=True),
+                self.asst([{"type": "text", "text": "fixed"}]),
+            ],
+        )
+        self.assertEqual((unit.task, unit.answer), ("fix one bug", "fixed"))
+
     def test_failed_response_and_segmented_answer(self):
         def text(s):
             return [{"type": "text", "text": s}]

@@ -2,7 +2,7 @@
 
 [中文](quickstart.zh-CN.md)
 
-Use your usual coding assistant. ShadowGauge compares delegated work with a second API and keeps measurements on this machine. You do not need to grade results or read a report.
+Use your usual coding assistant. ShadowGauge compares delegated work and, with your permission, work done by the parent alone with a second API. Measurements stay on this machine. You do not need to grade results or read a report.
 
 ## Set up once
 
@@ -58,9 +58,12 @@ python3 -I "$sg" status "$client" "$project"
 ## Work normally
 
 - **VS Code Copilot** — Open the exact project folder locally. Session events must be available under `~/.copilot/session-state`. Review trust and hooks, run **Developer: Reload Window** and open a new Copilot Agent chat.
-- **Codex CLI or Claude Code** — Start the client in the project directory. Enable subagents in Codex. Review trust, hooks and MCP tools when prompted and start a new conversation.
+- **Codex CLI** — Start interactively in the project directory. Review the project hooks as well as the workspace before using `codex exec`. In our trial a trusted workspace still had untrusted hooks, so tasks succeeded without collecting data. Enable subagents if you want live delegation.
+- **Claude Code** — Start in the project directory. Review the hooks and MCP tools when prompted. A denied tool request can prevent a live comparison.
 
-Ask for a normal development task across as many sessions as you like. A delegation can trigger a blind comparison. A parent-only task may produce no pair. With `--outcomes`, every new prompt is also observed in the background, including requests handled by the parent alone. You do not run any separate command or reader. Repeat the status command to check `hook_seen`. Keep the managed files local.
+Ask for a normal development task. Repeat the status command after the first response. Look for `hook_seen: true`. With `--outcomes`, check that `outcomes.total` grows as you work. `outcomes.paired` counts completed comparisons. `outcomes.gaps` includes work still in progress (`planning`, `planned`, `reviewing`) and missed comparisons. Check again later if review is pending.
+
+If the total stays at zero, check project trust, enabled hooks and local session history. Confirm you opened the exact installed folder. Start a fresh conversation after configuration changes. Keep the managed files local.
 
 ## Optional handoff and controls
 

@@ -299,7 +299,7 @@ def census(events, session, workspace, since=None, prefix=None, *, hook_stats=No
                         for k, v in meter.get("meter", {}).items()
                         if k in before and v >= before[k]
                     }
-        elif not actor and kind == "abort" and not unit.ended:
+        elif not actor and kind in ("abort", "session.shutdown") and not unit.ended:
             unit.gap = "interrupted"
     for item in work.values():
         # Copilot may write inspection scripts beside its transcript. They are tool
