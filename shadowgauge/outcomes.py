@@ -488,18 +488,41 @@ def _usage(bucket, meta):
     )
 
 
+def _metered_tokens(meta, *, rollup=False):
+    return (
+        all(_count(meta.get(k)) for k in ("input", "output", "calls"))
+        and meta["calls"] > 0
+        and (rollup or (_count(meta.get("usage_calls")) and meta["usage_calls"] == meta["calls"]))
+    )
+
+
+def _parent_usage(totals, row):
+    """Keep session billing units separate from observed native token counts."""
+    totals["eligible"] += 1
+    native = row.get("native_usage") or {}
+    bill = row.get("copilot_usage") or {}
+    candidate = row.get("candidate") or {}
+    tokens = _metered_tokens(native)
+    billing = all(_count(bill.get(k)) for k in ("nano_aiu", "premium_requests"))
+    if candidate.get("status") != "ok" or not _metered_tokens(candidate) or tokens == billing:
+        totals["missing"] += 1
+        return
+    group = totals["tokens" if tokens else "copilot"]
+    group["measured"] += 1
+    if tokens:
+        _amounts(group["native"], native, ("input", "output", "calls"))
+    else:
+        _amounts(group["native"], bill, ("nano_aiu", "premium_requests"))
+    _amounts(
+        group["candidate"], candidate, ("input", "output", "calls", "request_ms", "estimated_usd")
+    )
+
+
 def _paired_usage(totals, row):
     """Compare only the two workers for one complete, independently reviewed delegation."""
     totals["eligible"] += 1
     a, b = row.get("delegate_usage") or {}, row.get("candidate") or {}
-    if (
-        b.get("status") != "ok"
-        or not _count(b.get("usage_calls"))
-        or b["usage_calls"] != b.get("calls")
-        or not all(_count(m.get(k)) for m in (a, b) for k in ("input", "output", "calls"))
-        or not a["calls"]
-        or not b["calls"]
-    ):
+    if b.get("status") != "ok" or not _metered_tokens(b) or not _metered_tokens(a, rollup=True):
         totals["missing"] += 1
         return
     totals["metered"] += 1
@@ -576,6 +599,9 @@ def summary(rows, now):
         "native": Counter(),
         "candidate": Counter(),
     }
+    parent = {"eligible": 0, "missing": 0}
+    for unit in ("tokens", "copilot"):
+        parent[unit] = {"measured": 0, "native": Counter(), "candidate": Counter()}
     unresolved = 0
     revisions = 0
     superseded, missing, failures, recovered = Counter(), Counter(), Counter(), Counter()
@@ -654,13 +680,11 @@ def summary(rows, now):
                         accepted[arm] += 1
             else:
                 gaps[status] += 1
-        if (
-            valid_goals
-            and valid_goals == len(row["goals"])
-            and row.get("route") == "delegate"
-            and row.get("pair")
-        ):
-            _paired_usage(matched, row)
+        if valid_goals and valid_goals == len(row["goals"]):
+            if row.get("route") == "delegate" and row.get("pair"):
+                _paired_usage(matched, row)
+            elif actor == "parent" and row.get("route") == "background":
+                _parent_usage(parent, row)
     n = groups["all"]["paired"]
     return {
         "coverage": {
@@ -684,6 +708,7 @@ def summary(rows, now):
         "handoff_ms": dict(handoff),
         "copilot_usage": dict(copilot),
         "paired_usage": matched,
+        "parent_usage": parent,
         "post_delivery_ms": dict(lag),
         "revisions": revisions,
         "superseded": dict(superseded),

@@ -705,6 +705,7 @@ def run(args, folder, workspace):
                 score["offline"],
                 score["usage"],
                 score["paired_usage"],
+                score["parent_usage"],
                 score["copilot_usage"],
                 score["handoff_ms"],
                 hook_stats.get("within_completed_ms"),

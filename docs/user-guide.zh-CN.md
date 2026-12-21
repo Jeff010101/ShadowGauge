@@ -92,6 +92,8 @@ python -I ShadowGauge.pyz outcomes claude ../my-project --session SESSION_UUID -
 
 后台候选可以在任务开始时的快照中搜索文本，包括尚未打开的合规文件。搜索只返回命中路径和行号。读取内容需要另行打开文件，沿用现有源码预算。搜索能看到候选自己的暂存修改，不读取工作区中的后续改动。
 
+主模型自己完成的工作单独统计。先看 `parent_usage.tokens.measured` 有多少项具备两路完整的 token 数据。`parent_usage.copilot` 并列展示同一批任务的 Copilot 计费增量和候选用量。两者单位不同，无法直接计算节省了多少 token。
+
 比较两路用量时，先看 `paired_usage.metered` 有多少项，再比较这些委派的 `native` 和 `candidate`。Copilot 可能在会话关闭后才报告子代理用量。用相同的 `--since` 去掉 `--send` 和 `--watch` 即可复查。缺少用量的任务仍保留质量判定。`copilot_usage` 包含主模型和子代理，不能和两路用量相加。详见[统计口径](personal-evaluation.md#complete-deliverables)。
 
 对允许测试的 Python 实现任务，规划阶段可选取已有的 `unittest` 测试。安装可选的 WebAssembly 运行时后，观察器用同一套起始测试分别检查原版和两份交付，按盲评顺序提供结果状态。`initial_tests` 每组只统计一次。缺依赖或仅做语法检查不能说明测试通过或失败。

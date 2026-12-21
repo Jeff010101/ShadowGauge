@@ -661,6 +661,75 @@ class AssessTests(unittest.TestCase):
         self.assertEqual(calls[0]["messages"][1]["role"], "user")
 
 
+class ParentUsage(unittest.TestCase):
+    def row(self, **changes):
+        vote = {"status": "paired", "verdict": "tie"}
+        native = {"input": 10, "output": 4, "calls": 1, "usage_calls": 1}
+        return {
+            "started": 1,
+            "ended": 2,
+            "actor": "parent",
+            "status": "reviewed",
+            "actual": "a",
+            "alternative": "b",
+            "route": "background",
+            "goals": ["one", "two"],
+            "reviews": [vote, vote],
+            "native_usage": native,
+            "candidate": dict(native, status="ok", input=6, output=3),
+            **changes,
+        }
+
+    def test_same_delivery_once_and_billing_separate_from_tokens(self):
+        row = self.row()
+        bill = self.row(native_usage={}, copilot_usage={"nano_aiu": 700, "premium_requests": 0})
+        score = outcomes.summary([row, bill, self.row(actor="mixed")], 3)
+        p = score["parent_usage"]
+        self.assertEqual((p["eligible"], p["missing"]), (2, 0))
+        self.assertEqual(p["tokens"]["measured"], 1)
+        self.assertEqual(p["tokens"]["native"]["input"], 10)
+        self.assertEqual(p["tokens"]["candidate"]["output"], 3)
+        self.assertEqual(p["copilot"]["measured"], 1)
+        self.assertEqual(p["copilot"]["native"]["nano_aiu"], 700)
+        self.assertNotIn("input", p["copilot"]["native"])
+        self.assertEqual(p["copilot"]["candidate"]["input"], 6)
+        self.assertEqual(score["paired_usage"]["eligible"], 0)
+
+    def test_incomplete_costs_do_not_change_quality_or_add_one_sided_totals(self):
+        row = self.row()
+        rows = [
+            self.row(native_usage=dict(row["native_usage"], usage_calls=0)),
+            self.row(native_usage={}, copilot_usage={"premium_requests": 1}),
+            self.row(candidate=dict(row["candidate"], output=None)),
+            self.row(candidate=dict(row["candidate"], usage_calls=0)),
+            self.row(reviews=row["reviews"][:1]),
+            self.row(artifact_only=True),
+        ]
+        score = outcomes.summary(rows, 3)
+        self.assertEqual(score["coverage"]["parent"]["paired"], 9)
+        p = score["parent_usage"]
+        self.assertEqual((p["eligible"], p["missing"]), (4, 4))
+        for unit in ("tokens", "copilot"):
+            self.assertEqual(p[unit], {"measured": 0, "native": {}, "candidate": {}})
+
+    def test_mixed_revision_chain_cannot_be_credited_to_parent(self):
+        base = self.row(goals=["one"], request_ref="first", actor="delegated")
+        following = self.row(
+            goals=["one"],
+            request_ref="second",
+            started=3,
+            ended=4,
+            revises="first",
+            revision_evidence="quote",
+        )
+        score = outcomes.summary([base, following], 5)
+        self.assertEqual(score["parent_usage"]["eligible"], 0)
+        base["actor"] = "parent"
+        score = outcomes.summary([base, following], 5)
+        self.assertEqual(score["parent_usage"]["tokens"]["native"]["input"], 10)
+        self.assertEqual(score["usage"]["native"]["input"], 20)
+
+
 class Coverage(unittest.TestCase):
     def test_matched_usage_requires_complete_delivery_and_usage_on_both_sides(self):
         vote = {"status": "paired", "verdict": "tie"}
