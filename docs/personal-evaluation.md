@@ -139,6 +139,25 @@ The **Delegation coverage** table distinguishes launches from reviews. `shadow.l
 - **Review agreement.** `shadow.handoff.audits` compares a [second opinion](user-guide.md#optional-second-opinion) with the parent's quality rating. Agreement requires matching conditions, a reported model distinct from both workers and the parent, and a comparable outcome on both sides. A verdict of neither does not establish equality. The CSV distinguishes a different endpoint from a different model. Late results get a background verdict only. They never become live votes.
 - **Follow-up.** After a verified match, ShadowGauge keeps local hashes of changed paths, original and adopted text. At later eligible turn boundaries it checks observed editor writes against the latest adoption per path. A change to any tracked file can flag a revision or a restoration of that file. A recognized validation command with an exit code in the same chat is associated with the latest adopted turn. A failing check could concern unrelated work. Manual edits, changes made solely through the shell and missing events may go unseen. Missing observations are unknown, even if the original proposal passed every test.
 
+## Copilot decisions
+
+The [optional reader](user-guide.md#optional-copilot-decision-replay) prints a cumulative JSON summary for each chat. Use the **latest line per session**. Keep call, task and delegation counts separate. Ten tool decisions may all contribute to one task.
+
+| Field | Interpretation |
+|---|---|
+| `observed`, `parent` | Unique native assistant response IDs in the local session stream and the subset attributed to the parent. Failed requests without a response ID are outside this denominator. |
+| `matched`, `ready`, `reasons` | ID-matched chat spans, reproducible visible contexts, and gaps such as missing history, compaction, unsupported content or a user opt-out. Calls with gaps stay in the denominator. |
+| `sent`, `coverage` | Native decisions with a dispatched candidate request and their fraction of observed responses. A failed response can still count as a dispatch. |
+| `usable`, `usable_rate` | Two structurally readable next steps and their fraction of observed responses. Names, object arguments and required keys are checked. Execution, full schema validation and task correctness require separate evidence. |
+| `exact_proposals`, `offline_verdicts` | Equal text and ordered actions ignoring tool call IDs, and randomized reviews. A denotes native, B candidate. A tie is a separate rating. These votes do not record adoption. |
+| `distinct_reviewer` | Votes with known reported reviewer and worker model IDs where the reviewer differs from both. The two workers can share a model. |
+| `status`, `review_status`, `worker_ms`, `review_ms` | Delivery outcomes and summed service times. Background time does not measure editor delay. |
+| `known_native_tokens`, `known_worker_tokens`, `known_review_tokens` | Reported usage only. Check metered counts for missing usage. Native usage covers all metered observations, worker usage covers only metered replays. Replay adds consumption and cannot by itself demonstrate savings. |
+
+In the tested file exporter, a successful compaction reports a summary but omits the runtime’s selection of earlier user messages. Replaying the summary alone would change the task. Affected calls stay visible under `context_changed`. A failed compaction leaves the current history intact.
+
+A local `decisions.sqlite` stores derived results keyed by a hash of the chat, response ID and candidate destination. It contains no prompts or proposed edits. The separate raw export **does** contain content. Stored verdicts remain available with matching session events even after trace removal. Matching and native usage still require the trace. A null rate means no measured sample. A pending or interrupted claim is marked `unfinished` and is never automatically resent. Decision summaries stay separate from the task report and shared contribution counts.
+
 ## API compatibility and execution reliability
 
 Use `status` for totals by role and `reliability.csv` for individual executions. A failed call cannot give the other side a quality win. A successful delivery can still receive a poor review. An API compatibility error describes what the endpoint rejected. The error alone cannot identify which component introduced the field.

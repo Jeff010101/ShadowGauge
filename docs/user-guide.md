@@ -163,6 +163,35 @@ Check `Parent decision`, `Parent choice` and `Readback` separately. If both work
 
 To measure changes in total usage, see the optional [session experiment](context-offload.md). Check how many complete blocks share a stable parent model and task category. Compare parent and total usage separately for blocks that passed all independent checks, had a failure or lacked checks. The overall comparison keeps all assignments, including sessions with no offload.
 
+### Optional Copilot decision replay
+
+This experimental reader covers choices made directly by the parent, including tool calls. It runs in a separate terminal. Normal task pairing works without it.
+
+**Check access first.** A content trace can contain instructions, code, tool output, private messages and data from other workspaces. Use a private local file outside source control, limit capture to an authorized session and avoid unrelated activity. Do not attach the trace to a report. If the local Agent Host supports file export, these are the relevant VS Code user settings. Replace the path with an absolute path in an existing private directory.
+
+```json
+{
+  "chat.agentHost.otel.exporterType": "file",
+  "chat.agentHost.otel.outfile": "/absolute/private/copilot.jsonl",
+  "chat.agentHost.otel.captureContent": true,
+  "chat.agentHost.otel.enabled": true
+}
+```
+
+Start the reader **before** opening a fresh local Copilot Agent chat in the project. Use the same trace path in both places.
+
+```sh
+python -I ShadowGauge.pyz decisions vscode ../my-project --trace /absolute/private/copilot.jsonl --watch
+```
+
+This only reads local evidence. Look for `trace_available`, then check `observed`, `matched` and `ready`. If no records appear, verify the active user profile, the export file and the session's working directory. If the settings show **Managed by organization**, confirm the effective output path with your administrator. An enabled exporter alone does not guarantee a local file. Earlier missing context cannot be recovered by turning on capture later. Use `--session UUID` for one existing session under `~/.copilot/session-state`. Omit `--watch` with a UUID for a single pass.
+
+- Add `--send` only with permission to share complete visible prefixes and an installed VS Code `--all-tasks` profile. The candidate gets system instructions, prior messages, tool results and available function schemas. Its proposals never run. Filtering cannot guarantee removal of secrets or unrelated material.
+- Add `--judge` with `--send` to share both proposals and their context with the configured reviewer. It defaults to the candidate service. Select this on the first run. Repeated reads do not request a second vote or resend a claimed call.
+- Each new decision can send a growing context and incur separate charges. This explicit replay runs independently of the normal task sampling budget. Check [decision metrics](personal-evaluation.md#copilot-decisions) before expanding a trial.
+
+Stop the reader with Ctrl+C. Restore the previous export settings and dispose of the local trace according to your retention policy. Stopping the reader alone leaves the editor's exporter running.
+
 ## Other clients
 
 Use the same endpoint and scope. Replace `vscode` with the client ID and replace `--unified` with the flags below. Use the same client ID for status, reporting and removal.

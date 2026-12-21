@@ -401,18 +401,32 @@ def _request(s, brief, trace):
         # Keep the wire contract after the untrusted sources as well. Some routes
         # otherwise answer the coding task as prose before emitting the edits.
         brief = {**brief, "response_contract": system}
-    user_content = (
-        brief["prompt"] if brief.get("mode") == "blind" else json.dumps(brief, ensure_ascii=False)
-    )
+    decision = brief.get("mode") == "decision"
+    if decision:
+        # Only the native input prefix and function signatures. Never provide an executor.
+        if any(t.get("type") != "function" for t in brief["tools"]):
+            return {"status": "unsupported_tool"}
+        payload = {"messages": brief["messages"]}
+        if brief["tools"]:
+            payload["tools"] = brief["tools"]
+    else:
+        user_content = (
+            brief["prompt"]
+            if brief.get("mode") == "blind"
+            else json.dumps(brief, ensure_ascii=False)
+        )
+        payload = {
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_content},
+            ]
+        }
     body = json.dumps(
         {
             "model": s["model"],
             "stream": False,
             **({"max_tokens": budget} if budget else {}),
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_content},
-            ],
+            **payload,
         }
     )
     connect = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
@@ -421,6 +435,8 @@ def _request(s, brief, trace):
         # Redirects are never followed. Do not include error bodies or tokens in telemetry.
         sent = datetime.now().astimezone().isoformat(timespec="milliseconds")
         conn.request("POST", u.path, body.encode(), headers)
+        if decision:
+            trace["dispatched"] = True
         sock = getattr(conn, "sock", None)  # getresponse may detach a closing connection
         response = conn.getresponse()
         if rid := _response_id(response, token):
@@ -460,6 +476,22 @@ def _request(s, brief, trace):
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
             return dict(result, status="output_limit")
+        if decision:
+            if choice.get("finish_reason") not in ("tool_calls", "stop"):
+                return dict(result, status="incomplete")
+            message = choice["message"]
+            if (
+                not isinstance(message, dict)
+                or message.get("role") != "assistant"
+                or message.get("refusal")
+            ):
+                return dict(result, status="invalid")
+            if (choice["finish_reason"] == "tool_calls") != bool(message.get("tool_calls")):
+                return dict(result, status="invalid")
+            action = {k: message[k] for k in ("content", "tool_calls") if k in message}
+            if token in json.dumps(action, ensure_ascii=False):
+                return dict(result, status="invalid")
+            return dict(result, status="ok", content=action)
         if choice.get("finish_reason") not in (None, "stop"):
             return dict(result, status="incomplete")
         answer = choice["message"].get("content")
@@ -606,7 +638,9 @@ def _request(s, brief, trace):
 def timed_request(s, brief):
     start = time.monotonic()
     # An action can parse successfully and still fail against the frozen workspace.
-    data = request(s, brief, pending_action=brief.get("mode") in ("unit", "shadow", "work"))
+    data = request(
+        s, brief, pending_action=brief.get("mode") in ("unit", "shadow", "work", "decision")
+    )
     if "price" in s and "input" in data and "output" in data:
         pin, pout = s["price"]
         data["estimated_usd"] = (data["input"] * pin + data["output"] * pout) / 1_000_000

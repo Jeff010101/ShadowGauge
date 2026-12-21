@@ -27,6 +27,26 @@ def parser():
     actions = p.add_subparsers(dest="action", required=True)
     verify = actions.add_parser("verify-report", help="Recompute saved pilot.json metrics offline")
     verify.add_argument("report", type=Path)
+    decisions = actions.add_parser(
+        "decisions", help="Inspect or replay a scoped Copilot Agent Host trace"
+    )
+    decisions.add_argument("client", choices=["vscode"])
+    decisions.add_argument("workspace", type=Path)
+    decisions.add_argument("--trace", type=Path, required=True)
+    decisions.add_argument(
+        "--session", help="Existing Copilot session UUID. Otherwise watch new chats."
+    )
+    decisions.add_argument(
+        "--send",
+        action="store_true",
+        help="Send scoped visible prefixes to the configured candidate",
+    )
+    decisions.add_argument(
+        "--judge", action="store_true", help="Request randomized offline reviews"
+    )
+    decisions.add_argument(
+        "--watch", action="store_true", help="Follow new calls until interrupted"
+    )
     score = actions.add_parser(
         "score-pairs", help="Recompute aggregate evidence from a local shadow.csv"
     )
@@ -383,6 +403,13 @@ def main():
         return run(args.data.resolve(), entry, args.codex)
     workspace = args.workspace.resolve(strict=True)
     folder = profile(args.data, workspace, args.client)
+    if args.action == "decisions":
+        from shadowgauge.decisions import run as run_decisions
+
+        try:
+            return run_decisions(args, folder, workspace)
+        except KeyboardInterrupt:
+            return
     if args.action == "contribute":
         from shadowgauge.contribution import contribute
 
