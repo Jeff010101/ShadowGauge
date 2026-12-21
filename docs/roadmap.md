@@ -4,11 +4,11 @@
 
 ## M1 · [Paired evaluation](personal-evaluation.md)
 
-The current priority is independent use in VS Code Copilot, Codex CLI and Claude Code. The [trial guide](quickstart.md) covers opt-in observation across sessions and voluntary export. Use the same archive for each client and record any checks still outstanding.
+The current priority is independent use in VS Code Copilot, Codex CLI and Claude Code. The [trial guide](quickstart.md) covers opt-in observation across sessions and voluntary export. The [organizer guide](pilot.md) covers a private pilot. Check unaided setup and fresh coverage on everyday tasks before extending the pilot to more teams.
 
 ### Current goal
 
-Aim for effective pairs on about 80% of independently verifiable deliverables, both overall and separately for work done by the parent alone. Keep development moving when no comparison is available.
+Aim for effective pairs on about 80% of independently verifiable deliverables, both overall and separately for work done by the parent alone. Keep development moving when no comparison is available. Count a completed review with comparable execution toward coverage. Report the subset with a known, distinct reviewer separately for quality analysis.
 
 | Step | Evidence to collect |
 |---|---|

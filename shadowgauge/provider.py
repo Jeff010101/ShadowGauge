@@ -11,9 +11,6 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-EXAMPLEAPI_URL = "https://api.example.invalid/v1/chat/completions"
-EXAMPLEAPI_MODEL = "exampleapi/code"
-
 # Bounded response parsing for untrusted services. No partial proposal is accepted.
 MAX_OUTPUT = 1024 * 1024
 MAX_RESPONSE = 8 * MAX_OUTPUT
@@ -139,10 +136,17 @@ LOCATE_SYSTEM = (
 
 
 def endpoint(url):
-    u = urlsplit(url)
+    message = "Provide the full HTTPS .../chat/completions URL without credentials or query."
+    try:
+        # Parser errors quote the netloc or port, which may contain a pasted key.
+        u = urlsplit(url)
+        _ = u.port
+    except ValueError:
+        raise ValueError(message) from None
     local = u.hostname in ("127.0.0.1", "::1")
     if (
         not u.hostname
+        or any(ch.isspace() or ord(ch) < 32 for ch in url)
         or u.username is not None
         or u.password is not None
         or u.query
@@ -150,28 +154,72 @@ def endpoint(url):
         or not u.path.endswith("/chat/completions")
         or (u.scheme != "https" and not (local and u.scheme == "http"))
     ):
-        raise ValueError(
-            "Provide the full HTTPS .../chat/completions URL without credentials or query."
-        )
-    _ = u.port
+        raise ValueError(message)
     return u
 
 
+def _local_setting(name):
+    """Read only the legacy provider's own files, never a project-supplied path."""
+    path = Path.home()
+    for part in (".config", "exampleapi", name):
+        path /= part
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            raise ValueError("Linked credential directory or file.")
+    if not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Missing or shared provider file.")
+    return path
+
+
+class _LocalSetupError(ValueError):
+    """The installed service no longer matches the local credential setup."""
+
+
+def local_endpoint():
+    """Pin legacy credentials to the HTTPS origin in the user's provider setup."""
+    try:
+        data = json.loads(_local_setting("setup.json").read_text(encoding="utf-8-sig"))
+        url = data["base_url"].rstrip("/")
+        origin = urlsplit(url)
+        if (
+            origin.scheme == "https"
+            and origin.hostname
+            and origin.netloc.lower() == origin.hostname
+            and origin.path in ("", "/v1")
+            and not origin.query
+            and not origin.fragment
+            and url == "https://" + origin.netloc + origin.path
+        ):
+            return f"https://{origin.hostname}/v1/chat/completions"
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        pass
+    raise _LocalSetupError(
+        "Missing or invalid local provider setup. Use --url, --model and --key-env."
+    )
+
+
 def check_service(s):
+    from .core import PRIVATE_VALUE, SENSITIVE
+
     endpoint(s["url"])
+    for field in ("url", "model", "key_env"):
+        value = s.get(field, "")
+        if SENSITIVE.search(value) or PRIVATE_VALUE.search(value):
+            raise ValueError("Possible credential in service settings. Use a variable name only.")
     budget = s.get("max_tokens", 0)
-    if budget == "auto":
-        if s["url"] != EXAMPLEAPI_URL:
-            raise ValueError(
-                "Automatic output budget discovery requires the exact ExampleAPI endpoint."
-            )
-    elif type(budget) is not int or budget < 0:
-        raise ValueError("Use a nonnegative output token budget or auto with ExampleAPI.")
-    if s.get("key_source") == "exampleapi":
-        if s["url"] != EXAMPLEAPI_URL or "key_env" in s:
-            raise ValueError("The ExampleAPI credential is restricted to the ExampleAPI endpoint.")
+    local = s.get("key_source") == "exampleapi"
+    if (local or budget == "auto") and s["url"] != local_endpoint():
+        raise _LocalSetupError(
+            "Local credentials and catalog lookup require the configured endpoint."
+        )
+    if budget != "auto" and (type(budget) is not int or budget < 0):
+        raise ValueError("Use a nonnegative output token budget.")
+    if local:
+        if "key_env" in s:
+            raise ValueError("Choose a single credential source.")
     elif "key_source" in s or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", s.get("key_env", "")):
         raise ValueError("Use an environment variable name, never a key value.")
+    if re.search(r"[\x00-\x1f\x7f]", s["model"]):
+        raise ValueError("Use a single-line model or routing ID.")
     if not s["model"].strip() or not 1 <= s["timeout"] <= threading.TIMEOUT_MAX:
         raise ValueError("Set a model and a supported timeout of at least one second.")
     if "price" in s and (
@@ -186,20 +234,13 @@ def api_key(s):
     if s.get("key_source") != "exampleapi":
         return os.getenv(s["key_env"])
     try:
-        path = Path.home()
-        for part in (".config", "exampleapi", "key"):
-            path = path / part
-            if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-                return None
-        if not path.is_file() or path.stat().st_nlink != 1:
-            return None
-        with path.open("rb") as stream:
+        with _local_setting("key").open("rb") as stream:
             raw = stream.read(16385)
         if len(raw) > 16384:
             return None
         value = raw.decode("utf-8-sig").strip()
         return value if re.fullmatch(r"[!-~]+", value) else None
-    except (OSError, UnicodeError, RuntimeError):
+    except (OSError, ValueError, RuntimeError):
         return None
 
 
@@ -292,9 +333,9 @@ def edited_files(base, edits, single=None):
     return result[single] if single else result
 
 
-def _exampleapi_output_limit(model, token, timeout):
+def _exampleapi_output_limit(host, model, token, timeout):
     """Read the selected route's output limit. Never send the brief or follow redirects."""
-    conn = http.client.HTTPSConnection(endpoint(EXAMPLEAPI_URL).hostname, timeout=min(5, timeout))
+    conn = http.client.HTTPSConnection(host, timeout=min(5, timeout))
     try:
         conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + token})
         response = conn.getresponse()
@@ -373,7 +414,7 @@ def _request(s, brief, trace):
     budget = s.get("max_tokens", 0)
     result = {}
     if budget == "auto":
-        budget = _exampleapi_output_limit(s["model"], token, s["timeout"])
+        budget = _exampleapi_output_limit(u.hostname, s["model"], token, s["timeout"])
         result["budget_source"] = "exampleapi_catalog" if budget else "catalog_unavailable"
         result["output_budget"] = budget
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -642,11 +683,14 @@ def _request(s, brief, trace):
 def timed_request(s, brief):
     start = time.monotonic()
     # An action can parse successfully and still fail against the frozen workspace.
-    data = request(
-        s,
-        brief,
-        pending_action=brief.get("mode") in ("unit", "post_edit", "shadow", "work", "decision"),
-    )
+    try:
+        data = request(
+            s,
+            brief,
+            pending_action=brief.get("mode") in ("unit", "post_edit", "shadow", "work", "decision"),
+        )
+    except _LocalSetupError:
+        data = {"status": "service_config"}
     if "price" in s and "input" in data and "output" in data:
         pin, pout = s["price"]
         data["estimated_usd"] = (data["input"] * pin + data["output"] * pout) / 1_000_000

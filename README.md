@@ -1,52 +1,51 @@
 # ShadowGauge
 
-ShadowGauge compares work from your coding assistant with an alternative model or routing service on the development tasks you already do. It runs locally alongside your assistant. The parent agent plans the work, reviews proposals and controls the workspace.
+**Can another model or API deliver work you would accept on your own coding tasks?**
 
-**Can a different API deliver work you would accept, and what would change if you used it?** ShadowGauge records which proposals met the requirements, which one the parent preferred, and which edits actually reached disk. Two proposals can be equally good even when only one is used.
+ShadowGauge runs alongside VS Code Copilot, Codex CLI and Claude Code. It gives a second service the same task and starting files, then records what each side delivered. Your coding assistant stays in charge of the workspace.
 
-## Try it locally
+[Get started](docs/quickstart.md) · [中文安装指南](docs/quickstart.zh-CN.md) · [User guide](docs/user-guide.md) · [Privacy and security](SECURITY.md)
 
-From this repository, with Python 3.11 or later, run
+## Try it
+
+**Have a trial ZIP?** Unpack it outside the project you want to evaluate. Open the included [quickstart](docs/quickstart.md) for a ready-to-paste AI setup request or manual commands for PowerShell and Bash.
+
+**Have the source?** From this checkout, use Python 3.11 or later. Substitute `python3` if needed.
 
 ```sh
 python build.py
 python -I ShadowGauge.pyz demo
 ```
 
-Open the printed `report.html` path. The demo uses fixed responses over loopback. It needs no account, API key or editor. The numbers illustrate the workflow.
+Look for two `PASS` lines and open the printed HTML report. The demo uses synthetic responses on loopback. It needs no account, editor or API key. To collect real comparisons, continue with the [same setup guide](docs/quickstart.md).
 
-**[Connect your coding assistant](docs/user-guide.md)** · [中文快速入门](docs/user-guide.zh-CN.md) · [Roadmap](docs/roadmap.md) · [Read the metrics](docs/personal-evaluation.md) · [Run a session experiment](docs/context-offload.md) · [Contribute](CONTRIBUTING.md)
+## What a comparison means
 
-For a private trial, check [M1 readiness](docs/roadmap.md#when-to-invite-colleagues) before sharing. Run `python build.py --bundle trial.zip` to package the executable and standalone instructions for VS Code Copilot, Codex CLI and Claude Code in [English](docs/quickstart.md) and [Chinese](docs/quickstart.zh-CN.md). Participants use their own accounts and keep their raw data local. [Combine voluntary contributions](docs/personal-evaluation.md#combine-voluntary-contributions) offline.
+One unit is a deliverable you can evaluate on its own, such as a change and its tests. It can span files. A conversation can produce many units.
 
-## Where it fits
-
-The unit of comparison is one independently reviewable task. A change to a library and its tests can travel together. A single chat can produce many comparisons, including follow-ups.
-
-The [trial setup](docs/quickstart.md) enables `--outcomes` for approved projects. It also compares work the parent completes alone. A background observer reads local session records, sends the request and relevant sources to the candidate, then submits both answers for review. The parent can keep working. Run `status` to check `outcomes.total`, `outcomes.paired` and `outcomes.gaps`.
-
-```text
-Developer → parent agent → task and initial files
-                             ├─ A · native subagent
-                             └─ B · candidate API
-                                      ↓
-             Is B ready when the parent receives the proposals?
-               ├─ Yes → parent reviews anonymous X and Y
-               └─ No  → parent continues with A, B is evaluated later
-                                      ↓
-              Parent integrates changes → local readback and metrics
-```
-
-The **unified** workflow uses Copilot hooks in local VS Code and an MCP worker in Codex CLI and Claude Code. It avoids waiting for a late candidate. Reviewing two proposals still takes time. Regular Copilot subagents with their own tools and direct parent edits can also supply background comparisons, reported separately. A task can continue even when no comparison is possible.
-
-| What you want to learn | Where to start |
+| During development | What ShadowGauge can measure |
 | --- | --- |
-| Can a candidate handle the same work? | `--unified` in VS Code Copilot, Codex CLI or Claude Code. Cursor supports `--paired`. |
-| Did the parent choose a particular model more often when quality was equal? | [Review outcomes and model groups](docs/personal-evaluation.md) |
-| Does offloading work change end-to-end effort, quality or usage? | [Session experiments](docs/context-offload.md) in VS Code Copilot |
+| A delegated task has two proposals ready | The parent reviews anonymous proposals. Its preference and verified file changes are recorded separately. |
+| The candidate is late | The parent can continue with the native result. A later review measures quality without inventing a parent choice. |
+| The parent does the work itself | With optional outcome observation, a background worker uses the original request and starting sources. A reviewer compares the submissions after delivery. |
+| The two environments differ | File-only evidence and missed comparisons stay visible outside the matched comparison count. |
 
-Comparisons use your actual workload and depend on what your client delegates. Running two workers costs extra. Use a separate session experiment to estimate savings.
+The reviewer can find both answers acceptable. A review does not tell you which code was actually used. A different route name does not guarantee a different underlying model. [How to interpret the evidence](docs/personal-evaluation.md)
 
-## Before connecting a service
+## Choose what to share
 
-Live evaluation can send task text, selected file contents and proposals to the configured endpoint. Choose a workspace and scope you may share. Profiles, metrics and short-lived replay inputs stay on your machine. See [data handling and controls](docs/user-guide.md#data-and-controls) before enabling it.
+Live comparison uses additional API calls and may incur charges. Start with approved paths or enable full-project observation. The latter can send task text, a relative file inventory, selected sources including hidden and ignored files, final answers and proposals. Review the [data boundaries](SECURITY.md) first.
+
+Participants can develop as usual without reading reports. To participate in a shared trial, optionally [export a cumulative summary](docs/personal-evaluation.md#combine-voluntary-contributions). ShadowGauge does not upload that file. Keep local reports and profiles private.
+
+## Project status
+
+**M1 is ready for a private pilot.** The current focus is reliable collection on everyday work. Coverage depends on the client, task and available evidence. Running both sides adds work, so paired data alone cannot establish savings.
+
+| I want to… | Start here |
+| --- | --- |
+| Install, check or remove the integration | [English](docs/quickstart.md) · [中文](docs/quickstart.zh-CN.md) |
+| Configure another judge, inspect a failure or upgrade | [User guide](docs/user-guide.md) · [中文用户指南](docs/user-guide.zh-CN.md) |
+| Run a team trial and combine voluntary submissions | [Trial organizer guide](docs/pilot.md) |
+| Understand what is measured and what comes next | [Metrics reference](docs/personal-evaluation.md) · [Roadmap](docs/roadmap.md) |
+| Build, test or change the code | [Contributing](CONTRIBUTING.md) |

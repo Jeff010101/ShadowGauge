@@ -119,7 +119,8 @@ class AdaptiveTest(unittest.TestCase):
         with patch.object(Fixture, "do_POST", hold):
             try:
                 proc = self._hook_process(2)
-                self.assertTrue(arrived.is_set())
+                # A detached worker may still be starting when the hook times out.
+                self.assertTrue(arrived.wait(timeout=5))
                 self.assertEqual(json.loads(proc.stdout), {})
                 pending = store.rows(self.folder)[0]["calls"][0]
                 self.assertEqual(pending["status"], "deadline")

@@ -1,6 +1,6 @@
 # User guide
 
-[Overview](../README.md) · [中文快速入门](user-guide.zh-CN.md) · [Metrics](personal-evaluation.md) · [Session experiments](context-offload.md)
+[Overview](../README.md) · [中文用户指南](user-guide.zh-CN.md) · [Metrics](personal-evaluation.md) · [Session experiments](context-offload.md)
 
 Received a trial zip? Follow the [trial quickstart](quickstart.md). Normal development collects observations locally. You can [contribute cumulative counts](personal-evaluation.md#combine-voluntary-contributions) without reading a report or sharing raw logs.
 
@@ -86,14 +86,14 @@ After checking the preview, run
 ### Choose the scope
 
 - Repeat `--allow` for relative paths or patterns. Quote patterns so your shell leaves them intact. Use forward slashes. A `*` can match across subdirectories. The scope filters file access, **not the contents of a prompt**. Read-only tasks can include the whole request.
-- In unified mode, a worker can be instructed to work offline. Phrases like `No external actions`, `No network access` and `No external assets` constrain the worker's tools. Both workers receive the original constraints. Your own local-only or no-network request still disables comparison. Explicit restrictions on uploading, sharing or using the evaluation service also take precedence.
-- In continuous pairing, `--all-tasks` includes project text selected for the task, **including hidden and Git-ignored files**. It does not scan or upload the whole checkout. Credential stores, repository internals, detected secrets, links and raw binaries remain excluded. Use `--allow` instead for a narrower scope that respects Git exclusions. Screening cannot recognize every secret.
-- `--unified` implies continuous pairing. The default has no per-session or daily start cap. Set `--limit N` for an optional daily limit in UTC. `--limit 0` removes it. One comparison can use multiple API calls.
-- `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget.
+- If your original request says `local only` or `no network access`, automatic comparison skips it. If the parent later adds an offline tool restriction to a delegated task, that restriction is passed to both workers. It does not cancel the approved comparison. Use `pause` before confidential work.
+- In continuous pairing, `--all-tasks` includes project text selected for the task, **including hidden and Git-ignored files**. The set of files sent depends on the task. Automatic outcome observation, described below, first reads eligible project files locally. Credential stores, repository internals, detected secrets, links and raw binaries remain excluded. Use `--allow` instead for a narrower scope that respects Git exclusions. This filters files only. Task text may still contain private data. Screening cannot recognize every secret.
+- `--unified` implies continuous pairing. The default has no per-session or daily start cap. Set `--limit N` for an optional daily limit in UTC on continuous pairing starts. `--limit 0` removes it. It does not limit automatic outcome observation, readers or the total number of API requests. One comparison can use multiple API calls.
+- `--timeout` sets the API time budget in seconds. The default is 30. A late unified candidate can finish in the background. `--max-output-tokens 0` leaves output length to the service. A positive value requests a budget within its capabilities. Optional `--max-task-bytes` and `--max-source-bytes` default to zero, with no local input budget. A source budget applies to the selected request, not to the local inventory that outcome observation reads.
 
 ### Optional second opinion
 
-In unified mode add `--judge-model your-review-model` to the install command for a second, randomized blind review. This uses the candidate endpoint and credential by default. For a separate provider, also set `--judge-url https://review.example.com/v1/chat/completions` and provide its credential in `SHADOWGAUGE_JUDGE_KEY` or name another variable with `--judge-key-env`. The candidate key is never copied to a separately configured URL.
+In unified mode add `--judge-model your-review-model` to the install command for a second, randomized blind review. This uses the candidate endpoint and credential by default. For a separate provider, also set `--judge-url https://review.example.com/v1/chat/completions` and provide its credential in `SHADOWGAUGE_JUDGE_KEY` or name another variable with `--judge-key-env`. The candidate key is never copied to a separately configured URL. Approve the reviewer for the task, starting sources, both submissions and check results.
 
 Check the endpoint in the preview. **The reviewer receives the task, original sources and both proposals.** Enable it only where that transfer is allowed. It runs in the background and uses additional tokens. A reviewer can share a model with a worker. Inspect the returned IDs in the report.
 
@@ -101,7 +101,7 @@ With no reviewer configured, live evaluations use only the parent. Background ev
 
 ## 3. Start a development session
 
-Open the exact project root. Review the project hooks and any trust prompts. In VS Code run **Developer: Reload Window** and start a **new Copilot Agent chat**. Use your usual parent model.
+Open the exact project root. Review the project hooks and any trust prompts. Hooks run local commands, so trust the project only after reviewing the preview and the managed files. In VS Code run **Developer: Reload Window** and start a **new Copilot Agent chat**. Use your usual parent model.
 
 Try a normal task with two independent changes under the allowed paths, each with a test. No special command or explicit request for an A/B test is needed. The parent decides whether and how to delegate. It can keep working while a candidate finishes. Copilot follow-up instructions stay with the original request when the prompt and interaction ID match.
 
@@ -177,7 +177,7 @@ Use the parent session UUID. Copilot Agent Host stores sessions under `~/.copilo
 
 Use `--checkout /path/to/worktree` for a linked checkout. An optional `--scope tests/framework` narrows the file inventory to a checkout-relative directory. It does not filter requests or final answers.
 
-The default is local observation. Add `--send` to authorize paid comparisons for new requests. The planner receives the user request and eligible file names. The candidate works from initial files. A separate review receives the original task, evidence and both submissions, including changed files and any accompanying answer. A worker can provide a patch and its verification notes together. File adoption is checked against the files alone. Use this only where sharing those materials is allowed. No editor settings change. Stop with Ctrl+C. The observer cannot apply changes or vote in the editor.
+The default is local observation. Add `--send` to authorize paid comparisons for new requests. With `--send` the observer first reads eligible project files locally to freeze a baseline. The planner receives the user request and eligible file names. The candidate works from initial files. A separate review receives the original task, evidence and both submissions, including changed files and any accompanying answer. A worker can provide a patch and its verification notes together. File adoption is checked against the files alone. Use this only where sharing those materials is allowed. No editor settings change. Stop with Ctrl+C. The observer cannot apply changes or vote in the editor.
 
 Read the latest JSON line. `coverage.all` and `coverage.parent` give separate ratios for all work and work without subagents. A request starts as one provisional unit. When planning proposes several deliverables, a second check keeps dependent criteria together. Its cost appears under `usage.boundary_check`. Only completed reviews of two recorded submissions count toward coverage. Review boundaries before drawing conclusions, especially follow-ups across turns. Misses stay in `gaps`. A missing denominator gives a null rate. `offline` counts background reviews, `parent_votes` counts explicit choices and `judge_matches` shows potential model overlap. A vote alone cannot establish adoption. Reused worker usage is already in the underlying pair. To inspect a past window without dispatching, omit `--watch` and supply `--since` with an ISO timestamp and UTC offset.
 
@@ -201,10 +201,10 @@ A worker can propose a new file inside the observed scope without naming it in a
 
 ### Automatic outcome observation (optional)
 
-In a full-project installation, add `--outcomes` to the install command. Each new prompt then starts a detached observer for that session, which runs the same comparison as `outcomes --send`. Review the preview first.
+In a unified `--all-tasks` installation, add `--outcomes` to the install command. This is an explicit opt-in. Each new prompt then starts a detached observer for that session, which runs the same comparison as `outcomes --send`. Calls run automatically and can incur charges. Review the preview first.
 
 - **Limits.** It observes only requests that start after the prompt hook launches. Earlier history is never replayed. It reads the client's local session records, gives up if they do not appear within about a minute, and exits after about a minute of idle time. It stops when the profile is paused or changed. It cannot apply changes or vote. Requests with attachments, unknown edit targets, unverified tools or a changed checkout appear as gaps. Coverage is measured, not guaranteed.
-- **What is sent.** The planner receives the request and the sorted inventory of eligible file names. The candidate worker receives the request and the selected initial files, plus any frozen files it opens or searches. For a request with several deliverables, an independence check receives the request and the proposed deliverables. The reviewer receives the request, the initial sources, both submissions (the final answer and the changed files) and initial test statuses. It uses the candidate service unless you configured a separate review. Content that looks sensitive is withheld, but screening cannot recognize every secret.
+- **What is sent.** Before planning, the observer reads eligible project files locally to freeze a baseline, including uncommitted work. The planner receives the request and the sorted inventory of eligible file names. The candidate worker receives the request and the selected initial files, plus any frozen files it opens or searches. For a request with several deliverables, an independence check receives the request and the proposed deliverables. The reviewer receives the request, the initial sources, both submissions (the final answer and the changed files) and initial test statuses. It uses the candidate service unless you configured a separate review. Content that looks sensitive is withheld, but screening cannot recognize every secret.
 - **Privacy.** The local database keeps digests, statuses, counts and model IDs, not request or answer text. Your client's own history is separate.
 - **Opt out.** A request that asks for local-only work, no network, or no uploading, sharing or evaluation service is skipped as `opt_out`. `pause` stops new comparisons. Run it before confidential work.
 - **Interruption.** When an observer stops, requests it left registered, planning, planned or reviewing are marked `interrupted`. They are not resumed and stay in the denominator as gaps.
@@ -296,11 +296,13 @@ In unified VS Code sessions, a delegation can name both temporary dependencies a
 
 ## Data and controls
 
-An eligible request can send the task, approved source text and both proposals for evaluation to your endpoint. Direct edits may send the original parent request. Each review and replay can consume tokens. Do not include confidential material that the endpoint may not receive.
+An eligible request can send the task, approved source text and both proposals for evaluation to your endpoint. Direct edits may send the original parent request. With `--outcomes` or `--send`, parent-only requests, file names and final answers can also be sent. Each review and replay can consume tokens. Do not include confidential material that the endpoint may not receive.
 
 Profiles are under `.shadowgauge/` beside the archive by default. To place them elsewhere, pass `--data PATH` **before** the command every time. Keep profiles outside the evaluated repository. Each client and workspace has its own profile. Generated project files can include absolute local paths. Inspect `git status` before committing project changes.
 
-Unified replay inputs include task text, file snapshots and proposals. They expire after 24 hours and are removed on subsequent access. Pausing or uninstalling clears replay inputs. Local metrics and reports remain for analysis. They can include timestamps, model IDs, counts, decisions and check results. Treat them as private. Your client's own chat history and provider retention policies are separate.
+Unified replay inputs include task text, file snapshots and proposals. They expire after 24 hours and are removed on subsequent access. Pausing or uninstalling clears replay inputs. Local metrics and reports remain for analysis. They can include timestamps, model IDs, counts, decisions and check results. Treat them as private. `contribute` writes a cumulative counts file locally and uploads nothing. Share only that file if you choose. Repeated exports are linkable. Your client's own chat history and provider retention policies are separate.
+
+To erase retained local data, uninstall first and wait for active requests to finish. Identify the profile for that client and project in your data directory. Remove only that profile and any local reports or exports you no longer need. Other projects can share the same data directory.
 
 Use the same PowerShell variables as above. Run only the command you need.
 

@@ -12,7 +12,10 @@ from unittest.mock import Mock, patch
 
 import sg
 from shadowgauge.integrations import load, profile, uninstall
-from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key, request
+from shadowgauge.provider import api_key, request, timed_request
+
+EXAMPLEAPI_URL = "https://provider.example.invalid/v1/chat/completions"
+EXAMPLEAPI_MODEL = "test-model"
 
 
 class ExampleAPICredentialTests(unittest.TestCase):
@@ -25,6 +28,8 @@ class ExampleAPICredentialTests(unittest.TestCase):
         self.enterContext(patch("pathlib.Path.home", return_value=self.home))
         self.file = self.home / ".config" / "exampleapi" / "key"
         self.file.parent.mkdir(parents=True)
+        self.setup_file = self.file.with_name("setup.json")
+        self.setup_file.write_text(json.dumps({"base_url": "https://provider.example.invalid"}))
         self.secret = "fixture-only-not-a-real-credential"
         self.file.write_text(self.secret + "\n", encoding="utf-8-sig")
         self.service = {
@@ -46,6 +51,8 @@ class ExampleAPICredentialTests(unittest.TestCase):
             "--allow",
             "file.py",
             "--exampleapi",
+            "--model",
+            EXAMPLEAPI_MODEL,
             *args,
         ]
         with patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
@@ -92,6 +99,35 @@ class ExampleAPICredentialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.install("--key-env", "OTHER")
         self.assertFalse(self.data.exists())
+
+    def test_setup_must_match_the_installed_origin_before_reading_a_key(self):
+        with patch("http.client.HTTPSConnection") as https:
+            for base in (
+                "http://provider.example.invalid",
+                "https://other.invalid",
+                "https://a@b.invalid",
+                "https://provider.example.invalid/path",
+                None,
+            ):
+                self.setup_file.write_text(json.dumps({"base_url": base}))
+                with self.assertRaises(ValueError):
+                    request(self.service, {})
+            self.setup_file.unlink()
+            with self.assertRaises(ValueError):
+                request(self.service, {})
+            https.assert_not_called()
+
+    def test_timed_request_reports_stale_setup_without_sending(self):
+        self.setup_file.write_text(json.dumps({"base_url": "https://PROVIDER.example.invalid/v1/"}))
+        self.assertEqual(api_key(self.service), self.secret)
+        with patch("http.client.HTTPSConnection") as https:
+            self.setup_file.write_text(json.dumps({"base_url": "https://other.invalid"}))
+            for _ in range(2):
+                result = timed_request(self.service, {})
+                self.assertGreaterEqual(result.pop("ms"), 0)
+                self.assertEqual(result, {"status": "service_config"})
+                self.setup_file.unlink(missing_ok=True)
+            https.assert_not_called()
 
     def test_missing_or_invalid_key_fails_closed(self):
         for raw in (b"", b"\n", b"bad\nheader", b"a" * 16385, b"\xff"):
@@ -728,7 +764,9 @@ class ExampleAPICredentialTests(unittest.TestCase):
         ):
             https.return_value.getresponse.return_value = reply
             r = request(service, {})
-            catalog.assert_called_once_with(EXAMPLEAPI_MODEL, "temporary-fixture", 10)
+            catalog.assert_called_once_with(
+                "provider.example.invalid", EXAMPLEAPI_MODEL, "temporary-fixture", 10
+            )
             self.assertEqual(r["output_budget"], 65536)
             self.assertNotIn("temporary-fixture", json.dumps(r))
 

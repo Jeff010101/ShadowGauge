@@ -4,7 +4,7 @@
 !.env.example
 
 # Private task snapshots, execution traces and reports
-/.shadowgauge/
+.shadowgauge/
 /runs/
 /reports/
 *.sqlite
@@ -13,3 +13,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.pyz
+*.zip
+contribution-*.json
+*.jsonl
+.ruff_cache/

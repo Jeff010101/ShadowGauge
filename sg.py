@@ -216,7 +216,7 @@ def parser():
             scope.add_argument(
                 "--all-tasks",
                 action="store_true",
-                help="Pair every task. Continuous pairing can send selected UTF-8 project files even if hidden or ignored by Git.",
+                help="Allow project-wide selection of eligible text, including hidden and Git-ignored files. This does not guarantee a pair.",
             )
             cmd.add_argument(
                 "--context-first",
@@ -472,7 +472,7 @@ def main():
             args.data, entry, args.client, args.source.resolve(strict=True), workspace, args.dry_run
         )
     if args.action == "install":
-        from shadowgauge.provider import EXAMPLEAPI_MODEL, EXAMPLEAPI_URL, api_key
+        from shadowgauge.provider import api_key, check_service, local_endpoint
 
         if args.unified:
             args.paired = args.shadow = True
@@ -481,8 +481,9 @@ def main():
         if args.limit is None:
             args.limit = 0 if args.paired else 12
         local = args.pilot in ("observe", "native")
-        if local and not args.url:
-            args.exampleapi = True
+        if local and not (args.url or args.exampleapi):
+            args.url = "https://example.invalid/v1/chat/completions"
+            args.model = "local"
         if local and not (args.allow or args.all_tasks):
             args.allow = ["*"]
         if not (args.allow or args.all_tasks) or not (args.exampleapi or args.url):
@@ -491,8 +492,8 @@ def main():
             raise ValueError("Migration requires --paired or VS Code --pilot.")
         if args.exampleapi and args.key_env is not None:
             raise ValueError("Use --key-env with --url. ExampleAPI uses its own local credential.")
-        if not args.exampleapi and not args.model:
-            raise ValueError("Specify --model with --url.")
+        if not args.model:
+            raise ValueError("Specify the candidate model or route with --model.")
         cfg = {
             "client": args.client,
             "root": str(workspace),
@@ -503,8 +504,8 @@ def main():
             "max_source_bytes": args.max_source_bytes,
             "verbose": args.verbose,
             "b": {
-                "url": EXAMPLEAPI_URL if args.exampleapi else args.url,
-                "model": args.model if args.model is not None else EXAMPLEAPI_MODEL,
+                "url": local_endpoint() if args.exampleapi else args.url,
+                "model": args.model,
                 **(
                     {"key_source": "exampleapi"}
                     if args.exampleapi
@@ -542,8 +543,6 @@ def main():
                 raise ValueError(
                     "Use --unified and --judge-model. --judge-key-env requires --judge-url."
                 )
-            from shadowgauge.provider import check_service
-
             cfg["judge"] = (
                 {
                     "url": args.judge_url,
@@ -556,7 +555,9 @@ def main():
             )
             check_service(cfg["judge"])
             print(
-                "Blind review sends the approved task, source and both proposals to",
+                "Preview: blind review would send the approved task, source and both proposals to"
+                if args.dry_run
+                else "Blind review sends the approved task, source and both proposals to",
                 cfg["judge"]["url"],
                 "using",
                 args.judge_model,
@@ -575,7 +576,7 @@ def main():
             if args.unified:
                 cfg["unified"] = True
                 print(
-                    "M1: eligible delegated prompts, direct edit tasks, approved source and proposals may be sent to the selected API. Temporary local replay snapshots expire after 24 hours."
+                    "M1 can send eligible tasks, approved source and proposals to the configured service. Local replay snapshots expire after 24 hours."
                 )
             else:
                 print(
@@ -632,6 +633,9 @@ def main():
         if args.replace and (folder / "settings.json").exists():
             from shadowgauge.control import migrate
 
+            for arm in ("a", "b"):
+                if arm in cfg:
+                    check_service(cfg[arm])
             paths = migrate(folder, entry, cfg, hook, args.dry_run)
         else:
             paths = install(folder, entry, cfg, hook, args.dry_run)
@@ -640,7 +644,11 @@ def main():
 
             print("Isolated Python checks:", warmup())
         if args.pilot:
-            print("Preview only" if args.dry_run else "Installed. Start a new Copilot Agent chat.")
+            print(
+                "Preview only. Nothing was installed or sent."
+                if args.dry_run
+                else "Installed. Start a new Copilot Agent chat."
+            )
             print("Pilot", args.pilot, args.strategy)
             if args.pilot == "compare":
                 print("Planned Hybrid share", cfg["hybrid_percent"], "percent")
@@ -652,7 +660,9 @@ def main():
                 print("No candidate requests.")
             else:
                 print(
-                    "Hybrid sends task and selected full text files to",
+                    "Hybrid would send task and selected full text files to"
+                    if args.dry_run
+                    else "Hybrid sends task and selected full text files to",
                     cfg["b"]["url"],
                     "Scope",
                     cfg["allow"],
@@ -681,7 +691,7 @@ def main():
             args.limit or "unlimited",
         )
         if args.dry_run:
-            print("Preview only")
+            print("Preview only. Nothing was installed or sent.")
         elif args.context_first:
             print("Installed a VS Code sessionStart hook only. Open a new local Copilot session.")
         elif args.client == "cursor" and not args.cursor_cli:
@@ -700,7 +710,9 @@ def main():
         for arm in ("a", "b"):
             if arm in cfg:
                 print(
-                    "Approved files and task sent to",
+                    "After installation, approved files and task would be sent to"
+                    if args.dry_run
+                    else "Approved files and task sent to",
                     cfg[arm]["url"],
                     "automatically on new Copilot sessions. Key source:"
                     if args.context_first

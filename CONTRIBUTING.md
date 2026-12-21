@@ -17,6 +17,8 @@ python -m ruff check shadowgauge tests sg.py build.py
 python -m ruff format --check --line-length 100 shadowgauge tests sg.py build.py
 ```
 
+To package a trial, use `python build.py --bundle ShadowGauge-trial.zip` from a clean checkout. Follow the [organizer guide](docs/pilot.md) and [privacy checklist](SECURITY.md).
+
 ## Code map
 
 | Area | Entry points |
@@ -24,6 +26,7 @@ python -m ruff format --check --line-length 100 shadowgauge tests sg.py build.py
 | CLI and installation | `sg.py`, `shadowgauge/integrations.py`, `shadowgauge/control.py` |
 | Client events and task selection | `continuous.py`, `observe.py`, `shadow_trace.py` |
 | Unified delivery and background work | `handoff.py`, `shadow.py`, `shadow_agent.py` |
+| Outcome observation and voluntary summaries | `outcome_watch.py`, `outcomes.py`, `contribution.py` |
 | Requests and evaluation | `provider.py`, `core.py`, `shadow_review.py` |
 | Reports and session experiments | `report.py`, `pilot.py`, `pilot_store.py`, `pilot_report.py` |
 

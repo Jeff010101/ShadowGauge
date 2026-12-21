@@ -8,16 +8,25 @@ Run `python -I ShadowGauge.pyz report vscode ../my-project --days 30`. Open the 
 
 The [outcome observer](user-guide.md#compare-complete-deliverables-preview) reports a separate JSON summary. For each cohort, divide valid paired judgments by all identified goals, including misses. Check `provisional_requests` and audit follow-ups before publishing a rate. Report parent-only work separately. A file-only assessment cannot establish equivalent execution. Keep controlled trials out of the live cohort.
 
-Check the route of each paired judgment under `evidence`. `proposal_only` and `readback` come from delegations whose two proposals reached the parent, so the parent's result is never an independent arm. `readback` adds the `file_match` counts, which show whole-file matches on disk. A vote or a file match shows neither preference nor quality. `background` compares the recorded final answer or files with a separate candidate, with no parent choice. `by_judge` splits paired judgments by whether the reported reviewer model differs from both workers (`neither`), matches one (`native_only`, `candidate_only`), matches both, or is unknown. Requested review routes never count. Under `usage`, each charge appears by role (`native`, `planner`, `boundary_check`, `candidate`, `reused`, `judge`, `redundant`), showing who paid. `reused` is a delegation candidate already counted in its pair. If shell commands produced the result, only the files are assessed as `artifact_only`, outside matched execution coverage. A request still open when an observer stops is `interrupted` and remains a gap. Every figure covers observed work. It does not guarantee coverage.
+| Evidence | What you can conclude |
+| --- | --- |
+| `proposal_only` | The parent saw two proposals. Its vote records a choice, with no proof of an exact file match. |
+| `readback` | The observer also matched files on disk. A parent can still edit those files later. |
+| `background` | A reviewer compared a recorded answer or files with a separate candidate. This supplies no parent choice. |
+| `artifact_only` | The files can be assessed, but execution conditions differed or could not be verified. Exclude these from matched coverage. |
+
+Keep `parent_votes`, `file_matches` and quality judgments separate. `verified_choices` requires evidence supporting the recorded choice. Under `by_judge`, the reviewer can match both workers (`both`), one (`native_only` or `candidate_only`), or neither (`neither`). The last group is the primary quality comparison. Missing model identities stay `unknown`. Configured route names cannot establish reviewer independence.
+
+`usage` separates native work, planning, boundary checks, candidate calls and judging. `reused` identifies a candidate already counted in a delegation. An interrupted request stays in the denominator. Requests invisible to the client cannot be counted.
 
 A parent can edit a proposal after its first readback. The observer rechecks the proposed files at delivery, including shell writes that produce no editor event. For shell activity, it also checks for changes elsewhere in the observed scope. Compare `file_matches` with `parent_votes`. A switch from A to B keeps the vote for A, records the file match for B and adds no verified vote. If the final edits extend beyond the proposals or no complete match can be verified after adoption, `diverged_delivery` retains the original vote and leaves the delivery unpaired. An unexposed revision can still receive a fresh background comparison. Copilot helper scripts in the session's own `files` directory count as tool activity and stay out of the checkout snapshot.
 
-Read `initial_tests` as counts of the original suite on `base` (starting source), `a` (actual submission) and `b` (alternative). A unit with two acceptance criteria can yield two judgments from one set of checks. Changes to test files in either submission do not change that suite. Compare each result with the baseline before attributing failures. A passing suite alone cannot turn an unmatched execution environment into a valid pair.
+Read `initial_tests` as counts of the original suite on `base` (starting source), `a` (the native worker's submission) and `b` (the candidate's submission). A unit with two acceptance criteria can yield two judgments from one set of checks. Changes to test files in either submission do not change that suite. Compare each result with the baseline before attributing failures. A passing suite alone cannot turn an unmatched execution environment into a valid pair.
 
 - `native_calls` counts visible response IDs. Streaming fragments sharing an ID count once. `usage.native` covers CLI parent requests with complete counters, including reported Claude cache reads and writes. Missing counters are unknown. Do not add reused pairs to worker totals.
-- `parent_usage` counts fully reviewed background deliveries completed by the parent alone. Count a delivery once even when it covers multiple goals. `tokens` pairs complete native and candidate token counts. `copilot` pairs complete billing increments with candidate tokens for the same requests. Billing units and tokens cannot be subtracted. A partial meter or incomplete candidate usage increments `missing` and contributes to neither side. Earlier versions and evaluation overhead remain in the overall usage totals.
+- `parent_usage` counts fully reviewed background deliveries completed by the parent alone. Count a delivery once even when it covers multiple goals. `tokens` pairs complete native and candidate token counts. `copilot` pairs complete billing increments with candidate tokens for the same requests. Billing units and tokens cannot be subtracted. Each delivery needs complete candidate usage and exactly one complete native meter. Ambiguous or missing usage increments `missing` and contributes to neither side. Earlier versions and evaluation overhead remain in the overall usage totals.
 - `paired_usage` compares the two workers on the same set of fully reviewed delegations. Each delegation counts once even when it covers multiple goals. Check `metered` and `missing` against `eligible`. Missing usage on either side excludes both from these totals. Copilot can report the native worker late, at session shutdown. Run the observer again over the same window to refresh the totals.
-- `copilot_usage` sums changes in session counters across measured requests, including orchestration and children. Never add these to worker totals. Keep `nano_aiu`, premium requests and dollars separate. A field ending in `_reported` counts observations for that field. Cache counts are already included in Copilot input and reasoning in output. Tokenizers and caching can differ across services.
+- `copilot_usage` sums changes in session counters across measured requests, including orchestration and children. Never add these to worker totals. Keep `nano_aiu` and `premium_requests` separate from each other and from the `estimated_usd` amounts under `usage`. A field ending in `_reported` counts observations for that field. Cache counts are already included in Copilot input and reasoning in output. Tokenizers and caching can differ across services.
 - `observed_foreground_ms` sums user request durations. `handoff_ms` measures the delivery hook on observed delegations. `post_delivery_ms` measures elapsed time from native delivery to background judgment. To estimate added latency, compare equivalent work with the observer off and on.
 - In Copilot, `client_hooks.observed_ms` covers time with at least one client hook running. Divide `within_completed_ms` by `completed_request_ms` for the share of completed request time that overlapped hooks. Each interval counts once. Other extensions and concurrent work can contribute. Unmatched events stay outside the timing totals. A missing duration means there was no matching evidence.
 
@@ -48,7 +57,7 @@ Unified installations record work locally. Participants can continue coding with
 python3 -I ShadowGauge.pyz contribute codex /path/to/project
 ```
 
-Only the printed JSON file is intended for handoff. Nothing is uploaded. The export contains fixed counts, client type, a fingerprint of the configured endpoint and model, a random series ID and a revision. The fingerprint can reveal a match to a known route. Revisions of a series are linkable. Keep logs, local reports, configuration and CSVs private.
+Only the printed JSON file is intended for handoff. Nothing is uploaded. The export contains fixed integer counts, including token sums by meter, the client type, a fingerprint of the configured endpoint and model, a random series ID and a revision. It holds no task text, file paths, model names or endpoint URLs. The fingerprint can reveal a match to a known route. Revisions of a series are linkable. Keep logs, local reports, configuration and CSVs private.
 
 VS Code participants who opt into `decisions --task-context --watch --send` without an explicit time window can also export live decision counts. Version 2 adds five counters. Older exports remain readable. Repeated reads of a call count once. Local previews, historical runs and full trace replays stay out of these counters.
 
@@ -58,12 +67,12 @@ VS Code participants who opt into `decisions --task-context --watch --send` with
 Version 3 adds an optional `outcomes` object when the installation recorded request outcomes. It holds fixed integer counts only, with no text or per-task records. Versions 1 and 2 stay valid, and `outcome_series` counts the series behind this section.
 
 - Divide `outcome_<group>_paired` by `outcome_<group>_total` for `all`, `parent` (no subagent), `mixed` and `delegated`. Report parent-only work separately.
-- `outcome_gap_*` keeps requests without a valid pair in the denominator. This includes a late candidate still being reviewed, a missing or failed one (`candidate_failed`, `missing_artifact`), and `interrupted` requests. Shell-only file reviews (`outcome_artifact_only_*`, `outcome_artifact_accepted_*`) are separate from paired counts.
-- `outcome_paired_*` splits pairs by route. `outcome_evidence_*` splits them into `proposal_only`, `readback`, `background` and `unknown`. `outcome_parent_vote_*` and `outcome_verified_choice_*` keep choices apart from exact file matches.
-- `outcome_judge_<group>_*` carries `by_judge` using the same groups.
-- The export carries no usage or cost totals.
+- `outcome_gap_*` keeps requests without a valid pair in the denominator. This includes a late candidate still being reviewed, a missing or failed one (`candidate_failed`, `missing_artifact`), and `interrupted` requests. Shell-only file reviews (`outcome_artifact_only_*`, `outcome_artifact_accepted_*`) also remain in `outcome_gap_execution_unmatched` and never count as paired.
+- `outcome_<group>_paired_delegate`, `outcome_<group>_paired_background` and `outcome_<group>_paired_unknown` split pairs by route for `parent`, `mixed` and `delegated`. `outcome_evidence_*` splits all pairs into `proposal_only`, `readback`, `background` and `unknown`. `outcome_parent_vote_*` and `outcome_verified_choice_*` keep choices apart from exact file matches.
+- `outcome_judge_<group>_*` carries `by_judge` for the groups `both`, `native_only`, `candidate_only`, `neither` and `unknown`. Its fields are `paired`, `accepted_a`, `accepted_b`, `a`, `b`, `tie` and `neither`.
+- The `outcomes` object carries no token sums or cost totals. Meter token sums sit in `counts`, as described below.
 
-The analyst can place the submitted files in one directory and run
+The analyst can place the submitted files in one directory and run the following command in Bash. For PowerShell, see [pooling instructions](pilot.md#collect-and-pool).
 
 ```sh
 python3 -I ShadowGauge.pyz pool submissions/contribution-*.json
@@ -73,7 +82,7 @@ Each series covers one client and workspace from the start of a configuration pe
 
 - Check `observed`, `started`, `completed` and `reviews` separately. Only comparable live reviews contribute to quality, acceptability and choice. `verified_a` and `verified_b` count unique whole edits. The `distinct_` subset requires a reported reviewer model different from both workers.
 - For candidate acceptance use `(acceptable_b + acceptable_both) / (reviews - acceptable_unknown)`. Leave the rate undefined for a zero denominator. Report delivery and measurement gaps alongside the rate.
-- Each meter has a pair count and token sums for A and B. A zero pair count means no measured total. These sums cover complete, comparable pairs without a native redispatch. They cannot estimate session savings. Individual failures, retry details and timing distributions remain in local reports.
+- Under `counts`, each meter (`codex_turn`, `claude_messages`, `host_total` and `input_output`) has `<meter>_pairs`, `<meter>_a` and `<meter>_b`. The export has no cost totals. A zero pair count means no measured total. These sums cover complete, comparable pairs without a native redispatch. They cannot estimate session savings. Individual failures, retry details and timing distributions remain in local reports.
 
 ## Follow a task
 
@@ -240,6 +249,7 @@ Review token totals include each call that reported both input and output, inclu
 
 | Signal | Interpretation |
 | --- | --- |
+| `service_config` | A local credential profile is missing, invalid or points to a different service. No request was sent. Check the profile or reinstall with explicit endpoint and environment variable settings. |
 | `output_limit` or `incomplete` | The service stopped before a usable completion. Check the requested budget and service limits. |
 | `invalid` | The response could not be parsed. Inspect `A Format error` or `B Format error` for `non_json`, `invalid_json` or `wrong_type` when available. |
 | `invalid_action` | The proposed action failed validation, for example a write outside the snapshot. |
