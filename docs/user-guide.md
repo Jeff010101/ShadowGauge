@@ -272,7 +272,7 @@ Requests already in flight can complete. Pause before starting confidential work
 2. Keep a copy of the old archive. Put the new one at the same path and keep the same profile directory. Preview the original install command with `--replace --dry-run`, then apply it with `--replace`.
 3. Reopen the client, start a new session and check `status`. To roll back, close the client again. Use `restore` for the previous managed setup if it changed, and put the saved archive back separately.
 
-In VS Code unified mode, a guidance-only refresh with the same executable and settings preserves active comparisons and replay inputs. Changing the executable path, service, permissions or hooks can clear replay inputs and interrupt comparisons.
+For a side-by-side upgrade in VS Code unified mode, keep the old archive and run the same install command from a new named `.pyz` in that directory. Use the original interpreter and profile with `--replace --dry-run` first and `--replace` to apply. A compatible path or guidance refresh retains the session binding and evaluation history. Running processes may still use the previous version until restarted. Service, permission or tool changes can clear active comparisons.
 
 ### Linked Git worktrees
 

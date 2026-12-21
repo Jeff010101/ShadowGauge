@@ -106,6 +106,47 @@ class ControlTest(unittest.TestCase):
         migrate(self.folder, ENTRY, dict(target, limit=10), True)
         self.assertNotEqual(load(self.folder)["backup"], old["backup"])
 
+    def test_versioned_vscode_upgrade_keeps_live_binding_and_restores_old_path(self):
+        from zipfile import ZipFile
+
+        old, new = (self.folder / name for name in ("old.pyz", "next.pyz"))
+        for path in (old, new):
+            with ZipFile(path, "w") as z:
+                z.writestr("__main__.py", "pass")
+        target = dict(
+            self.cfg, paired=True, unified=True, shadow=True, all_tasks=True, allow=["*"], limit=0
+        )
+        migrate(self.folder, old, target, True)
+        state = load(self.folder)
+        store = Engine(state, self.folder).store
+        session_start(
+            self.folder,
+            {
+                "cwd": str(self.root),
+                "sessionId": "s1",
+                "source": "new",
+                "initialPrompt": "Fix scale.py",
+            },
+        )
+        handoff.save(store, "rid", "s1", "turn", {"backup": state["backup"], "source": "delegate"})
+        before = self.tree()
+        migrate(self.folder, new, target, True, preview=True)
+        self.assertEqual(before, self.tree())
+        migrate(self.folder, new, target, True)
+        active = load(self.folder)
+        self.assertEqual(active["entry"], str(new.resolve()))
+        for field in ("since", "backup", "b"):
+            self.assertEqual(active[field], state[field])
+        self.assertEqual(handoff.get(store, "rid")["backup"], state["backup"])
+        with store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pair_sessions").fetchone()[0], 1)
+        self.custom_kept()
+        for name in (".vscode/mcp.json", ".github/hooks/shadowgauge.json"):
+            self.assertIn("next.pyz", managed(self.root, name).read_text("utf8"))
+        restore(self.folder, self.root, active)
+        self.assertEqual(before, self.tree())
+        self.assertEqual(load(self.folder)["entry"], str(old.resolve()))
+
     def test_guidance_write_failure_reverts_files_and_profile(self):
         target = dict(
             self.cfg, paired=True, unified=True, shadow=True, all_tasks=True, allow=["*"], limit=0

@@ -73,21 +73,33 @@ def migrate(folder, entry, cfg, hook, preview=False):
             )
         )
         and paths.keys() == old["manifest"].keys()
-        and old.get("entry") == str(entry.resolve())
         and old.get("hook") == hook
     )
     refresh = False
     if same_profile:
         changed = {p: s for p, s in paths.items() if sha(s.encode()) != old["manifest"][p]["hash"]}
-        if not changed:
+        new_entry = str(entry.resolve())
+        if not changed and old.get("entry") == new_entry:
             return list(paths)
-        refresh = (
-            cfg["client"] == "vscode"
-            and cfg.get("unified")
-            and all(_guidance_only(root, path, body) for path, body in changed.items())
-        )
-    # Detached comparisons use the live backup ID. Archive the old text separately
-    # when no service, permission, agent behavior or executable is changing.
+        # A versioned archive can coexist with the previous running MCP process.
+        # Re-render the same installation with its original entry to prove that
+        # the switch changes no tool arguments, permissions or agent behavior.
+        switching = old.get("entry") != new_entry
+        if cfg["client"] == "vscode" and cfg.get("unified"):
+            before = render(cfg, folder, Path(old["entry"]), original, hook) if switching else paths
+            refresh = all(
+                sha(text.encode()) == old["manifest"][path]["hash"]
+                or _guidance_only(root, path, text)
+                for path, text in before.items()
+            ) and (
+                not switching
+                or (
+                    Path(old["entry"]).suffix == entry.suffix == ".pyz"
+                    and entry.is_file()
+                    and set(changed) >= {".github/hooks/shadowgauge.json", ".vscode/mcp.json"}
+                )
+            )
+    # A compatible refresh preserves the backup ID that detached workers use.
     archive = folder / old["backup"]
     if refresh:
         archive = folder / ("install-" + secrets.token_hex(5))
@@ -102,7 +114,7 @@ def migrate(folder, entry, cfg, hook, preview=False):
     old["previous_paused"] = (folder / "paused").exists()
     (archive / "previous.json").write_text(dump(dict(old, backup=archive.name)), "utf-8")
     if refresh:
-        _refresh_guidance(folder, root, old, archive, changed)
+        _refresh_profile(folder, root, old, archive, changed, new_entry)
         return list(paths)
     # Removing only a session count limit requires no hook, scope or service
     # changes. Preserve the original group and keep opt-outs revoked.
@@ -153,7 +165,7 @@ def _guidance_only(root, path, body):
     return behavior(managed(root, path).read_text("utf-8")) == behavior(body)
 
 
-def _refresh_guidance(folder, root, old, archive, changed):
+def _refresh_profile(folder, root, old, archive, changed, entry):
     old.pop("previous_paused")
     written = {}
     try:
@@ -165,10 +177,15 @@ def _refresh_guidance(folder, root, old, archive, changed):
                 raise ValueError("Concurrent change to " + path)
             written[dest] = archive / f"active-{i}"
             body = changed[path].encode()
-            dest.write_bytes(body)
+            temp = dest.with_name(dest.name + "." + secrets.token_hex(6))
+            try:
+                temp.write_bytes(body)
+                temp.replace(dest)
+            finally:
+                temp.unlink(missing_ok=True)
             item["hash"] = sha(body)
         staging = archive / "settings.new"
-        staging.write_text(dump(dict(old, previous=archive.name)), "utf-8")
+        staging.write_text(dump(dict(old, previous=archive.name, entry=entry)), "utf-8")
         staging.replace(folder / "settings.json")
     except Exception:
         for dest, backup in written.items():
