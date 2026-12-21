@@ -145,6 +145,32 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(set(base), {"src/a.py", "src/b.py"})
         self.assertEqual(s.call_args.args[2]["inventory"], ["src/a.py", "src/b.py"])
 
+    def test_revision_requires_an_explicit_quote_and_one_prior_goal(self):
+        prior = ("hashed_ref", "Release times for two requests")
+        task = "Redo those times with one slot"
+        plan = {"products": {"times": "all releases"}, "paths": [], "context_missing": False}
+        for quote, previous, expected in (
+            ("Redo those times", prior, True),
+            ("guess", prior, False),
+            ("Redo those times", None, False),
+            ("  ", prior, False),
+        ):
+            with (
+                self.subTest(quote=quote, prior=previous),
+                mock.patch.object(
+                    ow,
+                    "structured",
+                    return_value=(dict(plan, revision_quote=quote), {"status": "ok"}),
+                ) as send,
+            ):
+                row, _, _ = ow.prepare(self.cfg, task, self.initial, lambda: True, previous)
+                self.assertEqual("revises" in row, expected)
+                self.assertEqual("previous_goal" in send.call_args.args[2], bool(previous))
+                self.assertNotIn(task, json.dumps(row))
+                self.assertNotIn(prior[1], json.dumps(row))
+                self.assertNotIn("Redo those times", json.dumps(row))
+                send.assert_called_once()
+
     def test_audit_separates_independent_products_only(self):
         plan = {
             "products": {"table": "costs", "decision": "feasibility"},
@@ -218,7 +244,7 @@ class DeliveryTest(Base):
         with mock.patch.object(ow, "snapshot", side_effect=self.snap):
             gap, native = ow.delivery(self.cfg, w, self.base)
         self.assertEqual(gap, "")
-        self.assertEqual(native, {"answer": "", "files": {"src/a.py": "new\n"}})
+        self.assertEqual(native, {"answer": "done", "files": {"src/a.py": "new\n"}})
 
     def test_fresh_paths_can_be_created_independently(self):
         inventory = ow.Inventory(self.base, self.base, Path("src"))
@@ -418,6 +444,57 @@ class ObserverTest(Base):
                 {"root": str(self.dir)}, "read file.py", None, 1, {"file.py": "earlier turn"}
             )
         self.assertEqual(initial, {})
+
+    def test_steering_keeps_charges_but_never_an_obsolete_verdict(self):
+        from concurrent.futures import Future
+
+        from shadowgauge.outcomes import summary
+
+        retiring = {}
+        pending = Future()
+        pending.set_running_or_notify_cancel()
+        old = {
+            "planner": {"input": 31},
+            "status": "reviewing",
+            "goals": ["old"],
+            "revises": "prior",
+        }
+        row = ow.revise(work(ended=120), old, pending, retiring)
+        ow.collect_usage(row, retiring)
+        self.assertTrue(retiring)
+        self.assertNotIn("revises", row)
+        self.assertNotIn("goals", row)
+        pending.set_result(
+            dict(
+                old,
+                actual="obsolete",
+                alternative="wrong",
+                candidate={"input": 10},
+                reviews=[{"status": "paired", "verdict": "a", "judge": {"input": 11}}],
+            )
+        )
+        ow.collect_usage(row, retiring)
+        ow.collect_usage(row, retiring)
+        self.assertFalse(retiring)
+        score = summary([row], 130)
+        self.assertEqual(score["usage"]["planner"]["input"], 31)
+        self.assertEqual(score["usage"]["candidate"]["input"], 10)
+        self.assertEqual(score["usage"]["judge"]["input"], 11)
+        self.assertEqual(score["coverage"]["all"]["paired"], 0)
+        self.assertEqual(score["offline"], {})
+        self.assertNotIn("obsolete", json.dumps(row))
+        self.assertNotIn("verdict", json.dumps(row))
+
+    def test_abandoned_plan_collects_only_usage(self):
+        from concurrent.futures import Future
+
+        plan = Future()
+        plan.set_result(({"planner": {"input": 5}}, ["private goal"], {"a": "private text"}))
+        retiring = {}
+        row = ow.revise(work(), {}, plan, retiring)
+        ow.collect_usage(row, retiring)
+        self.assertEqual(row["prior_usage"], [("planner", {"input": 5})])
+        self.assertNotIn("private", json.dumps(row))
 
     def test_shares_only_frozen_sources_and_deduplicates_restarts(self):
         import io

@@ -378,6 +378,35 @@ class AssessTests(unittest.TestCase):
                 self.assertEqual(result["status"], "review_failed")
                 self.assertEqual(result["judge"]["status"], "invalid_schema")
 
+    def test_only_one_complete_trailing_decision_can_be_recovered(self):
+        valid = json.dumps(verdict())
+        fence = "\x60" * 3
+        for wrapped in (valid, fence + "JSON\n" + valid + "\n" + fence):
+            reply = {"status": "ok", "content": {"content": "Intro never persisted.\n" + wrapped}}
+            result, _ = self.run_assess(reply)
+            self.assertEqual(result["status"], "paired")
+            self.assertEqual(result["judge"]["format_recovery"], "preamble")
+            self.assertNotIn("Intro", json.dumps(result))
+        for text in (
+            valid + valid,
+            "discard }" + valid,
+            "[" + valid + "]",
+            valid + " tail",
+            valid[:-1],
+            fence + "json\n" + valid,
+            '{"X":"fail",' + valid[1:],
+            "multiple " + valid + "\n" + fence + "json\n" + valid + fence,
+        ):
+            with self.subTest(text=text):
+                result, _ = self.run_assess({"status": "ok", "content": {"content": text}})
+                self.assertEqual(result["status"], "review_failed")
+
+    def test_markdown_inside_the_reason_is_not_a_response_wrapper(self):
+        reply = ok(verdict(basis="Changed " + chr(96) * 3 + " in Markdown."))
+        result, _ = self.run_assess(reply)
+        self.assertEqual(result["status"], "paired")
+        self.assertNotIn("format_recovery", result["judge"])
+
     def test_fenced_json_is_accepted(self):
         fence = "\x60\x60\x60"
         reply = {
@@ -484,6 +513,68 @@ class Coverage(unittest.TestCase):
         self.assertEqual(score["usage"]["judge"]["input"], 24)
         self.assertEqual(score["usage"]["candidate"]["input"], 31)
         self.assertEqual(score["usage"]["reused"]["input"], 6)
+
+    def test_revised_goal_counts_latest_delivery_and_all_attempt_costs(self):
+        previous = {
+            "request_ref": "first",
+            "actor": "parent",
+            "started": 1,
+            "ended": 2,
+            "calls": ["a"],
+            "status": "reviewed",
+            "goals": ["table"],
+            "actual": "a",
+            "alternative": "b",
+            "candidate": {"input": 7},
+            "reviews": [{"status": "paired", "verdict": "a", "judge": {"output": 11}}],
+        }
+        again = {
+            "request_ref": "second",
+            "actor": "mixed",
+            "started": 3,
+            "ended": 4,
+            "calls": ["b"],
+            "revises": "first",
+            "revision_evidence": "digest",
+            "goals": ["updated table"],
+            "status": "candidate_failed",
+            "candidate": {"input": 13, "status": "timeout"},
+        }
+        result = outcomes.summary([previous, again], 10)
+        self.assertEqual(result["coverage"]["all"], {"total": 1, "paired": 0, "rate": 0.0})
+        self.assertEqual(result["coverage"]["parent"]["total"], 0)
+        self.assertEqual(result["coverage"]["mixed"]["total"], 1)
+        self.assertEqual(result["offline"], {})
+        self.assertEqual(result["usage"]["candidate"]["input"], 20)
+        self.assertEqual(result["usage"]["judge"]["output"], 11)
+        self.assertEqual(result["native_calls"], 2)
+        self.assertEqual(result["revisions"], 1)
+        self.assertEqual(result["failed_attempts"], {"candidate.timeout": 1})
+        self.assertEqual(result["superseded"], {"reviewed": 1})
+        self.assertEqual(result["gaps"], {"candidate_failed": 1})
+        retry = dict(
+            previous,
+            request_ref="third",
+            started=5,
+            ended=6,
+            revises="second",
+            revision_evidence="digest",
+        )
+        result = outcomes.summary([previous, again, retry], 10)
+        self.assertEqual(result["coverage"]["all"], {"total": 1, "paired": 1, "rate": 1.0})
+        self.assertEqual(result["coverage"]["mixed"]["total"], 1)
+        self.assertEqual(result["revisions"], 2)
+        self.assertEqual(result["failed_attempts"], {"candidate.timeout": 1})
+        self.assertEqual(result["offline"], {"a": 1})
+        for other in [
+            dict(again, revision_evidence=None),
+            dict(again, revises="wrong"),
+            dict(again, started=1.5),
+        ]:
+            self.assertEqual(outcomes.summary([previous, other], 10)["coverage"]["all"]["total"], 2)
+        multiple = dict(previous, goals=["g", "h"])
+        self.assertEqual(outcomes.summary([multiple, again], 10)["coverage"]["all"]["total"], 3)
+        self.assertEqual(outcomes.summary([again], 10)["coverage"]["all"]["total"], 1)
 
     def test_stale_reviews_cannot_count_and_audit_cost_survives(self):
         row = {

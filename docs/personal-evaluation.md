@@ -11,6 +11,8 @@ The [outcome observer](user-guide.md#compare-complete-deliverables-preview) repo
 - `native_calls` counts visible response IDs. Streaming fragments sharing an ID count once. `usage.native` covers CLI parent requests with complete counters, including reported Claude cache reads and writes. Missing counters are unknown. Do not add reused pairs to worker totals.
 - `observed_foreground_ms` sums user request durations. `post_delivery_ms` measures elapsed time from native delivery to the background judgment for the reported sample. Neither establishes how much time the observer added to development. Measure that with a separate baseline.
 
+A clear correction to the immediately preceding single goal counts once. Only the latest version can earn credit, even if the earlier version succeeded. If the actors differ, the whole chain is mixed. The original votes and any verified choices remain events. Check `superseded` for earlier version statuses, `revisions` for changes across and within requests, `failed_attempts` for reported service failures by role and `missing_artifacts` for one-sided file deliveries. The observer stores digests for the link and its supporting quote. `recovered_formats` records responses where a complete, unambiguous JSON object followed introductory text. Invalid responses remain separate from model quality.
+
 ## Recompute a saved comparison
 
 ```sh

@@ -156,6 +156,34 @@ def census(events, session, workspace, since=None, prefix=None):
     return list(work.values())
 
 
+def _unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Ambiguous object")
+    return result
+
+
+def _object(text):
+    """Accept a single complete answer. Never choose between competing objects."""
+    body = text.strip().lstrip("\ufeff").strip()
+    fence = "\x60\x60\x60"
+    offset = body.index("{")
+    if fence in body[:offset]:
+        prefix, _, block = body.partition(fence)
+        head, _, content = block.partition("\n")
+        if head.strip().lower() not in ("", "json") or not content.endswith(fence):
+            raise ValueError("Incomplete JSON block")
+        body = content[:-3].strip()
+    else:
+        prefix, body = body[:offset], body[offset:]
+    if "{" in prefix or "}" in prefix or prefix.lstrip().startswith("["):
+        raise ValueError("Ambiguous prefix")
+    answer = json.loads(body, object_pairs_hook=_unique)
+    if not isinstance(answer, dict):
+        raise TypeError("Expected an object")
+    return answer, bool(prefix.strip())
+
+
 def structured(service, system, payload, ask=timed_request):
     """A fresh context with no tools or transcript."""
     reply = ask(
@@ -191,11 +219,11 @@ def structured(service, system, payload, ask=timed_request):
     }
     if reply.get("status") == "ok":
         try:
-            raw = reply["content"]["content"].strip()
-            result = json.loads(raw.removeprefix("\x60\x60\x60json").removesuffix("\x60\x60\x60"))
-            if isinstance(result, dict):
-                return result, meta
-        except (AttributeError, KeyError, TypeError, ValueError):
+            result, recovered = _object(reply["content"]["content"])
+            if recovered:
+                meta["format_recovery"] = "preamble"
+            return result, meta
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             pass
         meta["status"] = "invalid_schema"
     return {}, meta
@@ -283,6 +311,32 @@ def _usage(bucket, meta):
             bucket[k + "_reported"] += 1
 
 
+def charges(row):
+    """Model usage for one version. Parent counters already span all steering events."""
+    for role in ("planner", "boundary_check", "redundant"):
+        if row.get(role):
+            yield role, row[role]
+    if row.get("candidate"):
+        yield "reused" if row.get("route") == "delegate" else "candidate", row["candidate"]
+    for review in row.get("reviews", []):
+        if review.get("judge"):
+            yield "judge", review["judge"]
+
+
+def _superseded(row, following):
+    """Only link consecutive, finished-to-started, single-deliverable versions."""
+    return bool(
+        following
+        and row.get("request_ref")
+        and following.get("revises") == row["request_ref"]
+        and following.get("revision_evidence")
+        and following.get("request_ref") != row["request_ref"]
+        and len(row.get("goals") or ()) == len(following.get("goals") or ()) == 1
+        and row.get("ended")
+        and row["ended"] <= following["started"]
+    )
+
+
 def summary(rows, now):
     """Per-request calls can support more than one independent deliverable."""
     groups = {k: Counter() for k in ("all", "parent", "mixed", "delegated")}
@@ -305,9 +359,13 @@ def summary(rows, now):
     lag = Counter()
     unresolved = 0
     revisions = 0
+    superseded, missing, failures, recovered = Counter(), Counter(), Counter(), Counter()
     calls = set()
     start = end = None
-    for row in rows:
+    rows = list(rows)
+    actors = set()
+    for position, row in enumerate(rows):
+        actors.add(row["actor"])
         unresolved += int(not row.get("goals"))
         start = row["started"] if start is None else min(row["started"], start)
         end = max(row.get("ended") or now, end or 0, row.get("settled", 0))
@@ -322,18 +380,25 @@ def summary(rows, now):
             if row.get("verified") is True:
                 readback[row["parent_vote"]] += 1
         _usage(usage["native"], row.get("native_usage"))
-        _usage(usage["planner"], row.get("planner"))
-        _usage(usage["boundary_check"], row.get("boundary_check"))
-        _usage(usage["redundant"], row.get("redundant"))
-        _usage(
-            usage["reused" if row.get("route") == "delegate" else "candidate"], row.get("candidate")
-        )
+        for role, attempt in (*row.get("prior_usage", []), *charges(row)):
+            _usage(usage[role], attempt)
+            if attempt.get("format_recovery"):
+                recovered[role] += 1
+            if attempt.get("status") not in (None, "ok"):
+                failures[f"{role}.{attempt['status']}"] += 1
         calls.update(row.get("calls", []))
         sealed = row["status"] == "reviewed" and row.get("actual") and row.get("alternative")
         reviews = row.get("reviews", []) if sealed and row.get("goals") else []
+        if row.get("missing_arm"):
+            missing[row["missing_arm"]] += 1
+        if position + 1 < len(rows) and _superseded(row, rows[position + 1]):
+            revisions += 1
+            superseded[row["status"]] += 1
+            continue
+        actor = row["actor"] if len(actors) == 1 else "mixed"
+        actors.clear()
         for index in range(len(row.get("goals") or [None])):
             review = reviews[index] if index < len(reviews) else {}
-            _usage(usage["judge"], review.get("judge"))
             status = review.get("status", row["status"])
             valid = status == "paired" and review.get("verdict") in ("a", "b", "neither", "tie")
             if valid and row.get("artifact_only"):
@@ -341,7 +406,7 @@ def summary(rows, now):
                 valid, status = False, "execution_unmatched"
             if status == "inconclusive":
                 reasons[review.get("cause", "unspecified")] += 1
-            for group in ("all", row["actor"]):
+            for group in ("all", actor):
                 groups[group]["total"] += 1
                 groups[group]["paired"] += int(valid)
             if valid:
@@ -380,6 +445,10 @@ def summary(rows, now):
         "observed_foreground_ms": front_ms,
         "post_delivery_ms": dict(lag),
         "revisions": revisions,
+        "superseded": dict(superseded),
+        "missing_artifacts": dict(missing),
+        "failed_attempts": dict(failures),
+        "recovered_formats": dict(recovered),
         "provisional_requests": unresolved,
         "usage": {k: dict(v) for k, v in usage.items() if v},
         "gaps": dict(gaps),
