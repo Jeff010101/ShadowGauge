@@ -442,6 +442,8 @@ class Coverage(unittest.TestCase):
             dict(
                 base,
                 status="reviewed",
+                actual="a1",
+                alternative="b1",
                 goals=["one", "two"],
                 candidate={"model": "b", "input": 31},
                 native_model="a",
@@ -450,6 +452,8 @@ class Coverage(unittest.TestCase):
             dict(
                 base,
                 status="reviewed",
+                actual="a2",
+                alternative="b2",
                 actor="mixed",
                 calls=["b", "c"],
                 goals=["three"],
@@ -473,6 +477,25 @@ class Coverage(unittest.TestCase):
         self.assertEqual(score["usage"]["judge"]["input"], 24)
         self.assertEqual(score["usage"]["candidate"]["input"], 31)
         self.assertEqual(score["usage"]["reused"]["input"], 6)
+
+    def test_stale_reviews_cannot_count_and_audit_cost_survives(self):
+        row = {
+            "started": 0,
+            "ended": 5,
+            "actor": "parent",
+            "status": "reviewing",
+            "goals": ["one"],
+            "actual": "x",
+            "alternative": "y",
+            "reviews": [{"status": "paired", "verdict": "b"}],
+            "boundary_check": {"input": 20, "output": 5, "ms": 6},
+            "planner": {"dispatched": False},
+        }
+        report = outcomes.summary([row, dict(row, status="reviewed", alternative=None)], 12)
+        self.assertEqual(report["coverage"]["all"]["paired"], 0)
+        self.assertEqual(report["per_hour"], 0)
+        self.assertEqual(report["usage"]["boundary_check"]["input"], 40)
+        self.assertEqual(report["usage"]["planner"]["calls"], 0)
 
     def test_empty_window_is_unknown(self):
         report = outcomes.summary([], 0)

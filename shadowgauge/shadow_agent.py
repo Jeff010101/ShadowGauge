@@ -44,8 +44,18 @@ def names(task, root):
     return out
 
 
+_FIRST_TOKEN_TIME = re.compile(
+    r"(?i)\bfirst[ -]token[ \t]*=(?=[ \t]*(?:admission|arrival|release|start|queue|prefill)"
+    r"(?:[ _-]time)?[ \t]+[+−-][ \t]+)"
+)
+
+
 def safe(value, path=None):
     if isinstance(value, str):
+        # A latency equation can resemble an unquoted credential assignment.
+        # Mask only its label during screening. Keep every operand and other match.
+        if path == "answer":
+            value = _FIRST_TOKEN_TIME.sub("t_first =", value)
         return "\0" not in value and not sensitive_source(path, value)
     if isinstance(value, dict):
         return all(safe(k) and safe(v, k) for k, v in value.items())

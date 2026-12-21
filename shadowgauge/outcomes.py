@@ -259,9 +259,9 @@ def assess(cfg, task, base, native, challenger, ask=timed_request):
 def _usage(bucket, meta):
     if not meta:
         return
-    bucket["calls"] += meta.get("calls", 1)
+    bucket["calls"] += meta.get("calls", int(meta.get("dispatched") is not False))
     bucket["retries"] += int(bool(meta.get("retry_reason")))
-    for k in ("estimated_usd", "ms", "input", "output"):
+    for k in ("estimated_usd", "ms", "request_ms", "retry_ms", "input", "output", "usage_calls"):
         value = meta.get(k)
         if type(value) in (int, float) and value >= 0:
             bucket[k] += value
@@ -273,7 +273,10 @@ def summary(rows, now):
     groups = {k: Counter() for k in ("all", "parent", "mixed", "delegated")}
     votes, gaps = Counter(), Counter()
     relations, choices, accepted = Counter(), Counter(), Counter()
-    usage = {k: Counter() for k in ("planner", "candidate", "reused", "judge", "redundant")}
+    usage = {
+        k: Counter()
+        for k in ("planner", "boundary_check", "candidate", "reused", "judge", "redundant")
+    }
     front_ms = 0
     unresolved = 0
     revisions = 0
@@ -281,7 +284,7 @@ def summary(rows, now):
     start = end = None
     for row in rows:
         unresolved += int(not row.get("goals"))
-        start = min(row["started"], start or row["started"])
+        start = row["started"] if start is None else min(row["started"], start)
         end = max(row.get("ended") or now, end or 0, row.get("settled", 0))
         if row.get("ended"):
             front_ms += round(1000 * (row["ended"] - row["started"]))
@@ -289,12 +292,14 @@ def summary(rows, now):
         if row.get("parent_vote"):
             choices[row["parent_vote"]] += 1
         _usage(usage["planner"], row.get("planner"))
+        _usage(usage["boundary_check"], row.get("boundary_check"))
         _usage(usage["redundant"], row.get("redundant"))
         _usage(
             usage["reused" if row.get("route") == "delegate" else "candidate"], row.get("candidate")
         )
         calls.update(row.get("calls", []))
-        reviews = row.get("reviews", [])
+        sealed = row["status"] == "reviewed" and row.get("actual") and row.get("alternative")
+        reviews = row.get("reviews", []) if sealed and row.get("goals") else []
         for index in range(len(row.get("goals") or [None])):
             review = reviews[index] if index < len(reviews) else {}
             _usage(usage["judge"], review.get("judge"))
@@ -339,6 +344,6 @@ def summary(rows, now):
         "usage": {k: dict(v) for k, v in usage.items() if v},
         "gaps": dict(gaps),
         "native_calls": len(calls),
-        "per_hour": 3600 * n / (end - start) if start and end > start else None,
+        "per_hour": 3600 * n / (end - start) if start is not None and end > start else None,
         "per_100_calls": 100 * n / len(calls) if calls else None,
     }

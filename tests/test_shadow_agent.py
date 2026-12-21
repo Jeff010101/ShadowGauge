@@ -12,6 +12,15 @@ from shadowgauge import shadow_agent as sa
 
 
 class ShadowAgentTests(unittest.TestCase):
+    def test_first_token_latency_equation_does_not_exempt_credentials(self):
+        equation = "first token = admission + prefill"
+        self.assertTrue(sa.safe({"answer": equation}))
+        self.assertFalse(sa.safe({"answer": equation + "\nsecret=0123456789"}))
+        self.assertFalse(sa.safe({"answer": "first token = " + "a" * 12}))
+        self.assertFalse(sa.safe({"answer": 'first token = "admission" + prefill'}))
+        self.assertFalse(sa.safe({"answer": "token=admission + prefill"}))
+        self.assertFalse(sa.safe({"config.txt": equation}))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -70,6 +70,11 @@ class DelegatedTest(Base):
         self.make_db([], tables=("units",))
         self.assertIsNone(ow.delegated(self.dir, "tok", "", self.unit(), {}))
 
+    def test_self_contained_answer_needs_no_checkout_files(self):
+        self.make_db([("u1", 150.0, self.item(base={}), self.proof())])
+        hit = ow.delegated(self.dir, "tok", "linked", self.unit(), {})
+        self.assertEqual(hit[0], "u1")
+
     def test_rejections(self):
         cases = [
             (self.item(source="parent"), self.proof()),
@@ -118,26 +123,49 @@ class PrepareTest(unittest.TestCase):
 
     def test_planned_includes_named_files(self):
         (row, goals, base), s = self.call(
-            {"goals": [" works ", "works"], "paths": ["src/b.py"], "context_missing": False}
+            {"products": {"fix": "works"}, "paths": ["src/b.py"], "context_missing": False}
         )
         self.assertEqual(row["status"], "planned")
-        self.assertEqual(goals, ["works"])
+        self.assertEqual(goals, ["fix — works"])
         self.assertEqual(set(base), {"src/a.py", "src/b.py"})
         self.assertEqual(s.call_args.args[2]["inventory"], ["src/a.py", "src/b.py"])
+
+    def test_audit_separates_independent_products_only(self):
+        plan = {
+            "products": {"table": "costs", "decision": "feasibility"},
+            "paths": [],
+            "context_missing": False,
+        }
+        for verdict, count in ((True, 2), (False, 1), (None, 1)):
+            with (
+                self.subTest(verdict=verdict),
+                mock.patch.object(
+                    ow,
+                    "structured",
+                    side_effect=[(plan, {}), ({"independent": verdict}, {"ms": 2})],
+                ) as ask,
+            ):
+                row, goals, _ = ow.prepare(self.cfg, "Review the plan", self.initial, lambda: True)
+                self.assertEqual(len(goals), count)
+                self.assertEqual(len(row["goals"]), count)
+                self.assertEqual(row["boundary_check"], {"ms": 2})
+                self.assertEqual(set(ask.call_args.args[2]), {"request", "products"})
+                self.assertIn("costs", goals[0])
+                self.assertIn("feasibility", goals[-1])
 
     def test_invalid_plan(self):
         for plan in (
             {},
-            {"goals": [], "paths": [], "context_missing": False},
-            {"goals": ["g"], "paths": ["nope.py"], "context_missing": False},
-            {"goals": ["g"], "paths": [], "context_missing": "no"},
+            {"products": {}, "paths": [], "context_missing": False},
+            {"products": {"fix": "g"}, "paths": ["nope.py"], "context_missing": False},
+            {"products": {"fix": "g"}, "paths": [], "context_missing": "no"},
         ):
             with self.subTest(plan=plan):
                 (row, goals, base), _ = self.call(plan)
                 self.assertEqual((row["status"], goals, base), ("unresolved_plan", [], {}))
 
     def test_context_missing_and_budget(self):
-        plan = {"goals": ["g"], "paths": [], "context_missing": True}
+        plan = {"products": {"fix": "g"}, "paths": [], "context_missing": True}
         self.assertEqual(self.call(plan)[0][0]["status"], "context_missing")
         plan["context_missing"] = False
         row = self.call(plan, cfg={**self.cfg, "max_source_bytes": 3})[0][0]
@@ -389,7 +417,11 @@ class ObserverTest(Base):
                 ow,
                 "structured",
                 return_value=(
-                    {"goals": ["review"], "paths": ["a.py"], "context_missing": False},
+                    {
+                        "products": {"review": "must be substantiated"},
+                        "paths": ["a.py"],
+                        "context_missing": False,
+                    },
                     {"status": "ok"},
                 ),
             ) as planner,
