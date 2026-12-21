@@ -254,6 +254,34 @@ class ShadowAgentTests(unittest.TestCase):
             self.assertEqual(sa.check({"test_x.py": absent("/missing.py")}), "fail")
             self.assertEqual(sa.check({**disk, "test_y.py": test + "self.fail()"}), "fail")
 
+    def test_original_tests_cannot_be_replaced_by_either_solution(self):
+        base = {"test_a.py": "original", "m.py": "old"}
+        with mock.patch.object(sa, "check", side_effect=["fail", "pass", "fail"]) as run:
+            result = sa.initial_checks(
+                base,
+                {"m.py": "A", "test_a.py": None},
+                {"m.py": "B", "test_a.py": "pass", "new_test.py": "pass"},
+                lambda: True,
+            )
+        self.assertEqual(result, {"base": "fail", "a": "pass", "b": "fail"})
+        self.assertEqual(
+            [c.args[0] for c in run.call_args_list],
+            [
+                base,
+                base | {"m.py": "A"},
+                base | {"m.py": "B"},
+            ],
+        )
+
+    def test_original_tests_skip_absent_suite_test_only_edits_and_pause(self):
+        base = {"test_a.py": "original", "m.py": "old"}
+        with mock.patch.object(sa, "check") as run:
+            self.assertFalse(sa.initial_checks({}, {"m.py": "A"}, {}, lambda: True))
+            self.assertFalse(sa.initial_checks(base, {"test_a.py": "B"}, {}, lambda: True))
+            active = iter((True, False))
+            self.assertFalse(sa.initial_checks(base, {}, {"m.py": "B"}, lambda: next(active)))
+            run.assert_called_once_with(base)
+
     def test_paired_checks_run_same_tests_on_both_arms(self):
         base = {"m.py": "base", "test_m.py": "T"}
         with mock.patch.object(sa, "check", return_value="pass") as chk:

@@ -183,6 +183,8 @@ Read the latest JSON line. `coverage.all` and `coverage.parent` give separate ra
 
 Within one observation window, the planner may receive the previous single acceptance criterion. It can link an explicit correction or retry by quoting the current request. Linked work uses the updated criterion and the files at the start of the revision. The previous answer and votes stay out of the candidate prompt. Only the final version contributes to quality and coverage. All recorded attempts contribute to usage. Check ambiguous, nonadjacent and multi-goal follow-ups separately. A restart clears the in-memory criterion.
 
+For Python changes, the planner can select existing `unittest` files when testing is allowed. With the optional WebAssembly runtime, the observer runs the selected original suite on the starting code and both submissions in separate guests. Only status labels reach the review, in the same shuffled order as the submissions. `initial_tests` counts each set of runs once, even for a multi-goal request. A missing dependency or a syntax-only check does not establish a test outcome.
+
 A worker can propose a new file inside the observed scope without naming it in advance. The observer compares the initial inventory with the recorded edits. If terminal tools were involved and the edits account for the scoped changes, `artifact_only` reports the file review separately. It adds nothing to matched execution coverage. `verified_choices` counts choices with confirmed readback. `inconclusive_reasons` distinguishes insufficient evidence from malformed or inconsistent reviews.
 
 ### Optional next-action comparison

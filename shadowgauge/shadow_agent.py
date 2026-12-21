@@ -206,6 +206,24 @@ print('SG_TESTS_OK')
         return "unavailable"
 
 
+def initial_checks(base, a, b, active):
+    """Keep the original suite fixed, including when an arm edits or removes its tests."""
+    if not any(_is_test(k) and v for k, v in base.items()):
+        return {}
+    changes = [
+        {k: v for k, v in arm.items() if k.endswith(".py") and not _is_test(k) and base.get(k) != v}
+        for arm in (a, b)
+    ]
+    if not any(changes):
+        return {}
+    results = {}
+    for label, edits in zip(("base", "a", "b"), ({}, *changes)):
+        if not active():
+            return {}
+        results[label] = check(base | edits)
+    return results
+
+
 def paired_checks(base, a, b):
     """Run identical test text on both solutions. Keep cross-tests separate from authored tests."""
     versions = [{**base, **arm} for arm in (a, b)]

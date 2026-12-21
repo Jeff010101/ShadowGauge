@@ -294,6 +294,30 @@ class AssessTests(unittest.TestCase):
                 self.assertEqual(payload["X"], "NATIVE" if order else "CHALL")
                 self.assertEqual(payload["Y"], "CHALL" if order else "NATIVE")
 
+    def test_original_test_status_follows_blind_order(self):
+        for order in (0, 1):
+            calls = []
+
+            def ask(service, request, calls=calls):
+                calls.append(json.loads(request["messages"][1]["content"]))
+                return ok(verdict("unknown", "unknown", "insufficient"))
+
+            with patch.object(outcomes.secrets, "randbelow", return_value=order):
+                review = outcomes.assess(
+                    CFG,
+                    "fix",
+                    {},
+                    "pass",
+                    "fail",
+                    ask=ask,
+                    checks={"base": "fail", "a": "pass", "b": "fail"},
+                )
+            (data,) = calls
+            self.assertEqual(
+                data["initial_tests"], {"base": "fail", "X": data["X"], "Y": data["Y"]}
+            )
+            self.assertEqual(review["status"], "inconclusive")
+
     def test_judge_input_is_blind_and_toolless(self):
         _, calls = self.run_assess(ok(verdict()))
         _service, request = calls[0]
@@ -481,6 +505,7 @@ class Coverage(unittest.TestCase):
                 actual="a1",
                 alternative="b1",
                 goals=["one", "two"],
+                initial_tests={"base": "fail", "a": "pass", "b": "missing_module"},
                 candidate={"model": "b", "input": 31},
                 native_model="a",
                 reviews=[review, {"status": "inconclusive"}],
@@ -500,6 +525,9 @@ class Coverage(unittest.TestCase):
             ),
         ]
         score = outcomes.summary(rows, 30)
+        self.assertEqual(
+            score["initial_tests"], {"base.fail": 1, "a.pass": 1, "b.missing_module": 1}
+        )
         self.assertEqual(score["coverage"]["all"], {"paired": 2, "total": 4, "rate": 0.5})
         self.assertEqual(score["coverage"]["parent"], {"paired": 1, "total": 3, "rate": 1 / 3})
         self.assertIsNone(score["coverage"]["delegated"]["rate"])

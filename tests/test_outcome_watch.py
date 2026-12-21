@@ -136,6 +136,12 @@ class PrepareTest(unittest.TestCase):
         ):
             return ow.prepare(cfg or self.cfg, task, self.initial, active), s
 
+    def test_original_tests_require_an_explicit_boolean(self):
+        plan = {"products": {"fix": "works"}, "paths": [], "context_missing": False}
+        for value in (True, False, "yes", None):
+            (row, _, _), _ = self.call(dict(plan, check_unittest=value))
+            self.assertEqual(bool(row.get("check_unittest")), value is True)
+
     def test_planned_includes_named_files(self):
         (row, goals, base), s = self.call(
             {"products": {"fix": "works"}, "paths": ["src/b.py"], "context_missing": False}
@@ -356,6 +362,30 @@ class FinishTest(unittest.TestCase):
         self.assertEqual(ag.call_args.args[1], "fix bug in src/a.py")
         self.assertTrue(ag.call_args.args[0]["unified"])
         self.assertEqual(asx.call_args_list[0].args[1]["criterion"], "g1")
+
+    def test_one_frozen_suite_for_all_criteria(self):
+        plan = self.planned()
+        plan[0]["check_unittest"] = True
+        plan[2]["test_a.py"] = "original"
+        checks = {"base": "fail", "a": "pass", "b": "fail"}
+        native = {"files": {"src/a.py": "A"}}
+
+        def submit(cfg, task, sources, *args, **kwargs):
+            sources["test_more.py"] = "opened after planning"
+            return {"status": "ok", "content": {"files": {"src/a.py": "B"}}}
+
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", native)),
+            mock.patch.object(ow, "agent", side_effect=submit),
+            mock.patch.object(ow, "initial_checks", return_value=checks) as runner,
+            mock.patch.object(ow, "assess", return_value={"status": "inconclusive"}) as judge,
+        ):
+            row = ow.finish(self.cfg, work(tools={"bash"}), plan, None, lambda: True)
+        runner.assert_called_once()
+        self.assertNotIn("test_more.py", runner.call_args.args[0])
+        self.assertTrue(row["artifact_only"])
+        self.assertEqual(row["initial_tests"], checks)
+        self.assertEqual([c.kwargs["checks"] for c in judge.call_args_list], [checks, checks])
 
     def test_shell_artifact_is_labelled_without_disclosing_the_arm(self):
         with (
