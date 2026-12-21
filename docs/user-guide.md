@@ -189,6 +189,8 @@ Within one observation window, the planner may receive the previous single accep
 
 For Python changes, the planner can select existing `unittest` files when testing is allowed. With the optional WebAssembly runtime, the observer runs the selected original suite on the starting code and both submissions in separate guests. Only status labels reach the review, in the same shuffled order as the submissions. `initial_tests` counts each set of runs once, even for a multi-goal request. A missing dependency or a syntax-only check does not establish a test outcome.
 
+With a continuous all-task profile, the observer can include a Git-ignored text file explicitly named in the request. The path must be inside the observed scope and pass the same source checks. Other files in the ignored folder stay out of the inventory.
+
 The background worker can search the initial snapshot, including eligible files it has not opened. A literal search returns matching paths and line numbers. Reading file contents is a separate step subject to the source budget. Searches include the worker’s own staged changes and never consult the live checkout.
 
 A worker can propose a new file inside the observed scope without naming it in advance. The observer compares the initial inventory with the recorded edits. If terminal tools were involved and the edits account for the scoped changes, `artifact_only` reports the file review separately. It adds nothing to matched execution coverage. `verified_choices` counts choices with confirmed readback. `inconclusive_reasons` distinguishes insufficient evidence from malformed or inconsistent reviews.

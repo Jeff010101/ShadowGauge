@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .checkouts import Checkouts
-from .core import _private_path, digest, snapshot, workspace_file
+from .core import _private_path, all_project_text, digest, snapshot, workspace_file
 from .decisions import _profile
 from .handoff import match
 from .indexer import _tracked
@@ -48,6 +48,7 @@ class Inventory(dict):
         super().__init__(sources)
         self.present = {Path(p) for p in listed}
         self.scope = scope
+        self.named = set()
 
     def covers_directory(self, name):
         folder = Path(name)
@@ -136,18 +137,28 @@ def start(cfg, task, scope, started, warm):
     """Reject raced reads. An earlier turn may have changed the same path."""
     root = Path(cfg["root"])
     current = freeze(cfg, scope)
+    # Git omits ignored files even when the installed profile permits an explicit read.
+    for p in names(task, root):
+        if p in current or (scope and not Path(p).is_relative_to(scope)):
+            continue
+        if "/" not in p and not all_project_text(cfg):
+            continue
+        path = workspace_file(cfg, p)
+        if path is None:
+            if p not in warm and "/" in p:
+                current[p] = None
+            elif p in warm:
+                current.present.add(Path(p))
+        elif all_project_text(cfg) and Path(p) not in current.present:
+            current.named.add(p)
+            current.present.add(Path(p))
+    if current.named:
+        current.update(
+            snapshot({**cfg, "max_source_bytes": 0}, sorted(current.named), partial=True)
+        )
     for p, text in tuple(current.items()):
         if text is not None and (root / p).stat().st_mtime > started:
             del current[p]
-    for p in names(task, root):
-        if (
-            "/" in p
-            and p not in current
-            and p not in warm
-            and (not scope or Path(p).is_relative_to(scope))
-            and workspace_file(cfg, p) is None
-        ):
-            current[p] = None
     return current
 
 
@@ -224,6 +235,9 @@ def _scope_matches(cfg, inventory, writes, current, directories=()):
     """Verify directory reads and shell edits without replaying commands."""
     try:
         after = freeze(cfg, inventory.scope)
+        if inventory.named:
+            after.update(snapshot(cfg, sorted(inventory.named), verification=True))
+            after.present.update(map(Path, inventory.named))
     except (OSError, ValueError):
         return False
     if any(not after.covers_directory(k) for k in directories):

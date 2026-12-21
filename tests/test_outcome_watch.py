@@ -622,9 +622,46 @@ if __name__ == "__main__":
 
 
 class ObserverTest(Base):
+    def test_explicit_project_text_keeps_scope_and_drift_checks(self):
+        import subprocess
+
+        subprocess.run(["git", "init", "-q"], cwd=self.dir, check=True)
+        (self.dir / ".gitignore").write_text("notes/\n", encoding="utf8")
+        (self.dir / "notes").mkdir()
+        plan = self.dir / "notes/plan.md"
+        plan.write_text("plan", encoding="utf8")
+        (self.dir / "notes/other.md").write_text("other", encoding="utf8")
+        cfg = {"root": str(self.dir), "paired": True, "all_tasks": True, "allow": ["*"]}
+        query = "follow notes/plan.md"
+        started = time.time() + 1
+        initial = ow.start(cfg, query, None, started, {})
+        self.assertEqual(initial["notes/plan.md"], "plan")
+        self.assertNotIn("notes/other.md", initial)
+        self.assertTrue(ow._scope_matches(cfg, initial, set(), {}))
+        again = ow.start(cfg, query, None, started, initial)
+        self.assertEqual(initial, again)
+        for profile, scope in ((cfg, Path("src")), (dict(cfg, all_tasks=False), None)):
+            self.assertNotIn("notes/plan.md", ow.start(profile, query, scope, started, {}))
+        plan.write_text("changed", encoding="utf8")
+        self.assertFalse(ow._scope_matches(cfg, initial, set(), {}))
+        os.utime(plan, (started + 5, started + 5))
+        raced = ow.start(cfg, query, None, started, initial)
+        self.assertNotIn("notes/plan.md", raced)
+        self.assertFalse(raced.allows_new("notes/plan.md"))
+        plan.write_text("password = 'private-content-test'", encoding="utf8")
+        hidden = ow.start(cfg, query, None, time.time() + 1, {})
+        self.assertNotIn("notes/plan.md", hidden)
+        self.assertFalse(hidden.allows_new("notes/plan.md"))
+        plan.unlink()
+        missing = ow.start(cfg, query, None, started, initial)
+        self.assertNotIn("notes/plan.md", missing)
+        self.assertFalse(missing.allows_new("notes/plan.md"))
+
     def test_enrollment_does_not_reuse_stale_bytes_from_a_previous_turn(self):
         (self.dir / "file.py").write_text("later", encoding="utf8")
-        with mock.patch.object(ow, "freeze", return_value={"file.py": "later"}):
+        with mock.patch.object(
+            ow, "freeze", return_value=ow.Inventory({"file.py": "later"}, ["file.py"], None)
+        ):
             initial = ow.start(
                 {"root": str(self.dir)}, "read file.py", None, 1, {"file.py": "earlier turn"}
             )
