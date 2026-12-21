@@ -241,7 +241,9 @@ def paired_checks(base, a, b):
     return result
 
 
-def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=False):
+def agent(
+    cfg, task, base, started, active, ask=timed_request, *, correct_prose=False, search_sources=None
+):
     """Read, search, implement and test in memory. The service timeout bounds the agent loop."""
     start = time.monotonic()
     service = cfg["b"]
@@ -335,7 +337,14 @@ def agent(cfg, task, base, started, active, ask=timed_request, *, correct_prose=
             break
         if cfg.get("unified"):
             try:
-                submitted = step(base, state, reply.get("content"), task=task, feedback=True)
+                submitted = step(
+                    base,
+                    state,
+                    reply.get("content"),
+                    task=task,
+                    feedback=True,
+                    search_sources=search_sources,
+                )
             except ValueError as error:
                 info.update(status="invalid_action", format_reason=action_reason(error))
                 break
@@ -539,7 +548,7 @@ def _action_key(action, overlay):
     return digest({"action": action, "changes": overlay}) if overlay else digest(action)
 
 
-def step(base, state, action, *, task="", feedback=False):
+def step(base, state, action, *, task="", feedback=False, search_sources=None):
     """Single transition for both workers. Never consult the live checkout."""
     label = action.get("action") if isinstance(action, dict) else None
     writes_files = label in ("test", "stage", "finish")
@@ -572,10 +581,15 @@ def step(base, state, action, *, task="", feedback=False):
                 "next": "Other requested files are unavailable. Continue with the supplied sources.",
             }
     elif label == "search" and isinstance(action.get("query"), str):
-        result = {
-            p: [i for i, line in enumerate((text or "").splitlines(), 1) if action["query"] in line]
-            for p, text in files.items()
-        }
+        # Searching a frozen inventory does not open its files for editing or tests.
+        sources = files if search_sources is None else {**search_sources, **files}
+        result = {}
+        for path, text in sources.items():
+            hits = [
+                i for i, line in enumerate((text or "").splitlines(), 1) if action["query"] in line
+            ]
+            if hits or search_sources is None:
+                result[path] = hits
     elif writes_files:
         changed = action.get("files", {})
         answer = action.get("answer", "")

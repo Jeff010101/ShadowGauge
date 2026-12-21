@@ -49,6 +49,13 @@ class Inventory(dict):
         self.present = {Path(p) for p in listed}
         self.scope = scope
 
+    def covers_directory(self, name):
+        folder = Path(name)
+        if self.scope and not folder.is_relative_to(self.scope):
+            return False
+        children = [p for p in self.present if folder in p.parents]
+        return bool(children) and all(self.get(p.as_posix()) is not None for p in children)
+
     def allows_new(self, name):
         path = Path(name)
         return (
@@ -213,9 +220,14 @@ def delegated(folder, session, tree, work, initial, client="vscode"):
 EXECUTION = {"powershell", "read_powershell", "bash", "read_bash", "session_files"}
 
 
-def _scope_matches(cfg, inventory, writes, current):
-    """Check shell edits against the frozen checkout without replaying commands."""
-    after = freeze(cfg, inventory.scope)
+def _scope_matches(cfg, inventory, writes, current, directories=()):
+    """Verify directory reads and shell edits without replaying commands."""
+    try:
+        after = freeze(cfg, inventory.scope)
+    except (OSError, ValueError):
+        return False
+    if any(not after.covers_directory(k) for k in directories):
+        return False
     return all(after.get(k) == current[k] for k in writes) and all(
         after.get(k) == inventory.get(k) for k in (after.keys() | inventory.keys()) - writes
     )
@@ -232,6 +244,12 @@ def delivery(cfg, work, base, inventory=None):
             for paths in (work.reads, work.edits)
         )
         available = base if inventory is None else inventory
+        directories = set()
+        if isinstance(inventory, Inventory):
+            directories = {
+                k for k in reads - writes - inventory.keys() if inventory.covers_directory(k)
+            }
+            reads -= directories
         missing = (reads | writes) - available.keys()
         if missing and not (
             isinstance(inventory, Inventory)
@@ -252,13 +270,11 @@ def delivery(cfg, work, base, inventory=None):
         "grep",
         "glob",
     }
-    if extra:
-        # Do not parse or replay terminal commands. A scoped inventory can establish
-        # the submitted files, but cannot establish equivalent execution facilities.
-        if extra - EXECUTION or not writes or not isinstance(inventory, Inventory):
-            return "unverified_tools", {}
-        if not _scope_matches(cfg, inventory, writes, current):
-            return "drift", {}
+    # A scoped inventory can establish submitted files, but not equivalent execution facilities.
+    if extra and (extra - EXECUTION or not writes or not isinstance(inventory, Inventory)):
+        return "unverified_tools", {}
+    if (extra or directories) and not _scope_matches(cfg, inventory, writes, current, directories):
+        return "drift", {}
     changes = {k: v for k, v in current.items() if v != evidence[k]}
     if changes.keys() != writes or any(
         current[p] is None or not work.started <= (root / p).stat().st_mtime <= work.ended
@@ -276,6 +292,8 @@ def reader(cfg, base, inventory, ask=timed_request):
     def request(service, brief):
         payload = dict(brief, available_paths=sorted(inventory.keys() - base.keys()))
         payload["response_contract"] += (
+            ' To search eligible frozen files, return {"action":"search","query":"literal"}.'
+            " Results contain matching paths and line numbers only."
             ' To open more files return {"action":"read","paths":["path from available_paths"]}.'
         )
         if isinstance(inventory, Inventory):
@@ -297,10 +315,8 @@ def reader(cfg, base, inventory, ask=timed_request):
                     base[path] = None
         if isinstance(action, dict) and action.get("action") == "read":
             paths = action.get("paths")
-            if isinstance(paths, list) and all(
-                isinstance(k, str) and k in inventory for k in paths
-            ):
-                opened = {k: inventory[k] for k in paths}
+            if isinstance(paths, list) and all(isinstance(k, str) for k in paths):
+                opened = {k: inventory[k] for k in paths if k in inventory}
                 limit = cfg.get("max_source_bytes")
                 if (
                     not limit
@@ -416,6 +432,16 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             )
         # This worker gets the original request and frozen sources only, even on late evaluation.
         base = dict(base)
+        searchable = inventory
+        if inventory is not None and cfg.get("max_source_bytes"):
+            remaining = cfg["max_source_bytes"] - sum(
+                len((v or "").encode()) for v in base.values()
+            )
+            searchable = {
+                k: v
+                for k, v in inventory.items()
+                if k not in base and len((v or "").encode()) <= remaining
+            }
         reply = agent(
             {**cfg, "unified": True},
             work.task,
@@ -424,6 +450,7 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             active,
             ask=reader(cfg, base, inventory if inventory is not None else base),
             correct_prose=True,
+            search_sources=searchable,
         )
         candidate = reply.pop("content", {})
         row.update(route="background", candidate=worker_stats(reply))
@@ -435,7 +462,10 @@ def finish(cfg, work, planned, pair, active, inventory=None):
             root = Path(cfg["root"])
             for p in work.reads | work.edits:
                 key = (root / p).relative_to(root).as_posix()
-                base[key] = inventory.get(key)
+                if key in inventory or p in work.edits:
+                    base[key] = inventory.get(key)
+                else:
+                    task["available_paths"] = sorted(inventory)
     if bool(native.get("files")) != bool(candidate.get("files")):
         return dict(row, status="missing_artifact", missing_arm="b" if native.get("files") else "a")
     row["actual"], row["alternative"] = digest(native), digest(candidate)

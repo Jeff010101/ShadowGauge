@@ -90,6 +90,8 @@ python -I ShadowGauge.pyz outcomes claude ../my-project --session SESSION_UUID -
 
 默认只在本机观察。加 `--send` 后对新请求发起付费测评。规划服务接收用户请求和允许的文件名，候选从起点源码独立完成工作，另一次评审会收到任务、证据和两份交付，包括实际最终答复或文件变更。仅在允许共享这些材料的项目使用。观察器不改编辑器配置、不应用补丁、不替主模型投票。按 Ctrl+C 停止。
 
+后台候选可以在任务开始时的快照中搜索文本，包括尚未打开的合规文件。搜索只返回命中路径和行号。读取内容需要另行打开文件，沿用现有源码预算。搜索能看到候选自己的暂存修改，不读取工作区中的后续改动。
+
 比较两路用量时，先看 `paired_usage.metered` 有多少项，再比较这些委派的 `native` 和 `candidate`。Copilot 可能在会话关闭后才报告子代理用量。用相同的 `--since` 去掉 `--send` 和 `--watch` 即可复查。缺少用量的任务仍保留质量判定。`copilot_usage` 包含主模型和子代理，不能和两路用量相加。详见[统计口径](personal-evaluation.md#complete-deliverables)。
 
 对允许测试的 Python 实现任务，规划阶段可选取已有的 `unittest` 测试。安装可选的 WebAssembly 运行时后，观察器用同一套起始测试分别检查原版和两份交付，按盲评顺序提供结果状态。`initial_tests` 每组只统计一次。缺依赖或仅做语法检查不能说明测试通过或失败。

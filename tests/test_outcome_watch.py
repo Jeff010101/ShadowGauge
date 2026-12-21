@@ -289,6 +289,32 @@ class DeliveryTest(Base):
                 ow.delivery(self.cfg, w, self.base), ("", {"answer": "explanation", "files": {}})
             )
 
+    def test_directory_search_uses_only_complete_unchanged_inventory(self):
+        inventory = ow.Inventory(self.base, self.base, Path("src"))
+        w = work(ended=time.time(), answer="review")
+        w.observe({"toolName": "grep", "arguments": {"paths": str(self.dir / "src")}})
+        w.observe({"toolName": "glob", "arguments": {"paths": ["src", "src/a.py"]}})
+        w.observe({"toolName": "view", "arguments": {"path": "src"}})
+        reply = {"status": "ok", "content": {"answer": "other"}}
+        with (
+            mock.patch.object(ow, "snapshot", side_effect=self.snap),
+            mock.patch.object(ow, "freeze", return_value=inventory) as freeze,
+            mock.patch.object(ow, "agent", return_value=reply),
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}) as judge,
+        ):
+            planned = ({"status": "planned"}, ["g"], {})
+            row = ow.finish(self.cfg, w, planned, None, lambda: True, inventory)
+            self.assertEqual(row["status"], "reviewed")
+            self.assertEqual(judge.call_args.args[1]["available_paths"], ["src/a.py"])
+            self.assertEqual(judge.call_args.args[2], self.base)
+            changed = self.base | {"src/new.py": "unexpected"}
+            freeze.return_value = ow.Inventory(changed, changed, Path("src"))
+            self.assertEqual(ow.delivery(self.cfg, w, {}, inventory)[0], "drift")
+            excluded = ow.Inventory(self.base, changed, Path("src"))
+            self.assertEqual(ow.delivery(self.cfg, w, {}, excluded)[0], "missing_source")
+            w.observe({"toolName": "grep", "arguments": {"path": "."}})
+            self.assertEqual(ow.delivery(self.cfg, w, {}, inventory)[0], "missing_source")
+
     def test_shell_requires_an_attributed_edit_and_a_full_inventory_check(self):
         now = time.time()
         self.edit("new\n", now)
@@ -346,6 +372,47 @@ class FinishTest(unittest.TestCase):
 
     def planned(self, status="planned"):
         return {"status": status, "planner": {}}, ["g1", "g2"], dict(self.base)
+
+    def test_worker_finds_unopened_frozen_files_without_opening_them(self):
+        inventory = ow.Inventory(
+            {**self.base, "src/b.py": "x\nhit\n", "src/c.py": "hit too large\n"},
+            [*self.base, "src/b.py", "src/c.py", "src/excluded.py"],
+            Path("src"),
+        )
+        cfg = {**self.cfg, "max_source_bytes": 10, "unified": True}
+        cfg["b"]["timeout"] = 10
+        actions = iter(
+            [
+                {"action": "stage", "files": {"src/a.py": "hit\n"}},
+                {"action": "search", "query": "hit"},
+                {"action": "read", "paths": ["src/b.py"]},
+                {"action": "finish", "files": {}},
+            ]
+        )
+
+        def ask(service, payload):
+            action = next(actions)
+            if action["action"] == "read":
+                self.assertEqual(
+                    payload["history"][-1]["result"], {"src/a.py": [1], "src/b.py": [2]}
+                )
+                self.assertEqual(payload["sources"], self.base)
+                self.assertNotIn("too large", repr(payload))
+            if action["action"] == "finish":
+                self.assertEqual(payload["sources"]["src/b.py"], "x\nhit\n")
+            return {"status": "ok", "content": action}
+
+        reader = ow.reader
+        with (
+            mock.patch.object(ow, "delivery", return_value=("", {"files": {"src/a.py": "x"}})),
+            mock.patch.object(ow, "reader", side_effect=lambda *args: reader(*args, ask=ask)),
+            mock.patch.object(ow, "assess", return_value={"status": "paired"}),
+        ):
+            row = ow.finish(cfg, work(ended=1), self.planned(), None, lambda: True, inventory)
+        self.assertEqual(row["status"], "reviewed")
+        self.assertEqual(row["candidate"]["calls"], 4)
+        self.assertNotIn("hit", json.dumps(row))
+        self.assertEqual(inventory["src/a.py"], "old\n")
 
     def test_background_route(self):
         native = {"answer": "", "files": {"src/a.py": "new\n"}}
@@ -731,8 +798,8 @@ class ObserverTest(Base):
 
         def ask(service, payload):
             self.assertEqual(payload["available_paths"], ["two.py"])
-            return {"content": {"action": "read", "paths": ["two.py"]}}
+            return {"content": {"action": "read", "paths": ["two.py", "absent.py"]}}
 
         reader = ow.reader({}, base, dict(base, **{"two.py": "old bytes"}), ask)
         reader({}, {"response_contract": "test"})
-        self.assertEqual(base["two.py"], "old bytes")
+        self.assertEqual(base, {"one.py": "start", "two.py": "old bytes"})

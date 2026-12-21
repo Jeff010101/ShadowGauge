@@ -57,6 +57,14 @@ class Work:
                 self.gap = "unknown_evidence"
         elif name:
             self.tools.add(name)
+            if name in ("grep", "glob"):
+                args = data.get("arguments") or {}
+                paths = args.get("paths", args.get("path", ".")) if isinstance(args, dict) else None
+                paths = [paths] if isinstance(paths, str) else paths
+                if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+                    self.reads.update(paths or ["."])
+                else:
+                    self.gap = "unknown_evidence"
 
 
 def _count(value):
