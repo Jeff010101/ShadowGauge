@@ -49,13 +49,16 @@ class Inventory(dict):
         self.present = {Path(p) for p in listed}
         self.scope = scope
         self.named = set()
+        self.managed = set()
 
     def covers_directory(self, name):
         folder = Path(name)
         if self.scope and not folder.is_relative_to(self.scope):
             return False
         children = [p for p in self.present if folder in p.parents]
-        return bool(children) and all(self.get(p.as_posix()) is not None for p in children)
+        return bool(children) and all(
+            p in self.managed or self.get(p.as_posix()) is not None for p in children
+        )
 
     def allows_new(self, name):
         path = Path(name)
@@ -82,7 +85,20 @@ def freeze(cfg, scope):
     selected = [p for p in files if not scope or Path(p).is_relative_to(scope)]
     # The project budget applies to the actual selected request, not the local inventory.
     sources = snapshot({**cfg, "max_source_bytes": 0}, selected, partial=True)
-    return Inventory(sources, selected, scope)
+    inventory = Inventory(sources, selected, scope)
+    # Installing our own hooks must not invalidate every root directory lookup.
+    # Keep their contents out of the inventory, even for an explicit read.
+    from .integrations import managed, sha
+
+    for name, item in cfg.get("manifest", {}).items():
+        if item.get("backup") or Path(name) not in inventory.present:
+            continue
+        try:
+            if sha(managed(root, name).read_bytes()) == item["hash"]:
+                inventory.managed.add(Path(name))
+        except (OSError, ValueError):
+            pass  # Unverified configuration stays excluded.
+    return inventory
 
 
 def prepare(cfg, task, initial, active, prior=None):

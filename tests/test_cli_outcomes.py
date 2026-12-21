@@ -68,6 +68,39 @@ class Codex(Base):
         ]
         return out + [ev(end, last_agent_message="done")]
 
+    def test_only_the_matching_cancelled_prepare_is_ignored(self):
+        denied = "MCP tool call cancelled: interactive approval is unavailable in exec mode"
+        for key, text, retained in (
+            ("1", denied, False),
+            ("2", denied, True),
+            ("1", "dispatched", True),
+        ):
+            rows = self.rows()
+            rows[-1:-1] = [
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "name": "sg_prepare",
+                        "call_id": "1",
+                        "arguments": "{}",
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "call_id": key,
+                        "output": [
+                            {"type": "input_text", "text": "Output:"},
+                            {"type": "input_text", "text": text},
+                        ],
+                    },
+                },
+            ]
+            (work,) = self.run_rows("codex", rows)
+            self.assertEqual("sg_prepare" in work.tools, retained)
+
     def test_task_answer_and_counters(self):
         (w,) = self.run_rows("codex", self.rows())
         self.assertEqual((w.key, w.task, w.answer, w.gap), (T, "fix bug", "done", ""))

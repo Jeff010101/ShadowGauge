@@ -311,6 +311,28 @@ class DeliveryTest(Base):
                 ow.delivery(self.cfg, w, self.base), ("", {"answer": "explanation", "files": {}})
             )
 
+    def test_root_search_excludes_only_intact_generated_hooks(self):
+        from shadowgauge.integrations import sha
+
+        name = ".vscode/mcp.json"
+        path = self.dir / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"generated")
+        cfg = {**self.cfg, "manifest": {name: {"hash": sha(b"generated"), "backup": None}}}
+        with (
+            mock.patch.object(ow, "_tracked", return_value=[name]),
+            mock.patch.object(ow, "snapshot", return_value={}),
+        ):
+            inventory = ow.freeze(cfg, None)
+            self.assertTrue(inventory.covers_directory("."))
+            self.assertNotIn(name, inventory)
+            self.assertFalse(inventory.allows_new(name))
+            cfg["manifest"][name]["backup"] = "user-config"
+            self.assertFalse(ow.freeze(cfg, None).covers_directory("."))
+            cfg["manifest"][name]["backup"] = None
+            path.write_bytes(b"modified")
+            self.assertFalse(ow.freeze(cfg, None).covers_directory("."))
+
     def test_directory_search_uses_only_complete_unchanged_inventory(self):
         inventory = ow.Inventory(self.base, self.base, Path("src"))
         w = work(ended=time.time(), answer="review")

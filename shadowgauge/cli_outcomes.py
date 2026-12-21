@@ -104,6 +104,7 @@ def _codex(rows, session, workspace, since):
         raise ValueError("Expected a Codex parent session.")
     _root(meta.get("cwd"), workspace)
     work = turn = None
+    attempts = {}
     for row in rows:
         kind = row.get("type")
         data = row.get("payload") or {}
@@ -113,6 +114,7 @@ def _codex(rows, session, workspace, since):
         if kind == "turn_context":
             _root(data.get("cwd"), workspace)
         if kind == "event_msg" and event == "task_started":
+            attempts.clear()
             turn, work = data.get("turn_id"), None
         if not turn or data.get("turn_id", turn) != turn:
             continue
@@ -150,7 +152,22 @@ def _codex(rows, session, workspace, since):
                 and args.startswith("***")
             ):
                 args = {"input": args}
-            _tool(work, data.get("name"), arguments(args))
+            name = data.get("name")
+            if name in ("sg_prepare", "mcp__shadowgauge__sg_prepare"):
+                attempts[data.get("call_id") or object()] = name
+            _tool(work, name, arguments(args))
+        elif work and kind == "response_item" and event == "function_call_output":
+            # No dispatch occurred when exec could not display the approval dialog.
+            call = data.get("call_id")
+            output = data.get("output")
+            if isinstance(output, list) and output and isinstance(output[-1], dict):
+                output = output[-1].get("text")
+            if call in attempts and output == (
+                "MCP tool call cancelled: interactive approval is unavailable in exec mode"
+            ):
+                name = attempts.pop(call)
+                if name not in attempts.values():
+                    work.tools.discard(name)
 
 
 def _claude(rows, session, workspace, since):
